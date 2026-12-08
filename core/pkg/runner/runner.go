@@ -24,7 +24,7 @@ import (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.5.0"
+const AppVersion = "0.5.1"
 
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
@@ -70,6 +70,7 @@ type UserConfig struct {
 	ConfRefreshHours     int             `json:"conf_refresh_hours"`
 	SubRefreshHours      int             `json:"sub_refresh_hours"`
 	GeoRefreshHours      int             `json:"geo_refresh_hours"`
+	LogRetentionDays     int             `json:"log_retention_days"`
 	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "tcp" (default), "icmp", "connect"
 	AutoStart            bool            `json:"auto_start"`
 	MinimizeToTray       bool            `json:"minimize_to_tray"`
@@ -124,6 +125,8 @@ type Manager struct {
 	subRefreshHours  int
 	geoRefreshStop   context.CancelFunc
 	geoRefreshHours  int
+	logCleanupStop   context.CancelFunc
+	logCleanupDays   int
 	updateInfo       UpdateInfo
 	updateLoopStop   context.CancelFunc
 	updateLoopOn     bool
@@ -151,6 +154,10 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			ClashAPIAddr:     "127.0.0.1:9090",
 			Theme:            "light",
 			RoutingMode:      string(compiler.RoutingModeProxy),
+			ConfRefreshHours: 24,
+			SubRefreshHours:  24,
+			GeoRefreshHours:  24,
+			LogRetentionDays: 7,
 			DefaultPingMode:  "tcp",
 			MinimizeToTray:   true,
 			AutoCheckUpdates: true,
@@ -247,6 +254,11 @@ func (m *Manager) Close() {
 		m.geoRefreshStop = nil
 		m.geoRefreshHours = 0
 	}
+	if m.logCleanupStop != nil {
+		m.logCleanupStop()
+		m.logCleanupStop = nil
+		m.logCleanupDays = 0
+	}
 	if m.updateLoopStop != nil {
 		m.updateLoopStop()
 		m.updateLoopStop = nil
@@ -267,7 +279,7 @@ func (m *Manager) loadConfig() error {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return err
 	}
-	// Preserve MinimizeToTray=true and AutoCheckUpdates=true defaults when upgrading older user_config.json.
+	// Preserve sensible defaults when upgrading older user_config.json without newer keys.
 	var rawFields map[string]json.RawMessage
 	if json.Unmarshal(data, &rawFields) == nil {
 		if _, ok := rawFields["minimize_to_tray"]; !ok {
@@ -275,6 +287,18 @@ func (m *Manager) loadConfig() error {
 		}
 		if _, ok := rawFields["auto_check_updates"]; !ok {
 			cfg.AutoCheckUpdates = true
+		}
+		if _, ok := rawFields["conf_refresh_hours"]; !ok {
+			cfg.ConfRefreshHours = 24
+		}
+		if _, ok := rawFields["sub_refresh_hours"]; !ok {
+			cfg.SubRefreshHours = 24
+		}
+		if _, ok := rawFields["geo_refresh_hours"]; !ok {
+			cfg.GeoRefreshHours = 24
+		}
+		if _, ok := rawFields["log_retention_days"]; !ok {
+			cfg.LogRetentionDays = 7
 		}
 	}
 	if cfg.ClashAPIAddr == "" {
@@ -367,6 +391,9 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	}
 	if cfg.GeoRefreshHours < 0 {
 		cfg.GeoRefreshHours = 0
+	}
+	if cfg.LogRetentionDays < 0 {
+		cfg.LogRetentionDays = 0
 	}
 	if cfg.RoutingMode == "" {
 		cfg.RoutingMode = m.cfg.RoutingMode
@@ -1129,6 +1156,59 @@ func (m *Manager) syncSchedulersLocked() {
 					}
 				}
 			}()
+		}
+	}
+
+	// 5. Periodic log retention cleanup (default: 7 days; checks hourly)
+	if m.cfg.LogRetentionDays != m.logCleanupDays {
+		if m.logCleanupStop != nil {
+			m.logCleanupStop()
+			m.logCleanupStop = nil
+		}
+		m.logCleanupDays = m.cfg.LogRetentionDays
+		if days := m.cfg.LogRetentionDays; days > 0 {
+			loopCtx, cancel := context.WithCancel(context.Background())
+			m.logCleanupStop = cancel
+			go func() {
+				m.pruneOldLogs(days)
+				ticker := time.NewTicker(1 * time.Hour)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-loopCtx.Done():
+						return
+					case <-ticker.C:
+						m.pruneOldLogs(days)
+					}
+				}
+			}()
+		}
+	}
+}
+
+func (m *Manager) pruneOldLogs(days int) {
+	if days <= 0 {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	if removed := m.orch.Logs().PruneOlderThan(cutoff); removed > 0 {
+		m.orch.Logs().Ingest("INFO", "service", fmt.Sprintf("auto-cleaned %d log entries older than %d days", removed, days))
+	}
+	logsDir := filepath.Join(m.dataDir, "logs")
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		info, err := ent.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(logsDir, ent.Name()))
 		}
 	}
 }

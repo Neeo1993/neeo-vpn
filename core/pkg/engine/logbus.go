@@ -10,37 +10,40 @@ import (
 
 // ProxyLogEntry is a structured proxy routing log entry separated by route decision.
 type ProxyLogEntry struct {
-	Seq      uint64 `json:"seq"`
-	Time     string `json:"time"`
-	Level    string `json:"level"`    // INFO / WARN / ERROR / DEBUG
-	Route    string `json:"route"`    // PROXY / DIRECT / REJECT
-	Protocol string `json:"protocol"` // TCP / UDP
-	Outbound string `json:"outbound"` // vless / hysteria2 / naive / socks / direct / xray
-	Target   string `json:"target"`   // host:port or ip:port
-	Latency  string `json:"latency,omitempty"`
-	Detail   string `json:"detail"`
+	Seq      uint64    `json:"seq"`
+	Time     string    `json:"time"`
+	Level    string    `json:"level"`    // INFO / WARN / ERROR / DEBUG
+	Route    string    `json:"route"`    // PROXY / DIRECT / REJECT
+	Protocol string    `json:"protocol"` // TCP / UDP
+	Outbound string    `json:"outbound"` // vless / hysteria2 / naive / socks / direct / xray
+	Target   string    `json:"target"`   // host:port or ip:port
+	Latency  string    `json:"latency,omitempty"`
+	Detail   string    `json:"detail"`
+	at       time.Time `json:"-"`
 }
 
 // DNSLogEntry is a structured DNS query/response log entry.
 type DNSLogEntry struct {
-	Seq     uint64 `json:"seq"`
-	Time    string `json:"time"`
-	Level   string `json:"level"`  // INFO / ERROR / DEBUG
-	Status  string `json:"status"` // RESOLVED / CACHED / ERROR
-	Domain  string `json:"domain"`
-	QType   string `json:"qtype"` // A / AAAA / CNAME / HTTPS / ...
-	Answer  string `json:"answer"`
-	Latency string `json:"latency,omitempty"`
-	Detail  string `json:"detail"`
+	Seq     uint64    `json:"seq"`
+	Time    string    `json:"time"`
+	Level   string    `json:"level"`  // INFO / ERROR / DEBUG
+	Status  string    `json:"status"` // RESOLVED / CACHED / ERROR
+	Domain  string    `json:"domain"`
+	QType   string    `json:"qtype"` // A / AAAA / CNAME / HTTPS / ...
+	Answer  string    `json:"answer"`
+	Latency string    `json:"latency,omitempty"`
+	Detail  string    `json:"detail"`
+	at      time.Time `json:"-"`
 }
 
 // SystemLogEntry captures core lifecycle, Xray bridge, and debug/error messages.
 type SystemLogEntry struct {
-	Seq     uint64 `json:"seq"`
-	Time    string `json:"time"`
-	Level   string `json:"level"`
-	Source  string `json:"source"`
-	Message string `json:"message"`
+	Seq     uint64    `json:"seq"`
+	Time    string    `json:"time"`
+	Level   string    `json:"level"`
+	Source  string    `json:"source"`
+	Message string    `json:"message"`
+	at      time.Time `json:"-"`
 }
 
 // LogSnapshot bundles the latest Proxy, DNS, and System logs for the UI.
@@ -266,6 +269,9 @@ func tagToRoute(tag string) string {
 }
 
 func (b *LogBus) appendProxyLocked(e ProxyLogEntry) {
+	if e.at.IsZero() {
+		e.at = time.Now()
+	}
 	b.proxy = append(b.proxy, e)
 	if len(b.proxy) > b.maxSize {
 		b.proxy = b.proxy[len(b.proxy)-b.maxSize:]
@@ -273,6 +279,9 @@ func (b *LogBus) appendProxyLocked(e ProxyLogEntry) {
 }
 
 func (b *LogBus) appendDNSLocked(e DNSLogEntry) {
+	if e.at.IsZero() {
+		e.at = time.Now()
+	}
 	b.dns = append(b.dns, e)
 	if len(b.dns) > b.maxSize {
 		b.dns = b.dns[len(b.dns)-b.maxSize:]
@@ -280,6 +289,9 @@ func (b *LogBus) appendDNSLocked(e DNSLogEntry) {
 }
 
 func (b *LogBus) appendSystemLocked(e SystemLogEntry) {
+	if e.at.IsZero() {
+		e.at = time.Now()
+	}
 	b.system = append(b.system, e)
 	if len(b.system) > b.maxSize {
 		b.system = b.system[len(b.system)-b.maxSize:]
@@ -287,6 +299,9 @@ func (b *LogBus) appendSystemLocked(e SystemLogEntry) {
 }
 
 func (b *LogBus) appendXrayLocked(e SystemLogEntry) {
+	if e.at.IsZero() {
+		e.at = time.Now()
+	}
 	b.xray = append(b.xray, e)
 	maxXray := b.maxSize / 2
 	if maxXray < 200 {
@@ -295,6 +310,55 @@ func (b *LogBus) appendXrayLocked(e SystemLogEntry) {
 	if len(b.xray) > maxXray {
 		b.xray = b.xray[len(b.xray)-maxXray:]
 	}
+}
+
+// PruneOlderThan removes all buffered log entries recorded before cutoff and returns how many were removed.
+func (b *LogBus) PruneOlderThan(cutoff time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	removed := 0
+
+	keepProxy := b.proxy[:0]
+	for _, e := range b.proxy {
+		if !e.at.IsZero() && e.at.Before(cutoff) {
+			removed++
+			continue
+		}
+		keepProxy = append(keepProxy, e)
+	}
+	b.proxy = keepProxy
+
+	keepDNS := b.dns[:0]
+	for _, e := range b.dns {
+		if !e.at.IsZero() && e.at.Before(cutoff) {
+			removed++
+			continue
+		}
+		keepDNS = append(keepDNS, e)
+	}
+	b.dns = keepDNS
+
+	keepSys := b.system[:0]
+	for _, e := range b.system {
+		if !e.at.IsZero() && e.at.Before(cutoff) {
+			removed++
+			continue
+		}
+		keepSys = append(keepSys, e)
+	}
+	b.system = keepSys
+
+	keepXray := b.xray[:0]
+	for _, e := range b.xray {
+		if !e.at.IsZero() && e.at.Before(cutoff) {
+			removed++
+			continue
+		}
+		keepXray = append(keepXray, e)
+	}
+	b.xray = keepXray
+
+	return removed
 }
 
 // Clear empties all log ring buffers.

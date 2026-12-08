@@ -900,7 +900,7 @@ const desktopAppHTML = `<!doctype html>
     <div class="brand">
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
-        <div class="brand-name">Neeo VPN <span class="mono" id="appVerLabel" style="font-size:11px; font-weight:400; color:var(--text-3);">v0.5.0</span></div>
+        <div class="brand-name">Neeo VPN <span class="mono" id="appVerLabel" style="font-size:11px; font-weight:400; color:var(--text-3);">v0.5.1</span></div>
         <div class="brand-meta" id="sideModeSub">Режим: CONFIG</div>
       </div>
     </div>
@@ -1403,7 +1403,7 @@ const desktopAppHTML = `<!doctype html>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.5.0</span></div>
+              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.5.1</span></div>
               <div class="setting-desc" id="updateStatusText">Нажмите «Проверить сейчас» для проверки новой версии</div>
             </div>
             <div class="row">
@@ -1419,23 +1419,23 @@ const desktopAppHTML = `<!doctype html>
           <div class="setting-row">
             <div>
               <div class="setting-label">Автообновление подписок</div>
-              <div class="setting-desc">Общий интервал для всех подписок в часах (0 — только вручную)</div>
+              <div class="setting-desc">Общий интервал для всех подписок в часах (по умолчанию 24, 0 — вручную)</div>
             </div>
-            <input id="subRefreshHours" type="number" min="0" value="0" style="width:110px;" onchange="saveConfig()" />
+            <input id="subRefreshHours" type="number" min="0" value="24" style="width:110px;" onchange="saveConfig()" />
           </div>
           <div class="setting-row">
             <div>
               <div class="setting-label">Автообновление конфига и RULE-SET</div>
-              <div class="setting-desc">Интервал в часах (0 — только вручную)</div>
+              <div class="setting-desc">Интервал в часах (по умолчанию 24, 0 — вручную)</div>
             </div>
-            <input id="refreshHours" type="number" min="0" value="0" style="width:110px;" onchange="saveConfig()" />
+            <input id="refreshHours" type="number" min="0" value="24" style="width:110px;" onchange="saveConfig()" />
           </div>
           <div class="setting-row">
             <div>
               <div class="setting-label">Автообновление баз GeoLite2</div>
-              <div class="setting-desc">Интервал в часах для Country.mmdb и Country-asn.mmdb (0 — только вручную)</div>
+              <div class="setting-desc">Интервал в часах для Country.mmdb и Country-asn.mmdb (по умолчанию 24, 0 — вручную)</div>
             </div>
-            <input id="geoRefreshHours" type="number" min="0" value="0" style="width:110px;" onchange="saveConfig()" />
+            <input id="geoRefreshHours" type="number" min="0" value="24" style="width:110px;" onchange="saveConfig()" />
           </div>
         </div>
 
@@ -1497,6 +1497,13 @@ const desktopAppHTML = `<!doctype html>
 
         <!-- Diagnostics -->
         <div class="card">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Автоочистка логов</div>
+              <div class="setting-desc">Удалять записи логов старше указанного срока в днях (по умолчанию 7, 0 — выкл)</div>
+            </div>
+            <input id="logRetentionDays" type="number" min="0" value="7" style="width:110px;" onchange="saveConfig()" />
+          </div>
           <div class="setting-row">
             <div>
               <div class="setting-label">Режим дебага</div>
@@ -1653,9 +1660,10 @@ async function loadState(fillInputs=true) {
     const defPing = cfg.default_ping_mode || 'tcp';
     document.getElementById('subUrls').value = (cfg.subscription_urls || []).join('\n');
     document.getElementById('manualUris').value = (cfg.manual_node_uris || []).join('\n');
-    document.getElementById('subRefreshHours').value = cfg.sub_refresh_hours || 0;
-    document.getElementById('refreshHours').value = cfg.conf_refresh_hours || 0;
-    document.getElementById('geoRefreshHours').value = cfg.geo_refresh_hours || 0;
+    document.getElementById('subRefreshHours').value = cfg.sub_refresh_hours ?? 24;
+    document.getElementById('refreshHours').value = cfg.conf_refresh_hours ?? 24;
+    document.getElementById('geoRefreshHours').value = cfg.geo_refresh_hours ?? 24;
+    document.getElementById('logRetentionDays').value = cfg.log_retention_days ?? 7;
     document.getElementById('defaultPingMode').value = defPing;
     document.getElementById('pingMode').value = defPing;
     document.getElementById('autoStart').checked = !!cfg.auto_start;
@@ -2329,9 +2337,10 @@ function collectConfig() {
   const cfg = Object.assign({}, (appState && appState.config) || {});
   cfg.subscription_urls = document.getElementById('subUrls').value.split('\n').map(s=>s.trim()).filter(Boolean);
   cfg.manual_node_uris = document.getElementById('manualUris').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  cfg.sub_refresh_hours = parseInt(document.getElementById('subRefreshHours').value || '0', 10) || 0;
-  cfg.conf_refresh_hours = parseInt(document.getElementById('refreshHours').value || '0', 10) || 0;
-  cfg.geo_refresh_hours = parseInt(document.getElementById('geoRefreshHours').value || '0', 10) || 0;
+  cfg.sub_refresh_hours = Math.max(0, parseInt(document.getElementById('subRefreshHours').value || '0', 10) || 0);
+  cfg.conf_refresh_hours = Math.max(0, parseInt(document.getElementById('refreshHours').value || '0', 10) || 0);
+  cfg.geo_refresh_hours = Math.max(0, parseInt(document.getElementById('geoRefreshHours').value || '0', 10) || 0);
+  cfg.log_retention_days = Math.max(0, parseInt(document.getElementById('logRetentionDays').value || '0', 10) || 0);
   cfg.default_ping_mode = document.getElementById('defaultPingMode').value || 'tcp';
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;

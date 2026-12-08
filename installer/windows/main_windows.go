@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	appVersion    = "0.5.0"
+	appVersion    = "0.5.1"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 
@@ -361,11 +361,17 @@ func applyRFPresets(cfgPath string) error {
 	if u, _ := doc["asn_mmdb_url"].(string); strings.TrimSpace(u) == "" {
 		doc["asn_mmdb_url"] = presetASNMMDBURL
 	}
+	if _, ok := doc["sub_refresh_hours"]; !ok {
+		doc["sub_refresh_hours"] = 24
+	}
 	if _, ok := doc["conf_refresh_hours"]; !ok {
 		doc["conf_refresh_hours"] = 24
 	}
 	if _, ok := doc["geo_refresh_hours"]; !ok {
-		doc["geo_refresh_hours"] = 72
+		doc["geo_refresh_hours"] = 24
+	}
+	if _, ok := doc["log_retention_days"]; !ok {
+		doc["log_retention_days"] = 7
 	}
 	if _, ok := doc["default_ping_mode"]; !ok {
 		doc["default_ping_mode"] = "tcp"
@@ -816,7 +822,7 @@ const installerHTML = `<!doctype html>
     <div>
       <div class="title-row">
         <h1>Установка Neeo VPN</h1>
-        <span class="ver" id="verTag">v0.5.0</span>
+        <span class="ver" id="verTag">v0.5.1</span>
       </div>
       <div class="sub">Приложение будет зарегистрировано в Windows с ярлыками и деинсталлятором</div>
     </div>

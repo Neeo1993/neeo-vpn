@@ -1,6 +1,9 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLogBus_SeparatesProxyAndDNS(t *testing.T) {
 	bus := NewLogBus(100)
@@ -40,5 +43,41 @@ func TestLogBus_SeparatesProxyAndDNS(t *testing.T) {
 	}
 	if snap.Proxy[2].Route != "PROXY" || snap.Proxy[2].Outbound != "vless" || snap.Proxy[2].Latency != "116ms" {
 		t.Errorf("unexpected vless proxy entry: %+v", snap.Proxy[2])
+	}
+}
+
+func TestLogBus_PruneOlderThan(t *testing.T) {
+	bus := NewLogBus(100)
+	now := time.Now()
+	oldTime := now.AddDate(0, 0, -10)
+	recentTime := now.Add(-1 * time.Hour)
+
+	bus.mu.Lock()
+	bus.proxy = []ProxyLogEntry{
+		{Seq: 1, Target: "old.example:443", at: oldTime},
+		{Seq: 2, Target: "new.example:443", at: recentTime},
+	}
+	bus.dns = []DNSLogEntry{
+		{Seq: 3, Domain: "old.example", at: oldTime},
+	}
+	bus.system = []SystemLogEntry{
+		{Seq: 4, Message: "old sys", at: oldTime},
+		{Seq: 5, Message: "new sys", at: recentTime},
+	}
+	bus.mu.Unlock()
+
+	removed := bus.PruneOlderThan(now.AddDate(0, 0, -7))
+	if removed != 3 {
+		t.Fatalf("removed = %d, want 3", removed)
+	}
+	snap := bus.Snapshot()
+	if len(snap.Proxy) != 1 || snap.Proxy[0].Target != "new.example:443" {
+		t.Fatalf("unexpected remaining proxy logs: %+v", snap.Proxy)
+	}
+	if len(snap.DNS) != 0 {
+		t.Fatalf("expected 0 remaining dns logs, got %d", len(snap.DNS))
+	}
+	if len(snap.System) != 1 || snap.System[0].Message != "new sys" {
+		t.Fatalf("unexpected remaining system logs: %+v", snap.System)
 	}
 }
