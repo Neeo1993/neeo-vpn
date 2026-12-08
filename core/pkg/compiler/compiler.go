@@ -154,13 +154,12 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 	dnsConfig := buildSingBoxDNS(in, dnsRuleSpecs)
 	tunInbound := buildTunInbound(tunName, mtu, in.Merged.General, serverCIDRs, in.AndroidMode, in.SplitTunnel)
 
-	// Keep sing-box at "info" level: sing-box 1.14 already emits all proxy connections,
-	// DNS exchanged/cached answers, warnings, and errors at INFO, whereas "debug" floods
-	// mobile CPUs with hundreds of per-packet XtlsPadding / pre-match lines per second.
+	// Keep sing-box at "info" level on all platforms: sing-box 1.14 already emits all proxy
+	// connections, DNS exchanged/cached answers, warnings, and errors at INFO, whereas "debug"
+	// only adds high-volume per-packet noise (XtlsPadding, pre-match, connection close) that
+	// wastes CPU and evicts useful entries from the ring buffer.
 	logLevel := "info"
-	if in.DebugMode && !in.AndroidMode {
-		logLevel = "debug"
-	}
+	_ = in.DebugMode
 
 	sb := map[string]any{
 		"log": map[string]any{
