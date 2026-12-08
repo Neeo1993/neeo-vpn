@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -92,5 +94,72 @@ func TestRefreshNodes_SeparateSubscriptionGroupsAndLocalConnections(t *testing.T
 	afterCfg := mgr.GetConfig()
 	if len(afterCfg.CollapsedGroups) != 2 {
 		t.Fatalf("expected SaveConfig to preserve collapsed_groups, got %#v", afterCfg.CollapsedGroups)
+	}
+}
+
+func TestAutoConnectDefaultAndActiveNodePersistence(t *testing.T) {
+	dir := t.TempDir()
+	// Simulate an older user_config.json without the auto_connect key.
+	legacyJSON := `{"active_node_id":"old-id","active_node_name":"NodeB","routing_mode":"proxy"}`
+	if err := os.WriteFile(filepath.Join(dir, "user_config.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+
+	mgr, err := NewManager(dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	cfg := mgr.GetConfig()
+	if !cfg.AutoConnect {
+		t.Fatalf("expected legacy config migration to enable AutoConnect by default")
+	}
+	if cfg.ActiveNodeID != "old-id" || cfg.ActiveNodeName != "NodeB" {
+		t.Fatalf("unexpected active node loaded: %q / %q", cfg.ActiveNodeID, cfg.ActiveNodeName)
+	}
+
+	// Saving config with empty ActiveNodeID must preserve previously chosen server.
+	cfg.ActiveNodeID = ""
+	cfg.ActiveNodeName = ""
+	if err := mgr.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	preserved := mgr.GetConfig()
+	if preserved.ActiveNodeID != "old-id" || preserved.ActiveNodeName != "NodeB" {
+		t.Fatalf("expected ActiveNodeID/Name preserved, got %q / %q", preserved.ActiveNodeID, preserved.ActiveNodeName)
+	}
+
+	// AutoConnectIfEnabled with 0 nodes should be a safe no-op.
+	started, err := mgr.AutoConnectIfEnabled(context.Background())
+	if err != nil || started {
+		t.Fatalf("expected no-op when no nodes loaded, got started=%v err=%v", started, err)
+	}
+
+	// Refreshing nodes should remap ActiveNodeID to the new node matching ActiveNodeName.
+	mgr.httpClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := "vless://00000000-0000-4000-8000-000000000001@a.example.com:443?security=tls&type=tcp#NodeA\n" +
+				"vless://00000000-0000-4000-8000-000000000002@b.example.com:443?security=tls&type=tcp#NodeB\n"
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	}
+	preserved.SubscriptionURLs = []string{"https://sub.example.test/list"}
+	if err := mgr.SaveConfig(preserved); err != nil {
+		t.Fatalf("SaveConfig sub: %v", err)
+	}
+	nodes, _, err := mgr.RefreshNodes(context.Background())
+	if err != nil {
+		t.Fatalf("RefreshNodes: %v", err)
+	}
+	var nodeBID string
+	for _, n := range nodes {
+		if n.Name == "NodeB" {
+			nodeBID = n.ID
+		}
+	}
+	remapped := mgr.GetConfig()
+	if remapped.ActiveNodeID != nodeBID || remapped.ActiveNodeName != "NodeB" {
+		t.Fatalf("expected ActiveNodeID remapped to %q, got %q (%q)", nodeBID, remapped.ActiveNodeID, remapped.ActiveNodeName)
 	}
 }

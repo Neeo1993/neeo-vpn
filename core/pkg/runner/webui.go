@@ -416,6 +416,20 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 		writeJSON(w, http.StatusOK, map[string]any{"status": st})
 	})
 
+	mux.HandleFunc("/api/auto-connect", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		started, err := mgr.AutoConnectIfEnabled(context.Background())
+		st, _, _ := mgr.Status()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"started": started, "error": err.Error(), "status": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"started": started, "status": st})
+	})
+
 	mux.HandleFunc("/api/stop", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1169,7 +1183,7 @@ const desktopAppHTML = `<!doctype html>
       </button>
     </nav>
 
-    <button class="btn sec sm" id="sideUpdateBtn" style="display:none; margin:0 8px 6px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="go('settings')">
+    <button class="btn sec sm" id="sideUpdateBtn" style="display:none; margin:0 8px 6px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="applyUpdateFromSidebar()">
       <span id="sideUpdateLabel">Доступно обновление</span>
       <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
     </button>
@@ -1622,6 +1636,13 @@ const desktopAppHTML = `<!doctype html>
             <div class="setting-label" id="autoStartLabel">Запускать вместе с загрузкой Windows</div>
             <label class="check-row"><input type="checkbox" id="autoStart" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Подключаться к выбранному серверу при запуске приложения</div>
+              <div class="setting-desc">Автоматически восстанавливать VPN-подключение при запуске и после обновления</div>
+            </div>
+            <label class="check-row"><input type="checkbox" id="autoConnect" onchange="saveConfig()" /> <span>Включить</span></label>
+          </div>
           <div class="setting-row" id="rowMinimizeToTray">
             <div class="setting-label">Не закрывать приложение при закрытии окна</div>
             <label class="check-row"><input type="checkbox" id="minimizeToTray" onchange="saveConfig()" /> <span>Включить</span></label>
@@ -1949,6 +1970,7 @@ async function loadState(fillInputs=true) {
     document.getElementById('defaultPingMode').value = defPing;
     document.getElementById('pingMode').value = defPing;
     document.getElementById('autoStart').checked = !!cfg.auto_start;
+    document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
     document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
     document.getElementById('autoCheckUpdates').checked = cfg.auto_check_updates !== false;
     document.getElementById('updateCheckInterval').value = cfg.update_check_interval || 'daily';
@@ -2097,10 +2119,14 @@ function renderUpdateUI(upd) {
     applyBtn.disabled = true;
     applyBtn.textContent = 'Обновление...';
     checkBtn.disabled = true;
+    sideBtn.style.display = 'inline-flex';
+    sideBtn.disabled = true;
+    sideLbl.textContent = 'Обновление...';
     return;
   }
   applyBtn.disabled = false;
   applyBtn.textContent = 'Обновить';
+  sideBtn.disabled = false;
 
   if (!upd || (!upd.checked_at && !upd.error && !upd.available)) {
     statusEl.textContent = 'Нажмите «Проверить сейчас»';
@@ -2116,14 +2142,21 @@ function renderUpdateUI(upd) {
   }
   if (upd.available) {
     statusEl.textContent = 'Доступна версия v' + upd.latest_version + (upd.checked_at ? (' · проверено ' + upd.checked_at) : '');
-    applyBtn.style.display = upd.download_url ? 'inline-flex' : 'none';
-    sideLbl.textContent = 'Доступна v' + upd.latest_version;
-    sideBtn.style.display = 'inline-flex';
+    const hasAsset = !!upd.download_url;
+    applyBtn.style.display = hasAsset ? 'inline-flex' : 'none';
+    sideLbl.textContent = 'Обновить до v' + upd.latest_version;
+    sideBtn.style.display = hasAsset ? 'inline-flex' : 'none';
   } else {
     statusEl.textContent = 'Установлена последняя версия' + (upd.checked_at ? (' · проверено ' + upd.checked_at) : '');
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
   }
+}
+
+async function applyUpdateFromSidebar() {
+  if (appState && appState.update && appState.update.applying) return;
+  go('settings');
+  await applyUpdate();
 }
 
 async function checkForUpdates() {
@@ -2147,10 +2180,14 @@ async function checkForUpdates() {
 async function applyUpdate() {
   const btn = document.getElementById('applyUpdateBtn');
   const checkBtn = document.getElementById('checkUpdateBtn');
+  const sideBtn = document.getElementById('sideUpdateBtn');
+  const sideLbl = document.getElementById('sideUpdateLabel');
   const statusEl = document.getElementById('updateStatusText');
   btn.disabled = true;
   btn.textContent = 'Обновление...';
   checkBtn.disabled = true;
+  if (sideBtn) { sideBtn.disabled = true; }
+  if (sideLbl) { sideLbl.textContent = 'Обновление...'; }
   statusEl.textContent = 'Загрузка и установка обновления, приложение перезапустится автоматически...';
   try {
     await api('/api/updates/apply', 'POST');
@@ -2160,6 +2197,7 @@ async function applyUpdate() {
     btn.disabled = false;
     btn.textContent = 'Обновить';
     checkBtn.disabled = false;
+    if (sideBtn) { sideBtn.disabled = false; }
     await loadState(false);
   }
 }
@@ -2340,9 +2378,8 @@ function renderNodes(nodes, activeId) {
         ? '<span class="tag proxy">VLESS XHTTP</span>'
         : '<span class="tag">' + esc(n.protocol.toUpperCase()) + '</span>';
       const idAttr = esc(n.id);
-      const safeName = esc(n.name).replace(/'/g, '');
       const busy = !!pingPending[n.id];
-      return '<div class="list-row clickable ' + (active ? 'selected' : '') + '" onclick="selectNode(\'' + idAttr + '\',\'' + safeName + '\')">'
+      return '<div class="list-row clickable ' + (active ? 'selected' : '') + '" onclick="selectNode(\'' + idAttr + '\')">'
         + '<span class="radio-dot ' + (active ? 'on' : '') + '"></span>'
         + '<div class="list-main">'
         + '<div class="list-title"><span>' + esc(n.name) + '</span>' + protoTag + '</div>'
@@ -2428,7 +2465,9 @@ async function saveAndRefreshNodes() {
   }
 }
 
-async function selectNode(id, name) {
+async function selectNode(id, fallbackName) {
+  const found = ((appState && appState.nodes) || []).find(n => n.id === id);
+  const name = (found && found.name) || fallbackName || '';
   appState.config.active_node_id = id;
   appState.config.active_node_name = name;
   await api('/api/config', 'POST', collectConfig());
@@ -2869,6 +2908,7 @@ function collectConfig() {
   cfg.log_retention_days = Math.max(0, parseInt(document.getElementById('logRetentionDays').value || '0', 10) || 0);
   cfg.default_ping_mode = document.getElementById('defaultPingMode').value || 'tcp';
   cfg.auto_start = document.getElementById('autoStart').checked;
+  cfg.auto_connect = document.getElementById('autoConnect').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;
   cfg.auto_check_updates = document.getElementById('autoCheckUpdates').checked;
   cfg.update_check_interval = document.getElementById('updateCheckInterval').value || 'daily';

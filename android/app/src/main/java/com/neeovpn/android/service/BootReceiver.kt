@@ -16,12 +16,17 @@ class BootReceiver : BroadcastReceiver() {
         }
         val cfgFile = File(File(context.filesDir, "data"), "user_config.json")
         if (!cfgFile.exists()) return
-        val autoStart = try {
-            JSONObject(cfgFile.readText()).optBoolean("auto_start", false)
+        val shouldStart = try {
+            val json = JSONObject(cfgFile.readText())
+            if (act == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                json.optBoolean("auto_connect", true)
+            } else {
+                json.optBoolean("auto_start", false)
+            }
         } catch (_: Throwable) {
             false
         }
-        if (!autoStart) return
+        if (!shouldStart) return
         if (VpnService.prepare(context) != null) return
 
         val svcIntent = Intent(context, NeeoVpnService::class.java).apply {

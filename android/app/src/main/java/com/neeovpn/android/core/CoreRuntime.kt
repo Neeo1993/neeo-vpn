@@ -21,9 +21,11 @@ import com.neeovpn.android.service.NeeoVpnService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -66,7 +68,33 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
 
     private val uidPackagesCache = ConcurrentHashMap<Int, List<String>>()
 
+    @Volatile
+    private var autoConnectChecked = false
+
     private val startLock = Any()
+
+    fun maybeAutoConnectOnLaunch() {
+        if (autoConnectChecked) return
+        autoConnectChecked = true
+        val url = uiUrl
+        if (url.isEmpty()) return
+        // Only auto-connect without prompting if Android VPN consent was already granted earlier.
+        if (VpnService.prepare(appContext) != null) return
+        if (NeeoCoreBridge.nativeIsRunning()) return
+        Thread {
+            try {
+                val conn = (URL("$url/api/auto-connect").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 20000
+                }
+                conn.responseCode
+                conn.disconnect()
+            } catch (e: Throwable) {
+                Log.w(TAG, "auto-connect on launch failed", e)
+            }
+        }.start()
+    }
 
     fun ensureStarted(): String {
         if (uiUrl.isNotEmpty()) return uiUrl

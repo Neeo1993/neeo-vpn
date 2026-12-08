@@ -249,6 +249,18 @@ func (b *pipeBackend) StartVPN(ctx context.Context) error {
 	return nil
 }
 
+func (b *pipeBackend) AutoConnect(ctx context.Context) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://neeo-service/api/auto-connect", nil)
+	if err != nil {
+		return
+	}
+	resp, err := b.client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		b.Refresh()
+	}
+}
+
 func (b *pipeBackend) StopVPN() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -388,7 +400,16 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		mgr.SetStatusCallback(func(_ engine.StatusSnapshot, _ UserConfig) {
 			updateTray()
 		})
+		go func() {
+			_, _ = mgr.AutoConnectIfEnabled(context.Background())
+		}()
 	} else {
+		go func() {
+			acCtx, acCancel := context.WithTimeout(srvCtx, 20*time.Second)
+			defer acCancel()
+			pipeB.AutoConnect(acCtx)
+			updateTray()
+		}()
 		// Poll Windows Service state over Named Pipe to keep tray icon, tooltip, and titlebar theme in sync.
 		go func() {
 			lastTheme := initCfg.Theme

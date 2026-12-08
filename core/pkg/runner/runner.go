@@ -76,6 +76,7 @@ type UserConfig struct {
 	LogRetentionDays     int             `json:"log_retention_days"`
 	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "tcp" (default), "icmp", "connect"
 	AutoStart            bool            `json:"auto_start"`
+	AutoConnect          bool            `json:"auto_connect"`
 	MinimizeToTray       bool            `json:"minimize_to_tray"`
 	AutoCheckUpdates     bool            `json:"auto_check_updates"`
 	UpdateCheckInterval  string          `json:"update_check_interval,omitempty"` // "daily" (default), "weekly", "monthly"
@@ -169,6 +170,7 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			GeoRefreshHours:  24,
 			LogRetentionDays: 7,
 			DefaultPingMode:     "tcp",
+			AutoConnect:         true,
 			MinimizeToTray:      true,
 			AutoCheckUpdates:    true,
 			UpdateCheckInterval: "daily",
@@ -423,6 +425,9 @@ func (m *Manager) loadConfig() error {
 		if _, ok := rawFields["minimize_to_tray"]; !ok {
 			cfg.MinimizeToTray = true
 		}
+		if _, ok := rawFields["auto_connect"]; !ok {
+			cfg.AutoConnect = true
+		}
 		if _, ok := rawFields["auto_check_updates"]; !ok {
 			cfg.AutoCheckUpdates = true
 		}
@@ -560,6 +565,12 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	}
 	if cfg.ActiveConfigID == "" {
 		cfg.ActiveConfigID = m.cfg.ActiveConfigID
+	}
+	if cfg.ActiveNodeID == "" && m.cfg.ActiveNodeID != "" {
+		cfg.ActiveNodeID = m.cfg.ActiveNodeID
+		if cfg.ActiveNodeName == "" {
+			cfg.ActiveNodeName = m.cfg.ActiveNodeName
+		}
 	}
 	if cfg.CollapsedGroups == nil {
 		cfg.CollapsedGroups = m.cfg.CollapsedGroups
@@ -1202,6 +1213,16 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	m.mu.Lock()
 	m.nodes = allNodes
 	m.lastWarnings = warnings
+	// Keep the user's last selected node pinned even if subscription URI parameters changed its hash ID.
+	if len(allNodes) > 0 && (m.cfg.ActiveNodeID != "" || m.cfg.ActiveNodeName != "") {
+		if matched := selectNode(allNodes, m.cfg.ActiveNodeID, m.cfg.ActiveNodeName); matched != nil {
+			if matched.ID != m.cfg.ActiveNodeID || matched.Name != m.cfg.ActiveNodeName {
+				m.cfg.ActiveNodeID = matched.ID
+				m.cfg.ActiveNodeName = matched.Name
+				_ = m.saveConfigLocked()
+			}
+		}
+	}
 	m.saveNodesCacheLocked()
 	m.mu.Unlock()
 	m.notifyStatus()
@@ -1229,6 +1250,14 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 	activeNode := selectNode(nodes, cfg.ActiveNodeID, cfg.ActiveNodeName)
 	if activeNode == nil {
 		return m.orch.Status(), errors.New("не выбран активный сервер")
+	}
+	// Persist the selected node so restarts and updates always restore the exact last inbound.
+	if activeNode.ID != cfg.ActiveNodeID || activeNode.Name != cfg.ActiveNodeName {
+		m.mu.Lock()
+		m.cfg.ActiveNodeID = activeNode.ID
+		m.cfg.ActiveNodeName = activeNode.Name
+		_ = m.saveConfigLocked()
+		m.mu.Unlock()
 	}
 
 	compileInput, warnings, err := m.prepareCompileInput(ctx, cfg, activeNode)
@@ -1269,6 +1298,25 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 	log.Printf("[neeo] connected node=%q protocol=%s mode=%s xray_bridge=%v debug=%v warnings=%d",
 		st.ActiveNodeName, activeNode.Protocol, cfg.RoutingMode, st.XrayBridgeActive, cfg.DebugMode, len(warnings))
 	return st, nil
+}
+
+// AutoConnectIfEnabled starts the VPN tunnel on app launch if auto_connect is enabled,
+// the tunnel is currently disconnected, and at least one server node is already available.
+func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
+	cfg := m.GetConfig()
+	if !cfg.AutoConnect {
+		return false, nil
+	}
+	st := m.orch.Status()
+	if st.State == engine.StateConnected || st.State == engine.StateConnecting || st.State == engine.StateReloading {
+		return false, nil
+	}
+	if len(m.Nodes()) == 0 {
+		return false, nil
+	}
+	m.orch.Logs().Ingest("INFO", "service", "auto-connecting to last selected server on launch")
+	_, err := m.Start(ctx)
+	return true, err
 }
 
 // Stop disconnects the tunnel cleanly.

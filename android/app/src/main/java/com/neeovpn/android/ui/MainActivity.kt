@@ -127,6 +127,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     webView.loadUrl(uiUrl)
                 }
+                NeeoApp.instance.runtime.maybeAutoConnectOnLaunch()
             } catch (e: Throwable) {
                 runOnUiThread {
                     Toast.makeText(this, "Ошибка запуска ядра: ${e.message}", Toast.LENGTH_LONG).show()
