@@ -20,7 +20,7 @@ import (
 	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
 )
 
-const appVersion = "0.7.0"
+const appVersion = "0.7.1"
 
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte

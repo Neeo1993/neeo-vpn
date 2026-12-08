@@ -24,7 +24,7 @@ import (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.7.0"
+const AppVersion = "0.7.1"
 
 // LocalConnectionsGroup is the display group name for NaiveProxy and manually added local servers.
 const LocalConnectionsGroup = "Локальные подключения"
