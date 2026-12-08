@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,10 +20,11 @@ import (
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
+	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
 )
 
 const (
-	appVersion    = "0.5.2"
+	appVersion    = "0.6.1"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 
@@ -63,7 +63,6 @@ var (
 	procMessageBoxW          = user32.NewProc("MessageBoxW")
 	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
 	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
-	procShellExecuteW        = shell32.NewProc("ShellExecuteW")
 	procSHChangeNotify       = shell32.NewProc("SHChangeNotify")
 	procCoInitializeEx       = ole32.NewProc("CoInitializeEx")
 	procCoTaskMemFree        = ole32.NewProc("CoTaskMemFree")
@@ -74,7 +73,6 @@ const (
 	mbOK              = 0x00000000
 	mbIconError       = 0x00000010
 	mbIconInformation = 0x00000040
-	swShowNormal      = 1
 
 	wmSetIcon     = 0x0080
 	iconSmall     = 0
@@ -106,17 +104,14 @@ func main() {
 
 	targetDir, updateDir, createShortcut, installPresets, silent := parseCLIArgs()
 
-	// Silent in-place self-update mode triggered by the running app's "Обновить" button
+	// Silent in-place self-update mode triggered by NeeoVPNService (runs under SYSTEM, zero UAC)
 	if updateDir != "" {
-		time.Sleep(700 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		if err := performInstall(updateDir, false, false, true); err != nil {
 			showMessageBox(0, "Neeo VPN", "Ошибка обновления:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		exePath := filepath.Join(updateDir, "neeo-vpn.exe")
-		cmd := exec.Command(exePath)
-		cmd.Dir = updateDir
-		_ = cmd.Start()
+		_ = winutil.LaunchInActiveUserSession(filepath.Join(updateDir, "neeo-vpn.exe"), updateDir)
 		return
 	}
 
@@ -180,15 +175,6 @@ func main() {
 			return
 		}
 		if err := performInstall(dir, req.Shortcut, req.Presets, false); err != nil {
-			if os.IsPermission(err) {
-				if relaunchElevated(ownerHWND, dir, req.Shortcut, req.Presets) {
-					writeJSON(w, http.StatusOK, map[string]any{"elevated": true})
-					if wv != nil {
-						wv.Dispatch(func() { wv.Terminate() })
-					}
-					return
-				}
-			}
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -260,15 +246,25 @@ func main() {
 }
 
 func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
-	// Stop running client cleanly if upgrading an existing installation
-	_ = runHidden("taskkill.exe", "/F", "/IM", "neeo-vpn.exe")
-	time.Sleep(450 * time.Millisecond)
+	// 1. Stop Windows Service and any running UI client via pure Win32 APIs (zero taskkill/sc)
+	_ = winutil.StopService()
+	winutil.TerminateProcessesByName("neeo-vpn.exe")
+	time.Sleep(350 * time.Millisecond)
 
-	if err := os.MkdirAll(filepath.Join(targetDir, "data"), 0o755); err != nil {
+	dataDir := filepath.Join(targetDir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
+
+	// Clean up obsolete .vbs launcher left over from v0.5.x
+	_ = os.Remove(filepath.Join(targetDir, "Launch Neeo VPN.vbs"))
+
+	exePath := filepath.Join(targetDir, "neeo-vpn.exe")
+	uninstallPath := filepath.Join(targetDir, "uninstall.exe")
+	iconPath := filepath.Join(targetDir, "neeo-vpn.ico")
+
 	var totalBytes int64
-	if n, err := writeGzipAssetRetry(embeddedAppGz, filepath.Join(targetDir, "neeo-vpn.exe")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedAppGz, exePath); err != nil {
 		return fmt.Errorf("neeo-vpn.exe: %w", err)
 	} else {
 		totalBytes += n
@@ -283,27 +279,20 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	} else {
 		totalBytes += n
 	}
-	if n, err := writeGzipAssetRetry(embeddedUninstallGz, filepath.Join(targetDir, "uninstall.exe")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedUninstallGz, uninstallPath); err != nil {
 		return fmt.Errorf("uninstall.exe: %w", err)
 	} else {
 		totalBytes += n
 	}
-	if err := os.WriteFile(filepath.Join(targetDir, "neeo-vpn.ico"), embeddedIconICO, 0o644); err != nil {
+	if err := os.WriteFile(iconPath, embeddedIconICO, 0o644); err != nil {
 		return fmt.Errorf("neeo-vpn.ico: %w", err)
 	}
 	totalBytes += int64(len(embeddedIconICO))
 
-	launcherVbs := "Set sh = CreateObject(\"Shell.Application\")\r\n" +
-		"dir = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, \"\\\") - 1)\r\n" +
-		"sh.ShellExecute dir & \"\\neeo-vpn.exe\", \"\", dir, \"runas\", 1\r\n"
-	if err := os.WriteFile(filepath.Join(targetDir, "Launch Neeo VPN.vbs"), []byte(launcherVbs), 0o644); err != nil {
-		return err
-	}
-
 	readmeTxt := "Neeo VPN " + appVersion + " (Windows x64)\r\n" +
 		"==================================\r\n\r\n" +
 		"Компоненты:\r\n" +
-		"  - neeo-vpn.exe\r\n" +
+		"  - neeo-vpn.exe    (служба NeeoVPNService + клиентский UI)\r\n" +
 		"  - wintun.dll\r\n" +
 		"  - libcronet.dll\r\n" +
 		"  - uninstall.exe\r\n"
@@ -312,16 +301,30 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	}
 
 	if installPresets && !isUpdate {
-		if err := applyRFPresets(filepath.Join(targetDir, "data", "user_config.json")); err != nil {
+		if err := applyRFPresets(filepath.Join(dataDir, "user_config.json")); err != nil {
 			return fmt.Errorf("установка пресетов: %w", err)
 		}
 	}
 
-	_ = createStartMenuShortcuts(targetDir)
-	if createShortcut && !isUpdate {
-		_ = createDesktopShortcut(targetDir)
+	// 2. Register and start the privileged Windows Service via native Win32 SCM APIs
+	if err := winutil.InstallAndStartService(exePath, dataDir); err != nil {
+		return err
 	}
-	_ = registerWindowsUninstall(targetDir, totalBytes)
+
+	// 3. Create native COM shortcuts pointing directly to neeo-vpn.exe (unprivileged, zero UAC!)
+	if smDir := winutil.StartMenuProgramsDir(); smDir != "" {
+		appFolder := filepath.Join(smDir, "Neeo VPN")
+		_ = winutil.CreateShortcut(filepath.Join(appFolder, "Neeo VPN.lnk"), exePath, "", targetDir, iconPath, "Neeo VPN")
+		_ = winutil.CreateShortcut(filepath.Join(appFolder, "Удалить Neeo VPN.lnk"), uninstallPath, "", targetDir, iconPath, "Удалить Neeo VPN")
+	}
+	if createShortcut && !isUpdate {
+		if desk := winutil.DesktopDir(); desk != "" {
+			_ = winutil.CreateShortcut(filepath.Join(desk, "Neeo VPN.lnk"), exePath, "", targetDir, iconPath, "Neeo VPN")
+		}
+	}
+
+	// 4. Register in Windows Apps & Features via native Win32 Registry API
+	_ = winutil.RegisterUninstall(appVersion, appPublisher, appProjectURL, targetDir, totalBytes)
 
 	const shcneAssocChanged = 0x08000000
 	const shcnfIDList = 0x0000
@@ -329,10 +332,11 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	return nil
 }
 
-// applyPostInstallPrefs persists auto_start and minimize_to_tray into data/user_config.json
-// and registers/removes Windows login autostart accordingly.
+// applyPostInstallPrefs persists auto_start and minimize_to_tray into data/user_config.json,
+// registers HKCU\...\Run via native Win32 Registry API (zero schtasks.exe), and syncs the service.
 func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool) error {
-	cfgPath := filepath.Join(targetDir, "data", "user_config.json")
+	dataDir := filepath.Join(targetDir, "data")
+	cfgPath := filepath.Join(dataDir, "user_config.json")
 	doc := map[string]any{}
 	if existing, err := os.ReadFile(cfgPath); err == nil && len(bytes.TrimSpace(existing)) > 0 {
 		_ = json.Unmarshal(existing, &doc)
@@ -379,30 +383,13 @@ func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool
 		return err
 	}
 
-	applyWindowsAutoStart(filepath.Join(targetDir, "neeo-vpn.exe"), autoStart)
+	exePath := filepath.Join(targetDir, "neeo-vpn.exe")
+	_ = winutil.SetAutoStart(exePath, autoStart)
+
+	// Restart service cleanly so it reloads updated user_config.json immediately
+	_ = winutil.StopService()
+	_ = winutil.InstallAndStartService(exePath, dataDir)
 	return nil
-}
-
-func applyWindowsAutoStart(exePath string, enabled bool) {
-	const taskName = "NeeoVPNAutoStart"
-	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-	const regVal = "NeeoVPN"
-
-	if !enabled {
-		_ = runHidden("schtasks.exe", "/Delete", "/TN", taskName, "/F")
-		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
-		return
-	}
-	taskCmd := fmt.Sprintf(`"%s" --minimized`, exePath)
-	if runHidden("schtasks.exe", "/Create", "/TN", taskName, "/TR", taskCmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F") == nil {
-		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
-		return
-	}
-	if runHidden("schtasks.exe", "/Create", "/TN", taskName, "/TR", taskCmd, "/SC", "ONLOGON", "/F") == nil {
-		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
-		return
-	}
-	_ = runHidden("reg.exe", "add", regKey, "/v", regVal, "/t", "REG_SZ", "/d", taskCmd, "/f")
 }
 
 // applyRFPresets writes or merges the two RU-NET .conf presets + GeoLite2 Country & ASN URLs
@@ -507,62 +494,9 @@ func applyRFPresets(cfgPath string) error {
 	return os.Rename(tmp, cfgPath)
 }
 
-func registerWindowsUninstall(targetDir string, totalBytes int64) error {
-	regKey := `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\NeeoVPN`
-	uninstallExe := filepath.Join(targetDir, "uninstall.exe")
-	iconPath := filepath.Join(targetDir, "neeo-vpn.ico")
-	sizeKB := totalBytes / 1024
-	if sizeKB < 1024 {
-		sizeKB = 60000
-	}
-
-	entries := [][]string{
-		{"add", regKey, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Neeo VPN", "/f"},
-		{"add", regKey, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", appVersion, "/f"},
-		{"add", regKey, "/v", "Publisher", "/t", "REG_SZ", "/d", appPublisher, "/f"},
-		{"add", regKey, "/v", "DisplayIcon", "/t", "REG_SZ", "/d", iconPath, "/f"},
-		{"add", regKey, "/v", "InstallLocation", "/t", "REG_SZ", "/d", targetDir, "/f"},
-		{"add", regKey, "/v", "UninstallString", "/t", "REG_SZ", "/d", fmt.Sprintf(`"%s"`, uninstallExe), "/f"},
-		{"add", regKey, "/v", "QuietUninstallString", "/t", "REG_SZ", "/d", fmt.Sprintf(`"%s" --silent`, uninstallExe), "/f"},
-		{"add", regKey, "/v", "URLInfoAbout", "/t", "REG_SZ", "/d", appProjectURL, "/f"},
-		{"add", regKey, "/v", "EstimatedSize", "/t", "REG_DWORD", "/d", fmt.Sprintf("%d", sizeKB), "/f"},
-		{"add", regKey, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"},
-		{"add", regKey, "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"},
-	}
-	for _, args := range entries {
-		if err := runHidden("reg.exe", args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func relaunchElevated(hwnd syscall.Handle, targetDir string, createShortcut bool, installPresets bool) bool {
-	selfExe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	args := fmt.Sprintf(`--install-dir "%s"`, targetDir)
-	if !createShortcut {
-		args += " --no-shortcut"
-	}
-	if !installPresets {
-		args += " --no-presets"
-	}
-	ret, _, _ := procShellExecuteW.Call(
-		uintptr(hwnd),
-		uintptr(unsafe.Pointer(mustUTF16Ptr("runas"))),
-		uintptr(unsafe.Pointer(mustUTF16Ptr(selfExe))),
-		uintptr(unsafe.Pointer(mustUTF16Ptr(args))),
-		0,
-		swShowNormal,
-	)
-	return ret > 32
-}
-
 func writeGzipAssetRetry(gzData []byte, dstPath string) (int64, error) {
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 6; attempt++ {
 		n, err := writeGzipAsset(gzData, dstPath)
 		if err == nil {
 			return n, nil
@@ -602,61 +536,6 @@ func writeGzipAsset(gzData []byte, dstPath string) (int64, error) {
 	return n, nil
 }
 
-func createDesktopShortcut(targetDir string) error {
-	ps := fmt.Sprintf(
-		`$ws = New-Object -ComObject WScript.Shell; `+
-			`$lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Neeo VPN.lnk')); `+
-			`$lnk.TargetPath = 'wscript.exe'; `+
-			`$lnk.Arguments = '"%s"'; `+
-			`$lnk.WorkingDirectory = '%s'; `+
-			`$lnk.IconLocation = '%s,0'; `+
-			`$lnk.Description = 'Neeo VPN'; `+
-			`$lnk.Save()`,
-		psEscape(filepath.Join(targetDir, "Launch Neeo VPN.vbs")),
-		psEscape(targetDir),
-		psEscape(filepath.Join(targetDir, "neeo-vpn.ico")),
-	)
-	return runHidden("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
-}
-
-func createStartMenuShortcuts(targetDir string) error {
-	ps := fmt.Sprintf(
-		`$sm = Join-Path ([Environment]::GetFolderPath('Programs')) 'Neeo VPN'; `+
-			`New-Item -ItemType Directory -Force -Path $sm | Out-Null; `+
-			`$ws = New-Object -ComObject WScript.Shell; `+
-			`$app = $ws.CreateShortcut((Join-Path $sm 'Neeo VPN.lnk')); `+
-			`$app.TargetPath = 'wscript.exe'; `+
-			`$app.Arguments = '"%s"'; `+
-			`$app.WorkingDirectory = '%s'; `+
-			`$app.IconLocation = '%s,0'; `+
-			`$app.Description = 'Neeo VPN'; `+
-			`$app.Save(); `+
-			`$un = $ws.CreateShortcut((Join-Path $sm 'Удалить Neeo VPN.lnk')); `+
-			`$un.TargetPath = '%s'; `+
-			`$un.WorkingDirectory = '%s'; `+
-			`$un.IconLocation = '%s,0'; `+
-			`$un.Description = 'Удалить Neeo VPN'; `+
-			`$un.Save()`,
-		psEscape(filepath.Join(targetDir, "Launch Neeo VPN.vbs")),
-		psEscape(targetDir),
-		psEscape(filepath.Join(targetDir, "neeo-vpn.ico")),
-		psEscape(filepath.Join(targetDir, "uninstall.exe")),
-		psEscape(targetDir),
-		psEscape(filepath.Join(targetDir, "neeo-vpn.ico")),
-	)
-	return runHidden("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
-}
-
-func psEscape(s string) string {
-	return strings.ReplaceAll(s, `'`, `''`)
-}
-
-func runHidden(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return cmd.Run()
-}
-
 func browseFolder(owner syscall.Handle) string {
 	var display [260]uint16
 	bi := browseInfoW{
@@ -680,10 +559,13 @@ func browseFolder(owner syscall.Handle) string {
 }
 
 func defaultInstallDir() string {
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		return filepath.Join(localAppData, "NeeoVPN")
+	if existing := winutil.ReadExistingInstallDir(); existing != "" {
+		return existing
 	}
-	return `C:\NeeoVPN`
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		return filepath.Join(pf, "NeeoVPN")
+	}
+	return `C:\Program Files\NeeoVPN`
 }
 
 func parseCLIArgs() (targetDir string, updateDir string, createShortcut bool, installPresets bool, silent bool) {
@@ -947,7 +829,7 @@ const installerHTML = `<!doctype html>
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
       <h1>Установка Neeo VPN</h1>
-      <span class="ver" id="verTag">v0.5.2</span>
+      <span class="ver" id="verTag">v0.6.1</span>
     </div>
   </div>
 
@@ -955,7 +837,7 @@ const installerHTML = `<!doctype html>
   <div class="card" id="stepInstall">
     <label class="fld-lbl" for="dirInput">Папка установки</label>
     <div class="path-row">
-      <input id="dirInput" type="text" placeholder="C:\Users\...\AppData\Local\NeeoVPN" />
+      <input id="dirInput" type="text" placeholder="C:\Program Files\NeeoVPN" />
       <button class="btn sec" id="browseBtn" onclick="doBrowse()">Обзор...</button>
     </div>
 
@@ -1038,10 +920,6 @@ async function doInstall() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ошибка установки');
-    if (data.elevated) {
-      st.textContent = 'Запуск с правами администратора...';
-      return;
-    }
     installedDir = data.dir;
     fill.style.width = '100%';
     document.getElementById('donePath').textContent = installedDir;

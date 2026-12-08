@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -160,8 +161,29 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 	o.lastSingBox = string(sbJSON)
 
 	if err := o.backend.StartSingBox(ctx, sbJSON); err != nil {
-		_ = o.backend.StopXray()
-		return o.failLocked(fmt.Errorf("start sing-box: %w", err))
+		// On Windows, if a previous process was killed abruptly, Wintun can leave an orphaned
+		// adapter name ("Cannot create a file when that file already exists | Element not found").
+		// Retry once automatically with a fresh unique adapter name so the tunnel connects seamlessly.
+		errMsg := strings.ToLower(err.Error())
+		if strings.Contains(errMsg, "create adapter") || strings.Contains(errMsg, "file already exists") || strings.Contains(errMsg, "open existing adapter") {
+			fallbackTun := fmt.Sprintf("NeeoTUN-%04x", time.Now().UnixNano()&0xFFFF)
+			o.logBus.Ingest("WARN", "service", fmt.Sprintf("TUN adapter conflict (%v), retrying with %s", err, fallbackTun))
+			in.TunInterfaceName = fallbackTun
+			if retryPlan, cErr := compiler.Compile(in); cErr == nil {
+				if retryJSON, mErr := json.MarshalIndent(retryPlan.SingBoxConfig, "", "  "); mErr == nil {
+					o.lastSingBox = string(retryJSON)
+					if retryErr := o.backend.StartSingBox(ctx, retryJSON); retryErr == nil {
+						err = nil
+					} else {
+						err = retryErr
+					}
+				}
+			}
+		}
+		if err != nil {
+			_ = o.backend.StopXray()
+			return o.failLocked(fmt.Errorf("start sing-box: %w", err))
+		}
 	}
 
 	if enableKillSwitch {

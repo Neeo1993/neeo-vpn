@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
@@ -20,6 +21,7 @@ import (
 
 func main() {
 	// Modes
+	serviceMode := flag.Bool("service", false, "Run as privileged Windows Service (Named Pipe IPC)")
 	desktopMode := flag.Bool("desktop", false, "Open native desktop application window (default when run with no flags)")
 	startMinimized := flag.Bool("minimized", false, "Start desktop app minimized in the system tray")
 	runMode := flag.Bool("run", false, "Connect VPN tunnel in headless CLI mode (requires Administrator on Windows)")
@@ -57,14 +59,42 @@ func main() {
 		}
 	}
 
+	// 1. Windows Service mode (auto-detected via SCM or explicit --service flag)
+	if *serviceMode || runner.IsRunningAsWindowsService() {
+		if err := runner.RunWindowsService(resolvedDataDir); err != nil {
+			log.Fatalf("service failed: %v", err)
+		}
+		return
+	}
+
+	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
+	// 2. Desktop UI mode: connect to running NeeoVPNService (unprivileged, zero UAC!) if available,
+	// otherwise fall back to standalone in-process Manager (portable mode).
+	if *desktopMode || (!*runMode && !*uiMode && !*listNodes && *subURL == "" && *nodeURI == "") {
+		if runner.WaitForServicePipe(2500 * time.Millisecond) {
+			if err := runner.LaunchDesktopWindow(ctx, nil, *startMinimized); err != nil {
+				log.Fatalf("desktop client failed: %v", err)
+			}
+			return
+		}
+		mgr, err := runner.NewManager(resolvedDataDir, nil)
+		if err != nil {
+			log.Fatalf("init runner: %v", err)
+		}
+		defer mgr.Close()
+		if err := runner.LaunchDesktopWindow(ctx, mgr, *startMinimized); err != nil {
+			log.Fatalf("desktop app failed: %v", err)
+		}
+		return
+	}
+
 	mgr, err := runner.NewManager(resolvedDataDir, nil)
 	if err != nil {
 		log.Fatalf("init runner: %v", err)
 	}
 	defer mgr.Close()
-
-	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSig()
 
 	if *listNodes {
 		cfg := mgr.GetConfig()
@@ -96,13 +126,6 @@ func main() {
 			log.Fatalf("web ui failed: %v", err)
 		}
 		_, _ = mgr.Stop()
-		return
-	}
-
-	if *desktopMode || (!*runMode && *subURL == "" && *nodeURI == "") {
-		if err := runner.LaunchDesktopWindow(ctx, mgr, *startMinimized); err != nil {
-			log.Fatalf("desktop app failed: %v", err)
-		}
 		return
 	}
 

@@ -24,7 +24,7 @@ import (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.5.2"
+const AppVersion = "0.6.1"
 
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
@@ -475,7 +475,9 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	autoStartChanged := cfg.AutoStart != m.cfg.AutoStart
 	m.mu.Unlock()
 
-	if autoStartChanged {
+	// Only apply HKCU\...\Run autostart directly when NOT running as SYSTEM Windows Service
+	// (when running as Windows Service, the user-session UI proxy applies HKCU autostart).
+	if autoStartChanged && !IsRunningAsWindowsService() {
 		if err := ApplyAutoStart(cfg.AutoStart); err != nil {
 			return err
 		}

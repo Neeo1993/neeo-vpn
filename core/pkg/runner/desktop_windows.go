@@ -3,14 +3,23 @@
 package runner
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
@@ -146,8 +155,119 @@ type winMsg struct {
 	pt      winPoint
 }
 
-// LaunchDesktopWindow starts the local API and opens a native Windows WebView2 window
-// with the embedded Neeo VPN logo in the titlebar, taskbar, and dynamic status system tray.
+// desktopBackend abstracts talking either to the privileged Windows Service over Named Pipe
+// or directly to an in-process Manager (standalone fallback mode).
+type desktopBackend interface {
+	GetStatusAndConfig() (engine.StatusSnapshot, UserConfig)
+	StartVPN(ctx context.Context) error
+	StopVPN() error
+}
+
+type localBackend struct {
+	mgr *Manager
+}
+
+func (b *localBackend) GetStatusAndConfig() (engine.StatusSnapshot, UserConfig) {
+	st, _, _ := b.mgr.Status()
+	return st, b.mgr.GetConfig()
+}
+
+func (b *localBackend) StartVPN(ctx context.Context) error {
+	_, err := b.mgr.Start(ctx)
+	return err
+}
+
+func (b *localBackend) StopVPN() error {
+	_, err := b.mgr.Stop()
+	return err
+}
+
+type pipeBackend struct {
+	client *http.Client
+	mu     sync.RWMutex
+	st     engine.StatusSnapshot
+	cfg    UserConfig
+}
+
+func newPipeBackend() *pipeBackend {
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return DialServicePipe(ctx)
+		},
+	}
+	return &pipeBackend{
+		client: &http.Client{Transport: tr, Timeout: 10 * time.Second},
+		cfg: UserConfig{
+			Theme:          "light",
+			MinimizeToTray: true,
+		},
+	}
+}
+
+func (b *pipeBackend) Refresh() (engine.StatusSnapshot, UserConfig, bool) {
+	resp, err := b.client.Get("http://neeo-service/api/state")
+	if err != nil {
+		return b.GetStatusAndConfigWithOK(false)
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Status engine.StatusSnapshot `json:"status"`
+		Config UserConfig            `json:"config"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return b.GetStatusAndConfigWithOK(false)
+	}
+	b.mu.Lock()
+	b.st = payload.Status
+	b.cfg = payload.Config
+	b.mu.Unlock()
+	return payload.Status, payload.Config, true
+}
+
+func (b *pipeBackend) GetStatusAndConfigWithOK(ok bool) (engine.StatusSnapshot, UserConfig, bool) {
+	st, cfg := b.GetStatusAndConfig()
+	return st, cfg, ok
+}
+
+func (b *pipeBackend) GetStatusAndConfig() (engine.StatusSnapshot, UserConfig) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.st, b.cfg
+}
+
+func (b *pipeBackend) StartVPN(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://neeo-service/api/start", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	b.Refresh()
+	return nil
+}
+
+func (b *pipeBackend) StopVPN() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://neeo-service/api/stop", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	b.Refresh()
+	return nil
+}
+
+// LaunchDesktopWindow starts the native Windows WebView2 window and dynamic status system tray.
+// If mgr == nil, it runs in unprivileged Service Client mode proxying API calls over the protected
+// Named Pipe to NeeoVPNService (no UAC required). If mgr != nil, it runs in standalone mode.
 func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool) error {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -158,14 +278,41 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	srvCtx, cancelSrv := context.WithCancel(ctx)
 	defer cancelSrv()
 
-	go func() {
-		_ = ServeOnListener(srvCtx, mgr, ln)
-	}()
+	serviceMode := mgr == nil
+	var backend desktopBackend
+	var pipeB *pipeBackend
+	var exitApp func()
+	var onThemeChange func(theme string)
+
+	if serviceMode {
+		pipeB = newPipeBackend()
+		pipeB.Refresh()
+		backend = pipeB
+		go func() {
+			_ = serveServiceUIProxy(srvCtx, ln, pipeB, func(theme string) {
+				if onThemeChange != nil {
+					onThemeChange(theme)
+				}
+			}, func() {
+				if exitApp != nil {
+					exitApp()
+				}
+			})
+		}()
+	} else {
+		backend = &localBackend{mgr: mgr}
+		go func() {
+			_ = ServeOnListener(srvCtx, mgr, ln)
+		}()
+	}
+
+	wvDataDir := userWebViewDataDir(mgr)
+	_ = os.MkdirAll(wvDataDir, 0o755)
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: !startMinimized,
-		DataPath:  filepath.Join(mgr.DataDir(), "webview2"),
+		DataPath:  wvDataDir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "Neeo VPN",
 			Width:  1160,
@@ -176,7 +323,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	if w == nil {
 		tryOpenBrowser("http://" + addr)
 		<-ctx.Done()
-		_, _ = mgr.Stop()
+		_ = backend.StopVPN()
 		return nil
 	}
 	defer w.Destroy()
@@ -191,17 +338,21 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	// Keep callback referenced for the lifetime of LaunchDesktopWindow so GC never frees it.
 	var closeInterceptCB uintptr
 
+	_, initCfg := backend.GetStatusAndConfig()
 	if hwnd != 0 {
-		applyTitlebarTheme(hwnd, mgr.GetConfig().Theme)
+		applyTitlebarTheme(hwnd, initCfg.Theme)
 		if hIconApp != 0 {
 			_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, uintptr(hIconApp))
 			_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, uintptr(hIconApp))
 		}
 
 		closeInterceptCB = syscall.NewCallback(func(h syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
-			if msg == wmClose && !forceExit.Load() && mgr.GetConfig().MinimizeToTray {
-				_, _, _ = procShowWindow.Call(uintptr(h), swHide)
-				return 0
+			if msg == wmClose && !forceExit.Load() {
+				_, cfg := backend.GetStatusAndConfig()
+				if cfg.MinimizeToTray {
+					_, _, _ = procShowWindow.Call(uintptr(h), swHide)
+					return 0
+				}
 			}
 			ret, _, _ := procCallWindowProcW.Call(origWndProc, uintptr(h), uintptr(msg), wParam, lParam)
 			return ret
@@ -209,19 +360,18 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		origWndProc, _, _ = procSetWindowLongPtrW.Call(hwnd, gwlpWndProc, closeInterceptCB)
 	}
 
-	mgr.SetThemeCallback(func(theme string) {
+	onThemeChange = func(theme string) {
 		if hwnd != 0 {
 			w.Dispatch(func() {
 				applyTitlebarTheme(hwnd, theme)
 			})
 		}
-	})
+	}
 
-	exitApp := func() {
+	exitApp = func() {
 		forceExit.Store(true)
 		w.Dispatch(func() { w.Terminate() })
 	}
-	mgr.SetExitCallback(exitApp)
 
 	openAbout := func() {
 		w.Dispatch(func() {
@@ -229,12 +379,38 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		})
 	}
 
-	updateTray, stopTray := startTrayIcon(syscall.Handle(hwnd), mgr, hIconTrayOn, hIconTrayOff, openAbout, exitApp)
+	updateTray, stopTray := startTrayIcon(syscall.Handle(hwnd), backend, hIconTrayOn, hIconTrayOff, openAbout, exitApp)
 	defer stopTray()
 
-	mgr.SetStatusCallback(func(_ engine.StatusSnapshot, _ UserConfig) {
-		updateTray()
-	})
+	if !serviceMode {
+		mgr.SetThemeCallback(onThemeChange)
+		mgr.SetExitCallback(exitApp)
+		mgr.SetStatusCallback(func(_ engine.StatusSnapshot, _ UserConfig) {
+			updateTray()
+		})
+	} else {
+		// Poll Windows Service state over Named Pipe to keep tray icon, tooltip, and titlebar theme in sync.
+		go func() {
+			lastTheme := initCfg.Theme
+			ticker := time.NewTicker(1500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-srvCtx.Done():
+					return
+				case <-ticker.C:
+					_, cfg, ok := pipeB.Refresh()
+					if ok {
+						updateTray()
+						if cfg.Theme != "" && cfg.Theme != lastTheme {
+							lastTheme = cfg.Theme
+							onThemeChange(cfg.Theme)
+						}
+					}
+				}
+			}
+		}()
+	}
 	updateTray()
 
 	w.SetSize(1160, 760, webview2.HintNone)
@@ -254,8 +430,142 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	w.Run()
 	_ = closeInterceptCB
 	cancelSrv()
-	_, _ = mgr.Stop()
+	_ = backend.StopVPN()
 	return nil
+}
+
+func userWebViewDataDir(mgr *Manager) string {
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		return filepath.Join(localAppData, "NeeoVPN", "webview2")
+	}
+	if mgr != nil {
+		return filepath.Join(mgr.DataDir(), "webview2")
+	}
+	return filepath.Join(os.TempDir(), "neeo-vpn-webview2")
+}
+
+// serveServiceUIProxy serves the embedded Web UI locally on 127.0.0.1:0 and forwards all /api/*
+// calls over the protected Named Pipe to NeeoVPNService, handling user-session actions
+// (/api/open-url and HKCU autostart) locally in the user's interactive session.
+func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBackend, onTheme func(string), onExit func()) error {
+	targetURL, _ := url.Parse("http://neeo-service")
+	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	proxy.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return DialServicePipe(ctx)
+		},
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": "Служба NeeoVPNService недоступна: " + err.Error(),
+		})
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(desktopAppHTML))
+	})
+	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(embeddedLogoMarkPNG)
+	})
+	mux.HandleFunc("/api/open-url", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		u := strings.TrimSpace(req.URL)
+		if u != RepoPageURL && !strings.HasPrefix(u, RepoPageURL+"/") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "недопустимый URL"})
+			return
+		}
+		tryOpenBrowser(u)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		var cfg UserConfig
+		if json.Unmarshal(body, &cfg) == nil {
+			// Apply HKCU\...\Run autostart in the user's session (SYSTEM service has a separate HKCU).
+			if err := ApplyAutoStart(cfg.AutoStart); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if onTheme != nil && cfg.Theme != "" {
+				onTheme(cfg.Theme)
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		proxy.ServeHTTP(w, r)
+		go pipeB.Refresh()
+	})
+	mux.HandleFunc("/api/updates/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://neeo-service/api/updates/apply", nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		resp, err := pipeB.client.Do(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respBody)
+		if resp.StatusCode == http.StatusOK && onExit != nil {
+			// Exit user UI cleanly so the elevated updater can replace neeo-vpn.exe and relaunch it.
+			go func() {
+				time.Sleep(350 * time.Millisecond)
+				onExit()
+			}()
+		}
+	})
+	mux.Handle("/api/", proxy)
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+	err := srv.Serve(ln)
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
 }
 
 func loadEmbeddedIcon(resID uintptr, cx, cy, flags uintptr) syscall.Handle {
@@ -300,26 +610,22 @@ func formatTrayTooltip(st engine.StatusSnapshot, cfg UserConfig, busy bool) stri
 		mode = "CONFIG"
 	}
 
-	var tip string
 	switch {
 	case busy:
-		tip = "Neeo VPN — Переключение..."
+		return "Neeo VPN — Переключение..."
 	case st.State == engine.StateConnected:
 		if node != "" {
-			tip = fmt.Sprintf("Neeo VPN — Подключено\n%s (%s)", node, mode)
-		} else {
-			tip = fmt.Sprintf("Neeo VPN — Подключено (%s)", mode)
+			return fmt.Sprintf("Neeo VPN — Подключено\n%s (%s)", node, mode)
 		}
+		return fmt.Sprintf("Neeo VPN — Подключено (%s)", mode)
 	case st.State == engine.StateError:
-		tip = "Neeo VPN — Ошибка подключения"
+		return "Neeo VPN — Ошибка подключения"
 	default:
 		if node != "" {
-			tip = fmt.Sprintf("Neeo VPN — Отключено\nСервер: %s", node)
-		} else {
-			tip = "Neeo VPN — Отключено"
+			return fmt.Sprintf("Neeo VPN — Отключено\nСервер: %s", node)
 		}
+		return "Neeo VPN — Отключено"
 	}
-	return tip
 }
 
 func setNotifyTip(nid *notifyIconDataW, tip string) {
@@ -330,7 +636,6 @@ func setNotifyTip(nid *notifyIconDataW, tip string) {
 	if err != nil {
 		return
 	}
-	// Reserve the last uint16 for null terminator (max 127 UTF-16 code units).
 	maxLen := len(nid.szTip) - 1
 	if len(u16) > maxLen {
 		u16 = u16[:maxLen]
@@ -338,7 +643,7 @@ func setNotifyTip(nid *notifyIconDataW, tip string) {
 	copy(nid.szTip[:], u16)
 }
 
-func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff syscall.Handle, onAbout func(), onExit func()) (updateFn func(), stopFn func()) {
+func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIconOff syscall.Handle, onAbout func(), onExit func()) (updateFn func(), stopFn func()) {
 	if (hIconOn == 0 && hIconOff == 0) || mainHwnd == 0 {
 		return func() {}, func() {}
 	}
@@ -355,8 +660,7 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 		var nid notifyIconDataW
 
 		syncTrayVisuals := func() {
-			st, _, _ := mgr.Status()
-			cfg := mgr.GetConfig()
+			st, cfg := backend.GetStatusAndConfig()
 			busy := trayBusy.Load()
 			if st.State == engine.StateConnected {
 				nid.hIcon = hIconOn
@@ -384,8 +688,7 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 				case wmLButtonUp, wmLButtonDbl:
 					showMainWindow()
 				case wmRButtonUp:
-					st, _, _ := mgr.Status()
-					cfg := mgr.GetConfig()
+					st, cfg := backend.GetStatusAndConfig()
 					busy := trayBusy.Load()
 					mode := strings.ToUpper(strings.TrimSpace(cfg.RoutingMode))
 					if mode == "" {
@@ -449,11 +752,11 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 									_, _, _ = procPostMessageW.Call(uintptr(trayHwnd), wmAppTrayUpdate, 0, 0)
 								}
 							}()
-							st, _, _ := mgr.Status()
+							st, _ := backend.GetStatusAndConfig()
 							if st.State == engine.StateConnected {
-								_, _ = mgr.Stop()
+								_ = backend.StopVPN()
 							} else {
-								_, _ = mgr.Start(context.Background())
+								_ = backend.StartVPN(context.Background())
 							}
 						}()
 					}
@@ -483,8 +786,7 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 		hwndPtr, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(clsName)), 0, 0, 0, 0, 0, 0, 0, 0, uintptr(hInst), 0)
 		trayHwnd = syscall.Handle(hwndPtr)
 
-		st, _, _ := mgr.Status()
-		cfg := mgr.GetConfig()
+		st, cfg := backend.GetStatusAndConfig()
 		initIcon := hIconOff
 		if st.State == engine.StateConnected {
 			initIcon = hIconOn

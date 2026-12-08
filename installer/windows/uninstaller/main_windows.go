@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,9 +17,10 @@ import (
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
+	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
 )
 
-const appVersion = "0.5.2"
+const appVersion = "0.6.1"
 
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte
@@ -34,7 +34,6 @@ var (
 	procLoadImageW       = user32.NewProc("LoadImageW")
 	procSendMessageW     = user32.NewProc("SendMessageW")
 	procMessageBoxW      = user32.NewProc("MessageBoxW")
-	procShellExecuteW    = shell32.NewProc("ShellExecuteW")
 	procSHChangeNotify   = shell32.NewProc("SHChangeNotify")
 	procCoInitializeEx   = ole32.NewProc("CoInitializeEx")
 	procCoUninitialize   = ole32.NewProc("CoUninitialize")
@@ -47,7 +46,6 @@ const (
 	mbIconQuestion    = 0x00000020
 	mbIconInformation = 0x00000040
 	idYes             = 6
-	swShowNormal      = 1
 
 	wmSetIcon     = 0x0080
 	iconSmall     = 0
@@ -74,7 +72,6 @@ func main() {
 		if err := performUninstall(installDir, exePath, removeDataArg); err != nil {
 			os.Exit(1)
 		}
-		scheduleSelfDelete(installDir, exePath, removeDataArg)
 		return
 	}
 
@@ -87,8 +84,6 @@ func main() {
 
 	var ownerHWND syscall.Handle
 	var wv webview2.WebView
-	var didUninstall bool
-	var removedData bool
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -111,18 +106,9 @@ func main() {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if err := performUninstall(installDir, exePath, req.RemoveData); err != nil {
-			if os.IsPermission(err) && relaunchElevated(ownerHWND, exePath, req.RemoveData) {
-				writeJSON(w, http.StatusOK, map[string]any{"elevated": true})
-				if wv != nil {
-					wv.Dispatch(func() { wv.Terminate() })
-				}
-				return
-			}
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		didUninstall = true
-		removedData = req.RemoveData
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("/api/close", func(w http.ResponseWriter, r *http.Request) {
@@ -167,10 +153,6 @@ func main() {
 	wv.SetSize(520, 330, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
-
-	if didUninstall {
-		scheduleSelfDelete(installDir, exePath, removedData)
-	}
 }
 
 func runFallbackDialog(installDir, exePath string) {
@@ -182,31 +164,31 @@ func runFallbackDialog(installDir, exePath string) {
 		showMessageBox(0, "Удаление Neeo VPN", "Ошибка удаления:\n"+err.Error(), mbOK|mbIconError)
 		return
 	}
-	scheduleSelfDelete(installDir, exePath, false)
-	showMessageBox(0, "Удаление Neeo VPN", "Neeo VPN успешно удалён.", mbOK|mbIconInformation)
+	showMessageBox(0, "Удаление Neeo VPN", "Neeo VPN удалён.", mbOK|mbIconInformation)
 }
 
 func performUninstall(installDir, selfExe string, removeData bool) error {
-	// 1. Stop running client so DLLs and exe can be deleted cleanly
-	_ = runHidden("taskkill.exe", "/F", "/IM", "neeo-vpn.exe")
-	time.Sleep(450 * time.Millisecond)
+	// 1. Stop and uninstall NeeoVPNService + terminate UI via pure Win32 APIs (zero sc/taskkill/schtasks)
+	_ = winutil.UninstallService()
+	winutil.TerminateProcessesByName("neeo-vpn.exe")
+	time.Sleep(400 * time.Millisecond)
 
-	// 2. Remove Windows autostart task & Run registry fallback
-	_ = runHidden("schtasks.exe", "/Delete", "/TN", "NeeoVPNAutoStart", "/F")
-	_ = runHidden("reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "NeeoVPN", "/f")
+	// 2. Remove HKCU\...\Run autostart and Apps & Features registry entries via Win32 Registry API
+	_ = winutil.SetAutoStart("", false)
+	winutil.UnregisterUninstall()
 
-	// 3. Remove Windows Apps & Features registration
-	_ = runHidden("reg.exe", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\NeeoVPN`, "/f")
-	_ = runHidden("reg.exe", "delete", `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\NeeoVPN`, "/f")
+	// 3. Remove Desktop & Start Menu shortcuts via SHGetKnownFolderPath (zero powershell)
+	if desk := winutil.DesktopDir(); desk != "" {
+		_ = os.Remove(filepath.Join(desk, "Neeo VPN.lnk"))
+	}
+	if sm := winutil.StartMenuProgramsDir(); sm != "" {
+		_ = os.RemoveAll(filepath.Join(sm, "Neeo VPN"))
+	}
+	if userSM := winutil.UserStartMenuProgramsDir(); userSM != "" {
+		_ = os.RemoveAll(filepath.Join(userSM, "Neeo VPN"))
+	}
 
-	// 4. Remove Desktop & Start Menu shortcuts (resolve via PowerShell to handle OneDrive redirected Desktop)
-	psCleanup := `$desk = [Environment]::GetFolderPath('Desktop'); ` +
-		`Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $desk 'Neeo VPN.lnk'); ` +
-		`$sm = Join-Path ([Environment]::GetFolderPath('Programs')) 'Neeo VPN'; ` +
-		`Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $sm`
-	_ = runHidden("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", psCleanup)
-
-	// 5. Remove installed application binaries and helper files
+	// 4. Remove installed application binaries and helper files
 	appFiles := []string{
 		"neeo-vpn.exe",
 		"wintun.dll",
@@ -222,56 +204,25 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 		}
 	}
 
-	// 6. Optionally remove user data directory (user_config.json, caches, webview2)
+	// 5. Optionally remove user data directory (user_config.json, caches, webview2)
 	if removeData {
-		dataPath := filepath.Join(installDir, "data")
-		if err := os.RemoveAll(dataPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("не удалось удалить папку data: %w", err)
+		_ = os.RemoveAll(filepath.Join(installDir, "data"))
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			_ = os.RemoveAll(filepath.Join(localAppData, "NeeoVPN", "webview2"))
 		}
+	}
+
+	// 6. Schedule native removal of uninstall.exe (and installDir if empty) on reboot via Win32 MoveFileExW (zero cmd.exe)
+	winutil.ScheduleDeleteOnReboot(selfExe)
+	if removeData {
+		winutil.ScheduleDeleteOnReboot(installDir)
 	}
 
 	// 7. Refresh Windows Explorer shell icon/shortcut cache
 	const shcneAssocChanged = 0x08000000
 	const shcnfIDList = 0x0000
 	_, _, _ = procSHChangeNotify.Call(shcneAssocChanged, shcnfIDList, 0, 0)
-
-	_ = selfExe
 	return nil
-}
-
-func scheduleSelfDelete(installDir, selfExe string, removeDir bool) {
-	// Spawn detached hidden cmd.exe that waits briefly for this process to exit,
-	// deletes uninstall.exe, and removes installDir (recursively only when removeDir=true, otherwise only if empty).
-	rmDirCmd := fmt.Sprintf(`rmdir "%s" 2>nul`, installDir)
-	if removeDir {
-		rmDirCmd = fmt.Sprintf(`rmdir /S /Q "%s" 2>nul`, installDir)
-	}
-	script := fmt.Sprintf(`ping 127.0.0.1 -n 3 >nul & del /F /Q "%s" 2>nul & %s`, selfExe, rmDirCmd)
-	cmd := exec.Command("cmd.exe", "/C", script)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	_ = cmd.Start()
-}
-
-func relaunchElevated(hwnd syscall.Handle, selfExe string, removeData bool) bool {
-	args := "--silent"
-	if removeData {
-		args += " --remove-data"
-	}
-	ret, _, _ := procShellExecuteW.Call(
-		uintptr(hwnd),
-		uintptr(unsafe.Pointer(mustUTF16Ptr("runas"))),
-		uintptr(unsafe.Pointer(mustUTF16Ptr(selfExe))),
-		uintptr(unsafe.Pointer(mustUTF16Ptr(args))),
-		0,
-		swShowNormal,
-	)
-	return ret > 32
-}
-
-func runHidden(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return cmd.Run()
 }
 
 func parseArgs() (silent bool, removeData bool) {
@@ -337,13 +288,12 @@ const uninstallerHTML = `<!doctype html>
     height: 100vh; padding: 24px;
     display: flex; flex-direction: column; justify-content: space-between; gap: 16px;
   }
-  .head { display: flex; align-items: center; gap: 16px; }
+  .head { display: flex; align-items: center; gap: 14px; }
   .head img {
     width: 44px; height: 44px; border-radius: 10px;
     border: 1px solid var(--border); background: #fff; flex-shrink: 0;
   }
   h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
-  .sub { margin-top: 4px; font-size: 13px; color: var(--text-2); line-height: 1.4; }
   .card {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 12px; padding: 16px 20px;
@@ -355,10 +305,10 @@ const uninstallerHTML = `<!doctype html>
     border-radius: 8px; padding: 8px 12px; word-break: break-all;
   }
   .toggle {
-    display: flex; align-items: flex-start; gap: 8px; margin-top: 14px;
+    display: flex; align-items: center; gap: 8px; margin-top: 14px;
     font-size: 13px; color: var(--text); cursor: pointer; line-height: 1.4;
   }
-  .toggle input { width: 16px; height: 16px; margin-top: 1px; accent-color: var(--danger); cursor: pointer; flex-shrink: 0; }
+  .toggle input { width: 16px; height: 16px; margin: 0; accent-color: var(--danger); cursor: pointer; flex-shrink: 0; }
   .status { font-size: 12px; color: var(--text-2); margin-top: 12px; min-height: 16px; font-weight: 500; display: none; }
   .status.ok { color: var(--ok); display: block; }
   .status.err { color: var(--danger); display: block; }
@@ -381,17 +331,14 @@ const uninstallerHTML = `<!doctype html>
 <div class="wrap">
   <div class="head">
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
-    <div>
-      <h1>Удаление Neeo VPN</h1>
-      <div class="sub">Будут удалены программа, ярлыки, автозапуск и запись в системе</div>
-    </div>
+    <h1>Удаление Neeo VPN</h1>
   </div>
 
   <div class="card">
     <div class="path" id="dirPath">...</div>
     <label class="toggle">
       <input id="chkData" type="checkbox" />
-      <span>Удалить также настройки, подписки, конфиги и кэш (папка data)</span>
+      <span>Удалить настройки, подписки, конфиги и кэш (data)</span>
     </label>
     <div class="status" id="st"></div>
   </div>
@@ -414,7 +361,7 @@ async function doUninstall() {
   const removeData = document.getElementById('chkData').checked;
   btn.disabled = true;
   st.className = 'status busy';
-  st.textContent = 'Удаление Neeo VPN...';
+  st.textContent = 'Удаление...';
   try {
     const res = await fetch('/api/uninstall', {
       method: 'POST',
@@ -423,12 +370,8 @@ async function doUninstall() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ошибка удаления');
-    if (data.elevated) {
-      st.textContent = 'Продолжение удаления с правами администратора...';
-      return;
-    }
     st.className = 'status ok';
-    st.textContent = 'Neeo VPN успешно удалён';
+    st.textContent = 'Удалено';
     document.getElementById('footPre').style.display = 'none';
     document.getElementById('footDone').style.display = 'flex';
   } catch (e) {

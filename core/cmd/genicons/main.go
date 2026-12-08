@@ -101,28 +101,50 @@ func main() {
 		log.Fatalf("winres LoadICO tray-disconnected: %v", err)
 	}
 
-	writeSysoIcons(filepath.Join(repoRoot, "core/cmd/neeo-service/rsrc_windows_amd64.syso"), map[winres.ID]*winres.Icon{
-		winres.ID(1): iconObj,
-		winres.ID(2): trayOnObj,
-		winres.ID(3): trayOffObj,
-	})
-	writeSysoIcons(filepath.Join(repoRoot, "installer/windows/rsrc_windows_amd64.syso"), map[winres.ID]*winres.Icon{
-		winres.ID(1): iconObj,
-	})
-	writeSysoIcons(filepath.Join(repoRoot, "installer/windows/uninstaller/rsrc_windows_amd64.syso"), map[winres.ID]*winres.Icon{
-		winres.ID(1): iconObj,
-	})
+	writeSysoIcons(
+		filepath.Join(repoRoot, "core/cmd/neeo-service/rsrc_windows_amd64.syso"),
+		map[winres.ID]*winres.Icon{
+			winres.ID(1): iconObj,
+			winres.ID(2): trayOnObj,
+			winres.ID(3): trayOffObj,
+		},
+		winres.AsInvoker,
+		"Neeo VPN",
+	)
+	writeSysoIcons(
+		filepath.Join(repoRoot, "installer/windows/rsrc_windows_amd64.syso"),
+		map[winres.ID]*winres.Icon{
+			winres.ID(1): iconObj,
+		},
+		winres.RequireAdministrator,
+		"Neeo VPN Setup",
+	)
+	writeSysoIcons(
+		filepath.Join(repoRoot, "installer/windows/uninstaller/rsrc_windows_amd64.syso"),
+		map[winres.ID]*winres.Icon{
+			winres.ID(1): iconObj,
+		},
+		winres.RequireAdministrator,
+		"Neeo VPN Uninstaller",
+	)
 
 	log.Println("Generated logo-full.png, logo-mark.png, icon.ico, tray status icons, and Windows .syso resources successfully!")
 }
 
-func writeSysoIcons(dstPath string, icons map[winres.ID]*winres.Icon) {
+func writeSysoIcons(dstPath string, icons map[winres.ID]*winres.Icon, execLevel winres.ExecutionLevel, desc string) {
 	rs := &winres.ResourceSet{}
 	for id, icon := range icons {
 		if err := rs.SetIcon(id, icon); err != nil {
 			log.Fatalf("SetIcon %v: %v", id, err)
 		}
 	}
+	rs.SetManifest(winres.AppManifest{
+		Description:         desc,
+		Compatibility:       winres.Win10AndAbove,
+		ExecutionLevel:      execLevel,
+		DPIAwareness:        winres.DPIPerMonitorV2,
+		UseCommonControlsV6: true,
+	})
 	out, err := os.Create(dstPath)
 	if err != nil {
 		log.Fatalf("create %s: %v", dstPath, err)

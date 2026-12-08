@@ -21,8 +21,8 @@
   - `pkg/compiler/` — компилятор активного узла + режима маршрутизации (`proxy` | `config` | `direct`) + объединённых правил в план для `sing-box` и встроенного `Xray-core`.
   - `pkg/engine/` — двухъядерный оркестратор (`sing-box` + встроенный `Xray-core`), `LogBus` с разделением логов Proxy/DNS/Core и выделенным кольцевым буфером для Xray.
   - `pkg/pinger/` — тестер задержки узлов в трёх режимах (`tcp`, `icmp`, `connect`).
-  - `pkg/runner/` — `Manager` (профили конфигов, фоновые планировщики автообновления, проверка обновлений через GitHub Releases API, обезличивание debug-отчётов), локальный HTTP API + встроенный WebView2 UI (`webui.go`), жизненный цикл окна и трея Windows (`desktop_windows.go`), автозапуск Windows (`autostart_windows.go`).
-- `installer/windows/` — нативный установщик Windows на WebView2 (`neeo-vpn-setup.exe`) и деинсталлятор (`installer/windows/uninstaller/` → `uninstall.exe`).
+  - `pkg/runner/` — `Manager` (профили конфигов, фоновые планировщики автообновления, проверка и применение обновлений через GitHub Releases API, обезличивание debug-отчётов), служба Windows `NeeoVPNService` с защищённым Named Pipe IPC (`service_windows.go`), локальный HTTP API + встроенный WebView2 UI (`webui.go`), клиентский UI-прокси без прав администратора и системный трей (`desktop_windows.go`), автозапуск через Win32 Registry API (`autostart_windows.go`).
+- `installer/windows/` — нативный установщик Windows на WebView2 (`neeo-vpn-setup.exe`), пакет чистых Win32/COM-утилит (`winutil/`) и деинсталлятор (`installer/windows/uninstaller/` → `uninstall.exe`).
 - `assets/` — логотип и сгенерированные `.ico` / `.png`.
 - `proto/` — Protobuf/gRPC-контракты для будущего межплатформенного IPC.
 - `docs/` — спецификация требований и архитектуры.
@@ -92,6 +92,9 @@ cd core && go run ./cmd/genicons <путь-к-логотипу> ..
   - `1` — основная иконка приложения (Проводник, ярлык, панель задач, заголовок окна).
   - `2` — иконка трея в состоянии «Подключено» (зелёная рамка).
   - `3` — иконка трея в состоянии «Отключено» (красная рамка).
+- **Архитектура Windows Service + нативные Win32 API (без триггеров Defender)**:
+  - Ядро работает в фоновой службе `NeeoVPNService` (`neeo-vpn.exe --service`, `NT AUTHORITY\SYSTEM`) и общается с непривилегированным UI (`asInvoker`, без UAC) по защищённому Named Pipe `\\.\pipe\neeo-vpn-service` (`SDDL: D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)`).
+  - Никогда не вызывать `schtasks.exe`, `sc.exe`, `reg.exe`, `taskkill.exe`, `powershell.exe`, `cmd.exe` или `.vbs`-лаунчеры из установщика/деинсталлятора/клиента — использовать нативные Win32/COM API (`svc/mgr`, `windows/registry`, `IShellLinkW`, `CreateToolhelp32Snapshot`, `WTSQueryUserToken` + `CreateProcessAsUserW`, `MoveFileExW`).
 - При каждом релизе синхронизировать `AppVersion` в `core/pkg/runner/runner.go`, `installer/windows/main_windows.go` и `installer/windows/uninstaller/main_windows.go`.
 - Опция установщика «Установить пресеты для РФ» может включать только публичные конфиги маршрутизации (`RU-NET`, `RU-NET allVPN`) и публичные базы GeoLite2 MMDB — **никогда** не добавлять подписки или приватные ключи.
 - Обновление поверх установленной версии должно сохранять существующий `data/user_config.json` (подписки, ручные узлы, кастомные правила).
