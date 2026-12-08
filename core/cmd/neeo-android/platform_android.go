@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -71,6 +72,11 @@ type androidPlatform struct {
 	isExpensive                 bool
 	isConstrained               bool
 	monitor                     *androidInterfaceMonitor
+	enableConnOwner             atomic.Bool
+}
+
+func (p *androidPlatform) SetEnableConnectionOwner(enabled bool) {
+	p.enableConnOwner.Store(enabled)
 }
 
 func newAndroidPlatform() *androidPlatform {
@@ -315,6 +321,12 @@ func (p *androidPlatform) UsePlatformConnectionOwnerFinder() bool { return true 
 func (p *androidPlatform) FindConnectionOwner(req *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
 	if req == nil {
 		return nil, E.New("nil request")
+	}
+	// When no package_name rules are present in the compiled config (per-app split tunneling is
+	// enforced at the VpnService kernel layer), skip JNI/Binder IPC entirely and return an empty
+	// owner so sing-box caches metadata.ProcessInfo with zero logs and zero latency overhead.
+	if !p.enableConnOwner.Load() {
+		return &adapter.ConnectionOwner{UserId: -1}, nil
 	}
 	cSrc := C.CString(req.SourceAddress)
 	cDst := C.CString(req.DestinationAddress)

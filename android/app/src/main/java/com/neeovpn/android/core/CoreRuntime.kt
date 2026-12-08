@@ -24,6 +24,7 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +60,11 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
 
     @Volatile
     private var defaultNetCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var physicalSystemDns: String = ""
+
+    private val uidPackagesCache = ConcurrentHashMap<Int, List<String>>()
 
     private val startLock = Any()
 
@@ -146,12 +152,45 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     }
 
     override fun getSystemDns(): String {
+        val cached = physicalSystemDns
+        if (cached.isNotEmpty() && !cached.startsWith("172.19.0.")) {
+            return cached
+        }
         return try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val net = cm.activeNetwork
-            val lp = if (net != null) cm.getLinkProperties(net) else null
-            val v4 = lp?.dnsServers?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            v4?.hostAddress ?: lp?.dnsServers?.firstOrNull()?.hostAddress ?: "1.1.1.1"
+            // Prefer the active network only if it is NOT our own VPN TUN (which advertises 172.19.0.2).
+            val active = cm.activeNetwork
+            if (active != null) {
+                val activeCaps = cm.getNetworkCapabilities(active)
+                if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    val lp = cm.getLinkProperties(active)
+                    val v4 = lp?.dnsServers?.firstOrNull {
+                        it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
+                    }
+                    val addr = v4?.hostAddress
+                    if (!addr.isNullOrEmpty()) {
+                        physicalSystemDns = addr
+                        return addr
+                    }
+                }
+            }
+            // Fallback: scan physical non-VPN internet networks.
+            @Suppress("DEPRECATION")
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                val v4 = lp.dnsServers.firstOrNull {
+                    it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
+                }
+                val addr = v4?.hostAddress
+                if (!addr.isNullOrEmpty()) {
+                    physicalSystemDns = addr
+                    return addr
+                }
+            }
+            "1.1.1.1"
         } catch (_: Throwable) {
             "1.1.1.1"
         }
@@ -251,7 +290,9 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                 InetSocketAddress(dstIp, dstPort)
             )
             if (uid < 0) return ""
-            val pkgs = appContext.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+            val pkgs = uidPackagesCache.computeIfAbsent(uid) {
+                appContext.packageManager.getPackagesForUid(it)?.toList().orEmpty()
+            }
             val obj = JSONObject()
             obj.put("user_id", uid)
             obj.put("user_name", pkgs.firstOrNull() ?: "")
@@ -311,6 +352,12 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             val caps = cm.getNetworkCapabilities(network) ?: return
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val lp = cm.getLinkProperties(network) ?: return
+            val dnsV4 = lp.dnsServers.firstOrNull {
+                it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
+            }?.hostAddress
+            if (!dnsV4.isNullOrEmpty()) {
+                physicalSystemDns = dnsV4
+            }
             val ifName = lp.interfaceName ?: return
             val nif = try {
                 NetworkInterface.getByName(ifName)

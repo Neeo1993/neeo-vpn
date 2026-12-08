@@ -180,6 +180,12 @@ func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON
 
 	runCtx, cancel := context.WithCancel(include.Context(ctx))
 	if b.platformIface != nil {
+		// On Android, sing-box calls FindConnectionOwner on every flow when platformInterface is set.
+		// Only enable expensive JNI/Binder UID->package lookups when rules actually match package_name.
+		type connOwnerToggle interface{ SetEnableConnectionOwner(bool) }
+		if toggle, ok := b.platformIface.(connOwnerToggle); ok {
+			toggle.SetEnableConnectionOwner(bytes.Contains(singBoxConfigJSON, []byte(`"package_name"`)))
+		}
 		runCtx = service.ContextWith[adapter.PlatformInterface](runCtx, b.platformIface)
 	}
 	options, err := sjson.UnmarshalExtendedContext[option.Options](runCtx, singBoxConfigJSON)

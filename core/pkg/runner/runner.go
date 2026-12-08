@@ -26,6 +26,9 @@ import (
 // AppVersion is the current semantic release version of Neeo VPN.
 const AppVersion = "0.6.2"
 
+// LocalConnectionsGroup is the display group name for NaiveProxy and manually added local servers.
+const LocalConnectionsGroup = "Локальные подключения"
+
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
 	ID       string `json:"id"`
@@ -84,6 +87,7 @@ type UserConfig struct {
 	KillSwitchEnabled    bool            `json:"kill_switch_enabled"`
 	DebugMode            bool            `json:"debug_mode"`
 	Theme                string          `json:"theme"` // "light" (default), "dark", "system"
+	CollapsedGroups      []string        `json:"collapsed_groups,omitempty"`
 	ClashAPIAddr         string          `json:"clash_api_addr,omitempty"`
 }
 
@@ -137,6 +141,7 @@ type Manager struct {
 	androidMode      bool
 	androidHooks     *AndroidHooks
 	prefetching      bool
+	httpClient       *http.Client
 }
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
@@ -179,6 +184,13 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
 	go m.prefetchUnloadedPresets()
+	if m.needsSubscriptionGroupRefresh() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			_, _, _ = m.RefreshNodes(ctx)
+		}()
+	}
 	return m, nil
 }
 
@@ -307,9 +319,10 @@ func (m *Manager) loadNodesCache() {
 				if n == nil {
 					continue
 				}
-				if n.Protocol == subparser.ProtocolNaive {
-					n.Group = "Naive"
-				} else if strings.TrimSpace(n.Group) == "" {
+				g := strings.TrimSpace(n.Group)
+				if n.Protocol == subparser.ProtocolNaive || g == "Naive" || g == "Ручные серверы" {
+					n.Group = LocalConnectionsGroup
+				} else if g == "" {
 					n.Group = "Подписка"
 				}
 			}
@@ -333,11 +346,7 @@ func (m *Manager) loadNodesCache() {
 		}
 		if node, err := subparser.ParseNodeURI(rawURI); err == nil && !seen[node.ID] {
 			seen[node.ID] = true
-			if node.Protocol == subparser.ProtocolNaive {
-				node.Group = "Naive"
-			} else {
-				node.Group = "Ручные серверы"
-			}
+			node.Group = LocalConnectionsGroup
 			manual = append(manual, node)
 		}
 	}
@@ -346,6 +355,41 @@ func (m *Manager) loadNodesCache() {
 		m.nodes = manual
 		m.mu.Unlock()
 	}
+}
+
+// needsSubscriptionGroupRefresh returns true when cached subscription nodes come from an older
+// cache without per-subscription group names, so startup automatically splits them by subscription.
+func (m *Manager) needsSubscriptionGroupRefresh() bool {
+	cfg := m.GetConfig()
+	subCount := 0
+	for _, u := range cfg.SubscriptionURLs {
+		if strings.TrimSpace(u) != "" {
+			subCount++
+		}
+	}
+	if subCount == 0 {
+		return false
+	}
+	nodes := m.Nodes()
+	if len(nodes) == 0 {
+		return true
+	}
+	subGroups := map[string]bool{}
+	hasGenericSub := false
+	for _, n := range nodes {
+		if n == nil || n.Group == LocalConnectionsGroup || n.Protocol == subparser.ProtocolNaive {
+			continue
+		}
+		g := strings.TrimSpace(n.Group)
+		if g == "" || g == "Подписка" {
+			hasGenericSub = true
+		}
+		subGroups[g] = true
+	}
+	if hasGenericSub {
+		return true
+	}
+	return subCount > 1 && len(subGroups) < subCount
 }
 
 func (m *Manager) saveNodesCacheLocked() {
@@ -517,6 +561,9 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	if cfg.ActiveConfigID == "" {
 		cfg.ActiveConfigID = m.cfg.ActiveConfigID
 	}
+	if cfg.CollapsedGroups == nil {
+		cfg.CollapsedGroups = m.cfg.CollapsedGroups
+	}
 	autoStartChanged := cfg.AutoStart != m.cfg.AutoStart
 	m.mu.Unlock()
 
@@ -564,7 +611,29 @@ func (m *Manager) GetConfig() UserConfig {
 		cp.Configs = make([]ConfigProfile, len(m.cfg.Configs))
 		copy(cp.Configs, m.cfg.Configs)
 	}
+	if m.cfg.CollapsedGroups != nil {
+		cp.CollapsedGroups = make([]string, len(m.cfg.CollapsedGroups))
+		copy(cp.CollapsedGroups, m.cfg.CollapsedGroups)
+	}
 	return cp
+}
+
+// SetCollapsedGroups persists the user's collapsed server group names without touching other settings.
+func (m *Manager) SetCollapsedGroups(groups []string) error {
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(groups))
+	for _, g := range groups {
+		g = strings.TrimSpace(g)
+		if g != "" && !seen[g] {
+			seen[g] = true
+			clean = append(clean, g)
+		}
+	}
+	m.mu.Lock()
+	m.cfg.CollapsedGroups = clean
+	err := m.saveConfigLocked()
+	m.mu.Unlock()
+	return err
 }
 
 // SetRoutingMode updates the Home screen routing mode ("proxy" / "config" / "direct")
@@ -1041,9 +1110,17 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		seenID   = map[string]bool{}
 	)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := m.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	type fetchedSub struct {
+		baseName string
+		nodes    []*subparser.Node
+	}
+	var fetched []fetchedSub
+	baseTotals := map[string]int{}
 	subIndex := 0
-	usedGroupCounts := map[string]int{}
 	for _, subURL := range cfg.SubscriptionURLs {
 		subURL = strings.TrimSpace(subURL)
 		if subURL == "" {
@@ -1077,16 +1154,26 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 			continue
 		}
 		warnings = append(warnings, sub.Warnings...)
-		groupName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
-		usedGroupCounts[groupName]++
-		if usedGroupCounts[groupName] > 1 {
-			groupName = fmt.Sprintf("%s (%d)", groupName, usedGroupCounts[groupName])
+		baseName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
+		if strings.EqualFold(baseName, LocalConnectionsGroup) {
+			baseName = fmt.Sprintf("Подписка %d", subIndex)
 		}
-		for _, n := range sub.Nodes {
+		baseTotals[baseName]++
+		fetched = append(fetched, fetchedSub{baseName: baseName, nodes: sub.Nodes})
+	}
+
+	baseOrdinals := map[string]int{}
+	for _, item := range fetched {
+		groupName := item.baseName
+		if baseTotals[item.baseName] > 1 {
+			baseOrdinals[item.baseName]++
+			groupName = fmt.Sprintf("%s #%d", item.baseName, baseOrdinals[item.baseName])
+		}
+		for _, n := range item.nodes {
 			if !seenID[n.ID] {
 				seenID[n.ID] = true
 				if n.Protocol == subparser.ProtocolNaive {
-					n.Group = "Naive"
+					n.Group = LocalConnectionsGroup
 				} else {
 					n.Group = groupName
 				}
@@ -1107,11 +1194,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		}
 		if !seenID[node.ID] {
 			seenID[node.ID] = true
-			if node.Protocol == subparser.ProtocolNaive {
-				node.Group = "Naive"
-			} else {
-				node.Group = "Ручные серверы"
-			}
+			node.Group = LocalConnectionsGroup
 			allNodes = append(allNodes, node)
 		}
 	}

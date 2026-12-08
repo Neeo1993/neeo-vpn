@@ -311,6 +311,25 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("/api/collapsed-groups", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Groups []string `json:"groups"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := mgr.SetCollapsedGroups(req.Groups); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("/api/refresh-nodes", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -863,12 +882,22 @@ const desktopAppHTML = `<!doctype html>
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 8px 14px; background: var(--raised);
     border-bottom: 1px solid var(--border);
+    cursor: pointer; user-select: none;
+    transition: background-color 140ms ease;
   }
+  .node-group-head:hover { background: var(--hover); }
   .node-group-title {
     display: flex; align-items: center; gap: 8px; min-width: 0;
     font-size: 12.5px; font-weight: 600; color: var(--text-2);
   }
-  .node-group-title span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-group-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-group-chev {
+    width: 14px; height: 14px; flex: 0 0 14px; color: var(--muted);
+    transition: transform 160ms ease;
+  }
+  .node-group.collapsed .node-group-chev { transform: rotate(-90deg); }
+  .node-group.collapsed .node-group-head { border-bottom-color: transparent; }
+  .node-group.collapsed .list { display: none; }
   .node-group .list { border: none; border-radius: 0; }
   .node-ping-btn {
     width: 26px; height: 26px; padding: 0; border-radius: 6px;
@@ -1906,6 +1935,10 @@ async function loadState(fillInputs=true) {
   updateGeoPills(conf);
 
   if (fillInputs) {
+    if (!collapsedGroupsDirty && Array.isArray(cfg.collapsed_groups)) {
+      collapsedGroups = new Set(cfg.collapsed_groups.filter(g => typeof g === 'string' && g.trim()));
+      try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(Array.from(collapsedGroups))); } catch (_) {}
+    }
     const defPing = cfg.default_ping_mode || 'tcp';
     document.getElementById('subUrls').value = (cfg.subscription_urls || []).join('\n');
     document.getElementById('manualUris').value = (cfg.manual_node_uris || []).join('\n');
@@ -2225,13 +2258,24 @@ async function setRoutingMode(mode) {
 }
 
 /* ---------- SERVERS ---------- */
+const LOCAL_CONNECTIONS_GROUP = 'Локальные подключения';
 let renderedNodeGroups = [];
 let pingPending = {};
+let collapsedGroups = new Set();
+let collapsedGroupsDirty = false;
+try {
+  const savedCollapsed = JSON.parse(localStorage.getItem('neeo_collapsed_groups') || '[]');
+  if (Array.isArray(savedCollapsed)) {
+    savedCollapsed.forEach(g => { if (typeof g === 'string' && g.trim()) collapsedGroups.add(g); });
+  }
+} catch (_) {}
 
 function getNodeGroupName(n) {
   if (!n) return 'Подписка';
-  if ((n.protocol || '').toLowerCase() === 'naive') return 'Naive';
   const g = (n.group || '').trim();
+  if ((n.protocol || '').toLowerCase() === 'naive' || g === 'Naive' || g === 'Ручные серверы' || g === LOCAL_CONNECTIONS_GROUP) {
+    return LOCAL_CONNECTIONS_GROUP;
+  }
   return g || 'Подписка';
 }
 
@@ -2243,12 +2287,26 @@ function buildNodeGroups(nodes) {
     map.get(g).push(n);
   }
   const names = Array.from(map.keys());
-  // Keep subscription groups in original order; place "Naive" and "Ручные серверы" neatly after them.
-  const regular = names.filter(g => g !== 'Naive' && g !== 'Ручные серверы');
+  // Keep every subscription group in original order; place "Локальные подключения" neatly after them.
+  const regular = names.filter(g => g !== LOCAL_CONNECTIONS_GROUP);
   const ordered = [...regular];
-  if (map.has('Naive')) ordered.push('Naive');
-  if (map.has('Ручные серверы')) ordered.push('Ручные серверы');
+  if (map.has(LOCAL_CONNECTIONS_GROUP)) ordered.push(LOCAL_CONNECTIONS_GROUP);
   return ordered.map(name => ({ name, nodes: map.get(name) }));
+}
+
+function toggleNodeGroup(groupIdx) {
+  const grp = renderedNodeGroups[groupIdx];
+  if (!grp) return;
+  if (collapsedGroups.has(grp.name)) collapsedGroups.delete(grp.name);
+  else collapsedGroups.add(grp.name);
+  const list = Array.from(collapsedGroups);
+  try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(list)); } catch (_) {}
+  if (appState && appState.config) appState.config.collapsed_groups = list;
+  collapsedGroupsDirty = true;
+  renderNodes((appState && appState.nodes) || [], appState?.config?.active_node_id);
+  api('/api/collapsed-groups', 'POST', { groups: list })
+    .catch(() => {})
+    .finally(() => { collapsedGroupsDirty = false; });
 }
 
 function renderPingTag(nodeId) {
@@ -2271,8 +2329,10 @@ function renderNodes(nodes, activeId) {
 
   renderedNodeGroups = buildNodeGroups(nodes);
   const pingIcon = '<svg class="ic" style="width:14px;height:14px;flex:0 0 14px;" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+  const chevIcon = '<svg class="ic node-group-chev" aria-hidden="true" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>';
 
   const html = renderedNodeGroups.map((grp, gIdx) => {
+    const isCollapsed = collapsedGroups.has(grp.name);
     const groupBusy = grp.nodes.every(n => !!pingPending[n.id]);
     const rowsHtml = grp.nodes.map(n => {
       const active = n.id === activeId;
@@ -2295,9 +2355,9 @@ function renderNodes(nodes, activeId) {
         + '</div>';
     }).join('');
 
-    return '<div class="node-group">'
-      + '<div class="node-group-head">'
-      + '<div class="node-group-title"><span>' + esc(grp.name) + '</span><span class="tag mono">' + grp.nodes.length + '</span></div>'
+    return '<div class="node-group' + (isCollapsed ? ' collapsed' : '') + '">'
+      + '<div class="node-group-head" role="button" tabindex="0" aria-expanded="' + (!isCollapsed) + '" onclick="toggleNodeGroup(' + gIdx + ')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleNodeGroup(' + gIdx + ');}">'
+      + '<div class="node-group-title">' + chevIcon + '<span class="node-group-name">' + esc(grp.name) + '</span><span class="tag mono">' + grp.nodes.length + '</span></div>'
       + '<button type="button" class="btn ghost sm" ' + (groupBusy ? 'disabled ' : '') + 'onclick="event.stopPropagation(); runPingGroup(' + gIdx + ')">'
       + pingIcon + '<span>' + (groupBusy ? 'Проверка...' : 'Пинг группы') + '</span>'
       + '</button>'
@@ -2819,6 +2879,7 @@ function collectConfig() {
   cfg.kill_switch_enabled = document.getElementById('killSwitch').checked;
   cfg.debug_mode = true;
   cfg.theme = document.getElementById('themeSelect').value || 'light';
+  cfg.collapsed_groups = Array.from(collapsedGroups);
   if (modulesLoaded) {
     cfg.modules = draftModules.map((m, idx) => ({
       id: m.id,

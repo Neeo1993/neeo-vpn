@@ -167,6 +167,9 @@ FINAL,PROXY
 	if tun["stack"] != "gvisor" {
 		t.Fatalf("expected stack=gvisor on Android, got %v", tun["stack"])
 	}
+	if tun["mtu"] != 9000 {
+		t.Fatalf("expected Android gVisor TUN MTU=9000, got %v", tun["mtu"])
+	}
 	excl, ok := tun["exclude_package"].([]string)
 	if !ok || len(excl) != 2 || excl[0] != "com.whatsapp" {
 		t.Fatalf("expected exclude_package on Android TUN, got %#v", tun["exclude_package"])
@@ -180,6 +183,9 @@ FINAL,PROXY
 	}
 
 	routeCfg := plan.SingBoxConfig["route"].(map[string]any)
+	if routeCfg["default_domain_resolver"] != "dns-local" {
+		t.Fatalf("expected default_domain_resolver=dns-local on Android with SystemDNSServer, got %v", routeCfg["default_domain_resolver"])
+	}
 	rules := routeCfg["rules"].([]any)
 	foundPkgRule := false
 	for _, r := range rules {

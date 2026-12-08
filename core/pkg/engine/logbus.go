@@ -85,6 +85,18 @@ var (
 
 // Ingest parses a single sing-box/xray/service log line and routes it to Proxy, DNS, or System logs.
 func (b *LogBus) Ingest(level string, source string, rawMsg string) {
+	// Fast-path drop high-frequency per-packet debug spam before regex parsing or mutex locking.
+	if strings.Contains(rawMsg, "XtlsPadding") ||
+		strings.Contains(rawMsg, "Xtls Unpadding") ||
+		strings.Contains(rawMsg, "XtlsFilterTls") ||
+		strings.Contains(rawMsg, "XtlsRead") ||
+		strings.Contains(rawMsg, "pre-match[") ||
+		strings.Contains(rawMsg, "writing back UDP response") ||
+		strings.Contains(rawMsg, "send packet to udp:") ||
+		strings.Contains(rawMsg, "dispatch request to:") {
+		return
+	}
+
 	clean := strings.TrimSpace(ansiRegex.ReplaceAllString(rawMsg, ""))
 	if clean == "" {
 		return

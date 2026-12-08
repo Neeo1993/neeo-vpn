@@ -64,7 +64,7 @@ func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrenc
 				results[idx] = Result{NodeID: node.ID, Mode: mode, DelayMs: -1, Error: "cancelled"}
 				return
 			}
-			results[idx] = pingNodeWithResolvedIP(ctx, node, mode, resolved[node.Server])
+			results[idx] = pingNodeWithResolvedIP(ctx, node, mode, resolved[strings.TrimSpace(node.Server)])
 		}(i, n)
 	}
 	wg.Wait()
@@ -169,19 +169,23 @@ func pingNodeWithResolvedIP(ctx context.Context, node *subparser.Node, mode Mode
 		return res
 
 	default: // ModeTCP
+		// UDP/QUIC-only protocols do not accept TCP on their tunnel port; probe via ICMP directly
+		// instead of waiting for a 4-second TCP dial timeout before falling back.
+		if node.Protocol == subparser.ProtocolHysteria2 || node.Protocol == subparser.ProtocolTUIC || node.Protocol == subparser.ProtocolWireGuard {
+			ms, ierr := pingICMP(ctx, targetHost)
+			if ierr != nil {
+				res.Error = ierr.Error()
+				return res
+			}
+			res.DelayMs = ms
+			return res
+		}
 		addr := net.JoinHostPort(targetHost, strconv.Itoa(int(node.Port)))
 		netProto := dialNetworkForIP(targetHost)
-		d := net.Dialer{Timeout: timeout}
+		d := net.Dialer{Timeout: timeout, FallbackDelay: -1}
 		start := time.Now()
 		conn, err := d.DialContext(ctx, netProto, addr)
 		if err != nil {
-			// Fallback to ICMP reachability check for QUIC/UDP-only protocols like Hysteria2/TUIC/WireGuard
-			if node.Protocol == subparser.ProtocolHysteria2 || node.Protocol == subparser.ProtocolTUIC || node.Protocol == subparser.ProtocolWireGuard {
-				if ms, ierr := pingICMP(ctx, targetHost); ierr == nil {
-					res.DelayMs = ms
-					return res
-				}
-			}
 			res.Error = err.Error()
 			return res
 		}
@@ -195,9 +199,9 @@ func pingNodeWithResolvedIP(ctx context.Context, node *subparser.Node, mode Mode
 func pingConnect(ctx context.Context, node *subparser.Node, targetHost string, timeout time.Duration) (int, error) {
 	addr := net.JoinHostPort(targetHost, strconv.Itoa(int(node.Port)))
 	netProto := dialNetworkForIP(targetHost)
-	d := net.Dialer{Timeout: timeout}
+	d := net.Dialer{Timeout: timeout, FallbackDelay: -1}
 
-	// For QUIC-only nodes (Hysteria2 / TUIC / Naive QUIC), measure TLS over TCP:443 or ICMP as fallback.
+	// For QUIC-only nodes (Hysteria2 / TUIC / Naive QUIC), measure TLS over TCP:443 (short timeout) or ICMP as fallback.
 	if node.Protocol == subparser.ProtocolHysteria2 || node.Protocol == subparser.ProtocolTUIC ||
 		(node.Protocol == subparser.ProtocolNaive && node.Naive != nil && node.Naive.Network == "quic") {
 		sni := node.TLS.ServerName
@@ -205,11 +209,13 @@ func pingConnect(ctx context.Context, node *subparser.Node, targetHost string, t
 			sni = node.Server
 		}
 		tlsCfg := &tls.Config{ServerName: sni, InsecureSkipVerify: true}
+		probeTimeout := 1500 * time.Millisecond
+		probeDialer := net.Dialer{Timeout: probeTimeout, FallbackDelay: -1}
 		start := time.Now()
-		rawConn, err := d.DialContext(ctx, netProto, net.JoinHostPort(targetHost, "443"))
+		rawConn, err := probeDialer.DialContext(ctx, netProto, net.JoinHostPort(targetHost, "443"))
 		if err == nil {
 			tlsConn := tls.Client(rawConn, tlsCfg)
-			_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+			_ = tlsConn.SetDeadline(time.Now().Add(probeTimeout))
 			if hErr := tlsConn.HandshakeContext(ctx); hErr == nil {
 				elapsed := max1(int(time.Since(start).Milliseconds()))
 				_ = tlsConn.Close()

@@ -154,8 +154,11 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 	dnsConfig := buildSingBoxDNS(in, dnsRuleSpecs)
 	tunInbound := buildTunInbound(tunName, mtu, in.Merged.General, serverCIDRs, in.AndroidMode, in.SplitTunnel)
 
+	// Keep sing-box at "info" level: sing-box 1.14 already emits all proxy connections,
+	// DNS exchanged/cached answers, warnings, and errors at INFO, whereas "debug" floods
+	// mobile CPUs with hundreds of per-packet XtlsPadding / pre-match lines per second.
 	logLevel := "info"
-	if in.DebugMode {
+	if in.DebugMode && !in.AndroidMode {
 		logLevel = "debug"
 	}
 
@@ -229,6 +232,12 @@ func buildTunInbound(name string, mtu int, gen confparser.GeneralConfig, serverC
 	stack := "system"
 	if androidMode {
 		stack = "gvisor"
+		// On Android, gVisor TUN is purely local kernel<->userspace IPC (not wire MTU).
+		// Official sing-box for Android defaults to MTU 9000 with GSO enabled, avoiding 6x
+		// extra TUN syscalls and TCP segmentation when desktop .conf profiles specify 1420.
+		if mtu <= 1500 {
+			mtu = 9000
+		}
 	}
 
 	inbound := map[string]any{
@@ -302,15 +311,19 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 		}
 	}
 
+	bootstrapTag := "dns-bootstrap"
 	localDNSSrv := map[string]any{
 		"tag":  "dns-local",
 		"type": "local",
 	}
 	if in.AndroidMode {
-		// Android has no /etc/resolv.conf; use the active network's DNS IP (or bootstrap IP) over UDP
-		// so DIRECT domains resolve reliably via protected sockets without ENOENT.
+		// Android has no /etc/resolv.conf; use the active physical network's DNS IP over UDP
+		// so DIRECT domains, DoH hostnames, and the VPN server domain resolve fast (~2-15ms)
+		// without hitting 1.1.1.1:53 UDP (which RU ISP DPI often throttles or drops).
 		localIP := strings.TrimSpace(in.SystemDNSServer)
-		if _, err := netip.ParseAddr(localIP); err != nil {
+		if _, err := netip.ParseAddr(localIP); err == nil {
+			bootstrapTag = "dns-local"
+		} else {
 			localIP = bootstrapIP
 		}
 		localDNSSrv = map[string]any{
@@ -330,13 +343,13 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 		},
 	}
 
-	proxyDNSTag := "dns-bootstrap"
+	proxyDNSTag := bootstrapTag
 	for i, raw := range merged.General.DNSServers {
 		tag := fmt.Sprintf("dns-remote-%d", i)
-		srv := parseTypedDNSServer(tag, raw, "dns-bootstrap", "proxy")
+		srv := parseTypedDNSServer(tag, raw, bootstrapTag, "proxy")
 		if srv != nil {
 			servers = append(servers, srv)
-			if proxyDNSTag == "dns-bootstrap" {
+			if proxyDNSTag == bootstrapTag {
 				proxyDNSTag = tag
 			}
 		}
@@ -348,13 +361,13 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 	}
 
 	var dnsRules []any
-	// Always resolve the active VPN server hostname via bootstrap DNS (never through proxy)
+	// Always resolve the active VPN server hostname directly (never through proxy)
 	// to avoid a circular dependency on startup or reconnect.
 	if in.ActiveNode != nil && in.ActiveNode.Server != "" {
 		if _, err := netip.ParseAddr(in.ActiveNode.Server); err != nil {
 			dnsRules = append(dnsRules, map[string]any{
 				"domain": []string{in.ActiveNode.Server},
-				"server": "dns-bootstrap",
+				"server": bootstrapTag,
 			})
 		}
 	}
@@ -655,9 +668,16 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 		finalOutbound = "proxy"
 	}
 
+	defaultResolver := "dns-bootstrap"
+	if in.AndroidMode {
+		if _, err := netip.ParseAddr(strings.TrimSpace(in.SystemDNSServer)); err == nil {
+			defaultResolver = "dns-local"
+		}
+	}
+
 	route := map[string]any{
 		"auto_detect_interface":   true,
-		"default_domain_resolver": "dns-bootstrap",
+		"default_domain_resolver": defaultResolver,
 		"rules":                   rules,
 		"final":                   finalOutbound,
 	}
@@ -971,10 +991,10 @@ func buildXrayConfig(n *subparser.Node, socksPort uint16, serverIPs []string, de
 		}
 	}
 
+	// Keep Xray at "warning" level so warnings/errors are captured in the dedicated Xray log buffer
+	// without flooding CPU/mutexes with 400+ per-packet UDP debug messages per second.
 	xrayLogLevel := "warning"
-	if debugMode {
-		xrayLogLevel = "debug"
-	}
+	_ = debugMode
 
 	return map[string]any{
 		"log": map[string]any{

@@ -100,16 +100,44 @@ func parseHeaders(h http.Header, sub *Subscription) {
 
 	if sub.Title == "" {
 		if cd := h.Get("Content-Disposition"); cd != "" {
-			if idx := strings.Index(strings.ToLower(cd), "filename="); idx >= 0 {
-				name := strings.Trim(strings.TrimSpace(cd[idx+len("filename="):]), `"'`)
-				if semi := strings.IndexByte(name, ';'); semi >= 0 {
-					name = strings.Trim(strings.TrimSpace(name[:semi]), `"'`)
+			lowerCD := strings.ToLower(cd)
+			var rawName string
+			// Prefer RFC 5987 filename*=UTF-8''... when present (common in Marzban / Remnawave / 3x-ui).
+			if idx := strings.Index(lowerCD, "filename*="); idx >= 0 {
+				val := strings.TrimSpace(cd[idx+len("filename*="):])
+				if semi := strings.IndexByte(val, ';'); semi >= 0 {
+					val = strings.TrimSpace(val[:semi])
 				}
-				if unescaped, err := url.QueryUnescape(name); err == nil {
-					sub.Title = unescaped
+				val = strings.Trim(val, `"'`)
+				if q := strings.Index(val, "''"); q >= 0 {
+					val = val[q+2:]
+				}
+				if unescaped, err := url.QueryUnescape(val); err == nil {
+					rawName = unescaped
 				} else {
-					sub.Title = name
+					rawName = val
 				}
+			} else if idx := strings.Index(lowerCD, "filename="); idx >= 0 {
+				val := strings.TrimSpace(cd[idx+len("filename="):])
+				if semi := strings.IndexByte(val, ';'); semi >= 0 {
+					val = strings.TrimSpace(val[:semi])
+				}
+				val = strings.Trim(val, `"'`)
+				if unescaped, err := url.QueryUnescape(val); err == nil {
+					rawName = unescaped
+				} else {
+					rawName = val
+				}
+			}
+			rawName = strings.TrimSpace(rawName)
+			for _, ext := range []string{".txt", ".conf", ".yaml", ".yml", ".json"} {
+				if strings.HasSuffix(strings.ToLower(rawName), ext) && len(rawName) > len(ext) {
+					rawName = strings.TrimSpace(rawName[:len(rawName)-len(ext)])
+					break
+				}
+			}
+			if rawName != "" {
+				sub.Title = rawName
 			}
 		}
 	}
