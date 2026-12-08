@@ -24,7 +24,7 @@ import (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.6.1"
+const AppVersion = "0.6.2"
 
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
@@ -164,6 +164,7 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			MinimizeToTray:      true,
 			AutoCheckUpdates:    true,
 			UpdateCheckInterval: "daily",
+			DebugMode:           true,
 		},
 		updateInfo: UpdateInfo{
 			CurrentVersion: AppVersion,
@@ -371,6 +372,7 @@ func (m *Manager) loadConfig() error {
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
+	cfg.DebugMode = true
 
 	// Seamless migration from legacy single ConfSource/ConfRawCache to multi-config list.
 	migrated := false
@@ -447,6 +449,7 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
+	cfg.DebugMode = true
 	if cfg.ConfRefreshHours < 0 {
 		cfg.ConfRefreshHours = 0
 	}
@@ -1334,7 +1337,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 			RoutingMode:  mode,
 			Merged:       &confparser.MergedConfig{BaseName: string(mode)},
 			ClashAPIAddr: cfg.ClashAPIAddr,
-			DebugMode:    cfg.DebugMode,
+			DebugMode:    true,
 			SplitTunnel: compiler.SplitTunnelConfig{
 				Mode:         splitMode,
 				ProcessNames: cfg.SplitTunnelProcesses,
@@ -1511,7 +1514,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		GeoIPRuleSetPaths: geoIPPaths,
 		ASNRuleSetPaths:   asnPaths,
 		ClashAPIAddr:      cfg.ClashAPIAddr,
-		DebugMode:         cfg.DebugMode,
+		DebugMode:         true,
 		SplitTunnel: compiler.SplitTunnelConfig{
 			Mode:         splitMode,
 			ProcessNames: cfg.SplitTunnelProcesses,

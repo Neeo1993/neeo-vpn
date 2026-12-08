@@ -488,7 +488,7 @@ func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBacken
 			return
 		}
 		u := strings.TrimSpace(req.URL)
-		if u != RepoPageURL && !strings.HasPrefix(u, RepoPageURL+"/") {
+		if !isAllowedExternalURL(u) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "недопустимый URL"})
 			return
 		}
@@ -531,7 +531,15 @@ func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBacken
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		resp, err := pipeB.client.Do(req)
+		updateClient := &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return DialServicePipe(ctx)
+				},
+			},
+			Timeout: 6 * time.Minute,
+		}
+		resp, err := updateClient.Do(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return

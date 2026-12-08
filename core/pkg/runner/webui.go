@@ -351,7 +351,7 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			return
 		}
 		u := strings.TrimSpace(req.URL)
-		if u != RepoPageURL && !strings.HasPrefix(u, RepoPageURL+"/") {
+		if !isAllowedExternalURL(u) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "недопустимый URL"})
 			return
 		}
@@ -553,6 +553,19 @@ const desktopAppHTML = `<!doctype html>
   .brand img { width: 32px; height: 32px; border-radius: 8px; object-fit: contain; }
   .brand-name { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.2; }
   .brand-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .sidebar-support {
+    display: flex; align-items: center; gap: 8px;
+    height: 32px; padding: 0 10px; margin: 0 0 2px;
+    border-radius: 8px; width: 100%; text-align: left;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text-2); font-family: inherit; font-size: 12.5px; font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .sidebar-support:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
+  .sidebar-support .ic { color: var(--muted); }
+  .sidebar-support:hover .ic { color: var(--accent); }
 
   .sidebar-meta {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -779,6 +792,17 @@ const desktopAppHTML = `<!doctype html>
     font-family: inherit; font-size: 13px; outline: none;
     transition: border-color 140ms ease;
   }
+  select {
+    appearance: none; -webkit-appearance: none;
+    padding: 0 32px 0 12px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2352525b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 14px 14px;
+  }
+  [data-theme="dark"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  }
   input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   textarea {
     height: auto; min-height: 84px; padding: 10px 12px;
@@ -861,7 +885,7 @@ const desktopAppHTML = `<!doctype html>
   /* Grid helpers */
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .form-bar {
-    display: grid; grid-template-columns: 160px 1fr 112px auto auto; gap: 8px; align-items: center;
+    display: grid; grid-template-columns: 168px 1fr 124px auto auto; gap: 8px; align-items: center;
     padding: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
   }
 
@@ -968,8 +992,13 @@ const desktopAppHTML = `<!doctype html>
       <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
     </button>
 
+    <button class="sidebar-support" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+      <span>Столкнулись с проблемой?</span>
+    </button>
+
     <div class="sidebar-meta">
-      <span class="mono" id="appVerLabel">v0.6.1</span>
+      <span class="mono" id="appVerLabel">v0.6.2</span>
       <div class="sidebar-meta-links">
         <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
         <span aria-hidden="true">·</span>
@@ -1088,7 +1117,7 @@ const desktopAppHTML = `<!doctype html>
             <h1 class="page-title">Серверы</h1>
           </div>
           <div class="row">
-            <select id="pingMode" style="width:136px;">
+            <select id="pingMode" style="width:152px;">
               <option value="tcp">Пинг: TCP</option>
               <option value="icmp">Пинг: ICMP</option>
               <option value="connect">Пинг: CONNECT</option>
@@ -1242,7 +1271,7 @@ const desktopAppHTML = `<!doctype html>
                     <th style="width:44px;">Вкл</th>
                     <th style="width:136px;">Тип</th>
                     <th>Значение / URL</th>
-                    <th style="width:116px;">Политика</th>
+                    <th style="width:124px;">Политика</th>
                     <th style="width:96px;">Кэш</th>
                     <th style="width:108px;">Действия</th>
                   </tr>
@@ -1433,7 +1462,7 @@ const desktopAppHTML = `<!doctype html>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.6.1</span></div>
+              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.6.2</span></div>
               <div class="setting-desc" id="updateStatusText">Нажмите «Проверить сейчас»</div>
             </div>
             <div class="row">
@@ -1525,10 +1554,6 @@ const desktopAppHTML = `<!doctype html>
             <input id="logRetentionDays" type="number" min="0" value="7" style="width:110px;" onchange="saveConfig()" />
           </div>
           <div class="setting-row">
-            <div class="setting-label">Режим дебага</div>
-            <label class="check-row"><input type="checkbox" id="debugMode" onchange="saveConfig()" /> <span>Включить</span></label>
-          </div>
-          <div class="setting-row">
             <div class="setting-label">Отчёт для диагностики</div>
             <div class="row">
               <button class="btn sec sm" onclick="copyDebugReport()">Скопировать</button>
@@ -1579,7 +1604,7 @@ const desktopAppHTML = `<!doctype html>
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
         <div style="font-size:16px; font-weight:600; color:var(--text);">Neeo VPN</div>
-        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.6.1</div>
+        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.6.2</div>
       </div>
     </div>
     <div class="about-kv">
@@ -1719,7 +1744,6 @@ async function loadState(fillInputs=true) {
     document.getElementById('splitMode').value = cfg.split_tunnel_mode || 'disabled';
     document.getElementById('splitProcs').value = (cfg.split_tunnel_processes || []).join('\n');
     document.getElementById('killSwitch').checked = !!cfg.kill_switch_enabled;
-    document.getElementById('debugMode').checked = !!cfg.debug_mode;
     document.getElementById('themeSelect').value = cfg.theme || 'light';
     draftModules = (cfg.modules || []).map(m => Object.assign({}, m));
     modulesLoaded = true;
@@ -2212,7 +2236,7 @@ function renderCustomRulesTable() {
       + '<td><input type="checkbox" style="width:15px; height:15px; accent-color:var(--accent);" ' + (r.enabled ? 'checked' : '') + ' onchange="editingCustomRules[' + i + '].enabled=this.checked" /></td>'
       + '<td class="mono">' + esc(r.type) + (r.no_resolve ? ' <span class="tag">no-res</span>' : '') + '</td>'
       + '<td class="wrap selectable mono">' + esc(r.value) + '</td>'
-      + '<td><select style="height:26px; font-size:12px;" onchange="editingCustomRules[' + i + '].policy=this.value">'
+      + '<td><select style="height:26px; font-size:12px; padding:0 28px 0 8px; background-position:right 8px center;" onchange="editingCustomRules[' + i + '].policy=this.value">'
       + '<option value="PROXY" ' + (r.policy==='PROXY'?'selected':'') + '>PROXY</option>'
       + '<option value="DIRECT" ' + (r.policy==='DIRECT'?'selected':'') + '>DIRECT</option>'
       + '<option value="REJECT" ' + (r.policy==='REJECT'?'selected':'') + '>REJECT</option>'
@@ -2422,7 +2446,7 @@ function collectConfig() {
   cfg.split_tunnel_mode = document.getElementById('splitMode').value;
   cfg.split_tunnel_processes = document.getElementById('splitProcs').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
   cfg.kill_switch_enabled = document.getElementById('killSwitch').checked;
-  cfg.debug_mode = document.getElementById('debugMode').checked;
+  cfg.debug_mode = true;
   cfg.theme = document.getElementById('themeSelect').value || 'light';
   if (modulesLoaded) {
     cfg.modules = draftModules.map((m, idx) => ({

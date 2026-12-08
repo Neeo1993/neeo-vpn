@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	appVersion    = "0.6.1"
+	appVersion    = "0.6.2"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 
@@ -111,7 +111,24 @@ func main() {
 			showMessageBox(0, "Neeo VPN", "Ошибка обновления:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		_ = winutil.LaunchInActiveUserSession(filepath.Join(updateDir, "neeo-vpn.exe"), updateDir)
+		// Give NeeoVPNService a moment to bind its Named Pipe before relaunching the user UI.
+		time.Sleep(450 * time.Millisecond)
+		exePath := filepath.Join(updateDir, "neeo-vpn.exe")
+		var launchErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			launchErr = winutil.LaunchInActiveUserSession(exePath, updateDir)
+			if launchErr == nil {
+				break
+			}
+			time.Sleep(600 * time.Millisecond)
+		}
+		if launchErr != nil {
+			_ = os.WriteFile(
+				filepath.Join(updateDir, "data", "update_relaunch.log"),
+				[]byte(fmt.Sprintf("%s relaunch failed: %v\n", time.Now().Format(time.RFC3339), launchErr)),
+				0o644,
+			)
+		}
 		return
 	}
 
@@ -343,6 +360,7 @@ func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool
 	}
 	doc["auto_start"] = autoStart
 	doc["minimize_to_tray"] = minimizeToTray
+	doc["debug_mode"] = true
 	if _, ok := doc["auto_check_updates"]; !ok {
 		doc["auto_check_updates"] = true
 	}
@@ -470,6 +488,7 @@ func applyRFPresets(cfgPath string) error {
 	if _, ok := doc["minimize_to_tray"]; !ok {
 		doc["minimize_to_tray"] = true
 	}
+	doc["debug_mode"] = true
 	if _, ok := doc["auto_check_updates"]; !ok {
 		doc["auto_check_updates"] = true
 	}
@@ -829,7 +848,7 @@ const installerHTML = `<!doctype html>
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
       <h1>Установка Neeo VPN</h1>
-      <span class="ver" id="verTag">v0.6.1</span>
+      <span class="ver" id="verTag">v0.6.2</span>
     </div>
   </div>
 

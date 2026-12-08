@@ -96,3 +96,50 @@ func TestNodesCachePersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("expected persisted node TestNaive after restart, got %+v", got)
 	}
 }
+
+func TestIsAllowedExternalURL(t *testing.T) {
+	allowed := []string{
+		RepoPageURL,
+		RepoPageURL + "/blob/main/LICENSE",
+		SupportBotURL,
+	}
+	for _, u := range allowed {
+		if !isAllowedExternalURL(u) {
+			t.Errorf("isAllowedExternalURL(%q) = false, want true", u)
+		}
+	}
+	blocked := []string{
+		"",
+		"https://example.com",
+		"https://t.me/other_bot",
+		"https://github.com/Neeo1993/neeo-vpn-evil",
+		"javascript:alert(1)",
+	}
+	for _, u := range blocked {
+		if isAllowedExternalURL(u) {
+			t.Errorf("isAllowedExternalURL(%q) = true, want false", u)
+		}
+	}
+}
+
+func TestDebugModeAlwaysEnabled(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+
+	if !mgr.GetConfig().DebugMode {
+		t.Fatalf("expected DebugMode=true by default")
+	}
+	cfg := mgr.GetConfig()
+	cfg.AutoCheckUpdates = false
+	cfg.DebugMode = false
+	if err := mgr.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	if !mgr.GetConfig().DebugMode {
+		t.Fatalf("expected DebugMode to remain forced true after SaveConfig(false)")
+	}
+}

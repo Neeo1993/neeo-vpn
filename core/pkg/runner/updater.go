@@ -21,7 +21,14 @@ const (
 	ReleasesPageURL = "https://github.com/Neeo1993/neeo-vpn/releases"
 	// RepoPageURL is the main GitHub repository page.
 	RepoPageURL = "https://github.com/Neeo1993/neeo-vpn"
+	// SupportBotURL is the official Telegram support bot for Neeo VPN.
+	SupportBotURL = "https://t.me/neeo_vpn_support_bot"
 )
+
+func isAllowedExternalURL(u string) bool {
+	u = strings.TrimSpace(u)
+	return u == RepoPageURL || strings.HasPrefix(u, RepoPageURL+"/") || u == SupportBotURL
+}
 
 // UpdateInfo describes the latest release check state exposed to the UI.
 type UpdateInfo struct {
