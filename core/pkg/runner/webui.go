@@ -51,8 +51,13 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		st, warnings, lastRefresh := mgr.Status()
+		plat := runtime.GOOS
+		if mgr.IsAndroid() {
+			plat = "android"
+		}
 		resp := map[string]any{
 			"version":      AppVersion,
+			"platform":     plat,
 			"update":       mgr.GetUpdateInfo(),
 			"status":       st,
 			"warnings":     warnings,
@@ -355,8 +360,26 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "недопустимый URL"})
 			return
 		}
-		tryOpenBrowser(u)
+		mgr.OpenExternalURL(u)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/android/apps", func(w http.ResponseWriter, r *http.Request) {
+		apps, err := mgr.ListAndroidApps()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	})
+
+	mux.HandleFunc("/api/android/vpn-settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ok := mgr.OpenAndroidVPNSettings()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
 	})
 
 	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +451,7 @@ const desktopAppHTML = `<!doctype html>
 <html lang="ru" data-theme="light">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 <title>Neeo VPN</title>
 <style>
   /*
@@ -943,6 +966,85 @@ const desktopAppHTML = `<!doctype html>
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 
+  /* Mobile top bar (hidden on desktop) */
+  .mobile-bar { display: none; }
+  .apps-list {
+    max-height: 52vh; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg);
+  }
+  .app-pick-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .app-pick-row:last-child { border-bottom: none; }
+  .app-pick-row input { width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; margin: 0; }
+  .app-pick-meta { min-width: 0; flex: 1; }
+  .app-pick-name { font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .app-pick-pkg { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  @media (max-width: 820px) {
+    .app {
+      display: flex; flex-direction: column;
+      height: 100vh; height: 100dvh;
+    }
+    .mobile-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .mobile-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .mobile-brand img { width: 28px; height: 28px; border-radius: 7px; object-fit: contain; }
+    .mobile-actions { display: flex; align-items: center; gap: 6px; }
+    .sidebar {
+      order: 3; width: 100%; border-right: none; border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+      flex-shrink: 0;
+    }
+    .sidebar .brand, .sidebar .sidebar-foot, .sidebar .sidebar-meta,
+    .sidebar .sidebar-support, #sideUpdateBtn { display: none !important; }
+    .nav {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+      flex: none;
+    }
+    .nav-item {
+      flex-direction: column; justify-content: center; gap: 3px;
+      height: 48px; padding: 4px 2px; font-size: 10.5px; text-align: center;
+      border-radius: 8px;
+    }
+    .nav-item .nav-count { display: none; }
+    .nav-item.active {
+      background: var(--accent-soft); color: var(--accent-ink);
+      border-color: transparent; box-shadow: none;
+    }
+    .nav-item.active .ic { color: var(--accent); }
+    .main { order: 2; flex: 1; height: auto; min-height: 0; }
+    .view { padding: 14px 14px 20px; gap: 14px; }
+    .view-inner { gap: 14px; }
+    .page-title { font-size: 19px; }
+    .card { padding: 14px; }
+    .conn-panel { padding: 16px; gap: 14px; }
+    .conn-left { min-width: 0; width: 100%; }
+    .conn-action { width: 100%; justify-content: center; height: 44px; }
+    .stats-row { gap: 8px; }
+    .stat-card { padding: 12px; }
+    .stat-val { font-size: 17px; }
+    .seg-wrap, .grid-2 { grid-template-columns: 1fr; }
+    .form-bar { grid-template-columns: 1fr; }
+    .tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; flex-wrap: nowrap; }
+    .tab-btn { white-space: nowrap; flex-shrink: 0; padding: 0 12px; }
+    .setting-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    .setting-row > select, .setting-row > input, .setting-row > textarea { width: 100% !important; }
+    .filter-bar input[type=search] { width: 100% !important; margin-left: 0 !important; }
+    #baseRulesFilter { width: 100% !important; }
+    .toast { left: 14px; right: 14px; bottom: 72px; text-align: center; }
+    .modal-backdrop { padding: 14px; }
+    .modal { padding: 16px; }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
@@ -950,6 +1052,29 @@ const desktopAppHTML = `<!doctype html>
 </head>
 <body>
 <div class="app">
+
+  <!-- Compact top bar on mobile screens -->
+  <header class="mobile-bar">
+    <div class="mobile-brand">
+      <img src="/assets/logo-mark.png" alt="Neeo VPN" />
+      <div>
+        <div class="brand-name" style="font-size:14px;">Neeo VPN</div>
+        <div class="brand-meta" style="display:flex; align-items:center; gap:6px;">
+          <span class="status-dot" id="mobLed"></span>
+          <span id="mobState">Отключено</span>
+        </div>
+      </div>
+    </div>
+    <div class="mobile-actions">
+      <button class="btn sec sm" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')" aria-label="Поддержка" title="Столкнулись с проблемой?">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <span>Поддержка</span>
+      </button>
+      <button class="btn ghost icon-only" onclick="openAboutModal()" aria-label="О программе" title="О программе">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      </button>
+    </div>
+  </header>
 
   <!-- Sidebar (5 focused destinations) -->
   <aside class="sidebar">
@@ -1437,10 +1562,10 @@ const desktopAppHTML = `<!doctype html>
             </select>
           </div>
           <div class="setting-row">
-            <div class="setting-label">Запускать вместе с загрузкой Windows</div>
+            <div class="setting-label" id="autoStartLabel">Запускать вместе с загрузкой Windows</div>
             <label class="check-row"><input type="checkbox" id="autoStart" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
-          <div class="setting-row">
+          <div class="setting-row" id="rowMinimizeToTray">
             <div class="setting-label">Не закрывать приложение при закрытии окна</div>
             <label class="check-row"><input type="checkbox" id="minimizeToTray" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
@@ -1524,7 +1649,7 @@ const desktopAppHTML = `<!doctype html>
         <!-- Network & Split Tunneling -->
         <div class="card">
           <div class="setting-row">
-            <div class="setting-label">Split Tunneling по процессам</div>
+            <div class="setting-label" id="splitTitle">Split Tunneling по процессам</div>
             <select id="splitMode" style="width:240px;">
               <option value="disabled">Отключено</option>
               <option value="exclude">Исключить выбранные (DIRECT)</option>
@@ -1533,14 +1658,22 @@ const desktopAppHTML = `<!doctype html>
           </div>
           <div class="setting-row" style="align-items:flex-start;">
             <div style="flex:1; min-width:220px;">
-              <div class="setting-label">Имена процессов</div>
-              <div class="setting-desc">По одному имени на строку</div>
+              <div class="setting-label" id="splitProcsLabel">Имена процессов</div>
+              <div class="setting-desc" id="splitProcsDesc">По одному имени на строку</div>
+              <button class="btn sec sm" id="pickAppsBtn" style="display:none; margin-top:8px;" onclick="openAppsPickerModal()">Выбрать приложения</button>
             </div>
             <textarea id="splitProcs" rows="4" style="width:320px; min-height:84px;" placeholder="steam.exe&#10;discord.exe&#10;qbittorrent.exe"></textarea>
           </div>
-          <div class="setting-row">
+          <div class="setting-row" id="killSwitchDesktopRow">
             <div class="setting-label">Kill Switch (экспериментально)</div>
             <label class="check-row"><input type="checkbox" id="killSwitch" /> <span>Включить</span></label>
+          </div>
+          <div class="setting-row" id="killSwitchAndroidRow" style="display:none;">
+            <div>
+              <div class="setting-label">Kill Switch (системный Android)</div>
+              <div class="setting-desc">Настраивается в системе: включите «Постоянный VPN» и «Блокировать подключения без VPN»</div>
+            </div>
+            <button class="btn sec sm" onclick="openAndroidVpnSettings()">Настройки VPN Android</button>
           </div>
         </div>
 
@@ -1587,6 +1720,24 @@ const desktopAppHTML = `<!doctype html>
     <div class="row" style="justify-content:flex-end;">
       <button class="btn sec" onclick="closeAddConfigModal()">Отмена</button>
       <button class="btn accent" id="addConfSubmitBtn" onclick="addNewConfig()">Создать</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Android Apps Picker -->
+<div class="modal-backdrop" id="appsPickerModal" onclick="if(event.target===this)closeAppsPickerModal()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="appsPickerTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="appsPickerTitle">Выбор приложений</h2>
+      <button class="btn ghost icon-only" aria-label="Закрыть" onclick="closeAppsPickerModal()">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <input id="appsSearchInput" type="search" placeholder="Поиск по названию или пакету..." oninput="renderAppsPickerList()" />
+    <div class="apps-list" id="appsPickerList"></div>
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn sec" onclick="closeAppsPickerModal()">Отмена</button>
+      <button class="btn accent" onclick="applyPickedApps()">Применить</button>
     </div>
   </div>
 </div>
@@ -1714,6 +1865,7 @@ async function loadState(fillInputs=true) {
   const conf = appState.conf || {};
 
   applyTheme(cfg.theme || 'light');
+  applyPlatformUI(appState.platform || '');
   if (appState.version) {
     const vStr = 'v' + appState.version;
     document.getElementById('appVerLabel').textContent = vStr;
@@ -1767,6 +1919,95 @@ function openAboutModal() {
 }
 function closeAboutModal() {
   document.getElementById('aboutModal').classList.remove('open');
+}
+
+let androidAppsCache = [];
+let androidAppsSelected = new Set();
+
+function applyPlatformUI(platform) {
+  const isAndroid = platform === 'android';
+  document.getElementById('rowMinimizeToTray').style.display = isAndroid ? 'none' : '';
+  document.getElementById('autoStartLabel').textContent = isAndroid
+    ? 'Запускать при включении устройства'
+    : 'Запускать вместе с загрузкой Windows';
+  document.getElementById('splitTitle').textContent = isAndroid
+    ? 'Split Tunneling по приложениям'
+    : 'Split Tunneling по процессам';
+  document.getElementById('splitProcsLabel').textContent = isAndroid
+    ? 'Пакеты приложений'
+    : 'Имена процессов';
+  document.getElementById('splitProcsDesc').textContent = isAndroid
+    ? 'По одному package name на строку или выберите из списка'
+    : 'По одному имени на строку';
+  document.getElementById('splitProcs').placeholder = isAndroid
+    ? 'com.whatsapp\nru.sberbankmobile\norg.telegram.messenger'
+    : 'steam.exe\ndiscord.exe\nqbittorrent.exe';
+  document.getElementById('pickAppsBtn').style.display = isAndroid ? 'inline-flex' : 'none';
+  document.getElementById('killSwitchDesktopRow').style.display = isAndroid ? 'none' : '';
+  document.getElementById('killSwitchAndroidRow').style.display = isAndroid ? '' : 'none';
+}
+
+async function openAndroidVpnSettings() {
+  try {
+    await api('/api/android/vpn-settings', 'POST');
+  } catch (e) {
+    toast('Ошибка: ' + e.message);
+  }
+}
+
+async function openAppsPickerModal() {
+  const cur = (document.getElementById('splitProcs').value || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+  androidAppsSelected = new Set(cur);
+  document.getElementById('appsSearchInput').value = '';
+  document.getElementById('appsPickerList').innerHTML = '<div class="empty">Загрузка списка приложений...</div>';
+  document.getElementById('appsPickerModal').classList.add('open');
+  try {
+    const res = await api('/api/android/apps');
+    androidAppsCache = (res.apps || []).slice().sort((a, b) => (a.label || a.package_name).localeCompare(b.label || b.package_name));
+    renderAppsPickerList();
+  } catch (e) {
+    document.getElementById('appsPickerList').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
+  }
+}
+
+function closeAppsPickerModal() {
+  document.getElementById('appsPickerModal').classList.remove('open');
+}
+
+function togglePickedApp(pkg, checked) {
+  if (checked) androidAppsSelected.add(pkg);
+  else androidAppsSelected.delete(pkg);
+}
+
+function renderAppsPickerList() {
+  const q = (document.getElementById('appsSearchInput').value || '').trim().toLowerCase();
+  const list = androidAppsCache.filter(a => {
+    if (!q) return true;
+    return (a.label || '').toLowerCase().includes(q) || (a.package_name || '').toLowerCase().includes(q);
+  });
+  const el = document.getElementById('appsPickerList');
+  if (!list.length) {
+    el.innerHTML = '<div class="empty">Приложения не найдены</div>';
+    return;
+  }
+  el.innerHTML = list.map(a => {
+    const chk = androidAppsSelected.has(a.package_name) ? 'checked' : '';
+    const pkgEsc = esc(a.package_name);
+    return '<label class="app-pick-row">'
+      + '<input type="checkbox" ' + chk + ' onchange="togglePickedApp(\'' + pkgEsc + '\',this.checked)" />'
+      + '<div class="app-pick-meta">'
+      + '<div class="app-pick-name">' + esc(a.label || a.package_name) + '</div>'
+      + '<div class="app-pick-pkg mono">' + pkgEsc + '</div>'
+      + '</div>'
+      + (a.system ? '<span class="tag">sys</span>' : '')
+      + '</label>';
+  }).join('');
+}
+
+async function applyPickedApps() {
+  document.getElementById('splitProcs').value = Array.from(androidAppsSelected).sort().join('\n');
+  closeAppsPickerModal();
+  await saveConfig();
 }
 
 function renderUpdateUI(upd) {
@@ -1876,19 +2117,25 @@ function updateStatusUI(st, cfg, nodes) {
   const ring = document.getElementById('connRing');
   const led = document.getElementById('sideLed');
   const sideState = document.getElementById('sideState');
+  const mobLed = document.getElementById('mobLed');
+  const mobState = document.getElementById('mobState');
 
   if (busyConnecting) {
     btn.className = 'conn-action'; btn.disabled = true; lbl.textContent = 'Подключаю...';
     ring.className = 'conn-ring busy'; led.className = 'status-dot busy'; sideState.textContent = 'Подключение...';
+    mobLed.className = 'status-dot busy'; mobState.textContent = 'Подключение...';
   } else if (isOn) {
     btn.className = 'conn-action on'; btn.disabled = false; lbl.textContent = 'Отключить';
     ring.className = 'conn-ring on'; led.className = 'status-dot on'; sideState.textContent = 'Подключено';
+    mobLed.className = 'status-dot on'; mobState.textContent = 'Подключено';
   } else if (isErr) {
     btn.className = 'conn-action'; btn.disabled = false; lbl.textContent = 'Повторить';
     ring.className = 'conn-ring err'; led.className = 'status-dot err'; sideState.textContent = 'Ошибка';
+    mobLed.className = 'status-dot err'; mobState.textContent = 'Ошибка';
   } else {
     btn.className = 'conn-action'; btn.disabled = false; lbl.textContent = 'Подключить';
     ring.className = 'conn-ring'; led.className = 'status-dot'; sideState.textContent = 'Отключено';
+    mobLed.className = 'status-dot'; mobState.textContent = 'Отключено';
   }
 
   const activeNode = (nodes || []).find(n => n.id === cfg.active_node_id) || (nodes || [])[0];

@@ -51,6 +51,8 @@ type CompileInput struct {
 	ClashAPIAddr      string            // e.g. "127.0.0.1:9090" for live connections/stats telemetry
 	TunInterfaceName  string            // e.g. "NeeoTUN"
 	DebugMode         bool              // enables debug log level in both sing-box and xray-core
+	AndroidMode       bool              // enables Android VpnService TUN stack (gvisor), package split-tunneling, and ISP DNS fallback
+	SystemDNSServer   string            // optional active network DNS IP on Android (from ConnectivityManager LinkProperties)
 }
 
 // CompiledPlan is the output fed directly into libcore's engine.
@@ -149,7 +151,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 	plan.Warnings = append(plan.Warnings, routeWarnings...)
 
 	dnsConfig := buildSingBoxDNS(in, dnsRuleSpecs)
-	tunInbound := buildTunInbound(tunName, mtu, in.Merged.General, serverCIDRs)
+	tunInbound := buildTunInbound(tunName, mtu, in.Merged.General, serverCIDRs, in.AndroidMode, in.SplitTunnel)
 
 	logLevel := "info"
 	if in.DebugMode {
@@ -209,10 +211,15 @@ func normalizeServerCIDRs(server string, resolvedIPs []string) []string {
 	return out
 }
 
-func buildTunInbound(name string, mtu int, gen confparser.GeneralConfig, serverCIDRs []string) map[string]any {
+func buildTunInbound(name string, mtu int, gen confparser.GeneralConfig, serverCIDRs []string, androidMode bool, split SplitTunnelConfig) map[string]any {
 	addrs := []string{"172.19.0.1/30"}
 	if gen.IPv6 {
 		addrs = append(addrs, "fdfe:dcba:9876::1/126")
+	}
+
+	stack := "system"
+	if androidMode {
+		stack = "gvisor"
 	}
 
 	inbound := map[string]any{
@@ -223,8 +230,25 @@ func buildTunInbound(name string, mtu int, gen confparser.GeneralConfig, serverC
 		"mtu":                      mtu,
 		"auto_route":               true,
 		"strict_route":             true,
-		"stack":                    "system",
+		"stack":                    stack,
 		"endpoint_independent_nat": true,
+	}
+
+	if androidMode && split.Mode != SplitTunnelDisabled && len(split.ProcessNames) > 0 {
+		var pkgs []string
+		for _, p := range split.ProcessNames {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				pkgs = append(pkgs, p)
+			}
+		}
+		if len(pkgs) > 0 {
+			if split.Mode == SplitTunnelInclude {
+				inbound["include_package"] = pkgs
+			} else if split.Mode == SplitTunnelExclude {
+				inbound["exclude_package"] = pkgs
+			}
+		}
 	}
 
 	// Exclude both conf tun-excluded-routes and the VPN server's own IP(s) so embedded
@@ -260,13 +284,6 @@ type dnsRuleSpec struct {
 // buildSingBoxDNS emits sing-box 1.12+/1.14+ typed DNS servers and per-route DNS rules.
 func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 	merged := in.Merged
-	servers := []any{
-		map[string]any{
-			"tag":  "dns-local",
-			"type": "local",
-		},
-	}
-
 	// Bootstrap resolver for DoH hostnames and the VPN server hostname itself.
 	bootstrapIP := "1.1.1.1"
 	for _, fb := range merged.General.FallbackDNSServers {
@@ -275,12 +292,34 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 			break
 		}
 	}
-	servers = append(servers, map[string]any{
-		"tag":         "dns-bootstrap",
-		"type":        "udp",
-		"server":      bootstrapIP,
-		"server_port": 53,
-	})
+
+	localDNSSrv := map[string]any{
+		"tag":  "dns-local",
+		"type": "local",
+	}
+	if in.AndroidMode {
+		// Android has no /etc/resolv.conf; use the active network's DNS IP (or bootstrap IP) over UDP
+		// so DIRECT domains resolve reliably via protected sockets without ENOENT.
+		localIP := strings.TrimSpace(in.SystemDNSServer)
+		if _, err := netip.ParseAddr(localIP); err != nil {
+			localIP = bootstrapIP
+		}
+		localDNSSrv = map[string]any{
+			"tag":         "dns-local",
+			"type":        "udp",
+			"server":      localIP,
+			"server_port": 53,
+		}
+	}
+	servers := []any{
+		localDNSSrv,
+		map[string]any{
+			"tag":         "dns-bootstrap",
+			"type":        "udp",
+			"server":      bootstrapIP,
+			"server_port": 53,
+		},
+	}
 
 	proxyDNSTag := "dns-bootstrap"
 	for i, raw := range merged.General.DNSServers {
@@ -445,10 +484,12 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 
 	// 2. Anti-loop guard: our own service/app process and the VPN server IP/domain
 	// MUST ALWAYS bypass the proxy outbound so embedded Xray-core / Cronet never loop.
-	rules = append(rules, map[string]any{
-		"process_name": []string{"neeo-vpn.exe", "neeo-service.exe"},
-		"outbound":     "direct",
-	})
+	if !in.AndroidMode {
+		rules = append(rules, map[string]any{
+			"process_name": []string{"neeo-vpn.exe", "neeo-service.exe"},
+			"outbound":     "direct",
+		})
+	}
 	if in.ActiveNode != nil && in.ActiveNode.Server != "" {
 		if _, err := netip.ParseAddr(in.ActiveNode.Server); err != nil {
 			rules = append(rules, map[string]any{
@@ -464,8 +505,8 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 		})
 	}
 
-	// 3. Per-process Split Tunneling (Windows/OS)
-	if in.SplitTunnel.Mode != SplitTunnelDisabled &&
+	// 3. Per-process Split Tunneling (Windows/Desktop; on Android handled at VpnService TUN level)
+	if !in.AndroidMode && in.SplitTunnel.Mode != SplitTunnelDisabled &&
 		(len(in.SplitTunnel.ProcessNames) > 0 || len(in.SplitTunnel.ProcessPaths) > 0) {
 		procRule := map[string]any{}
 		if len(in.SplitTunnel.ProcessNames) > 0 {
@@ -531,7 +572,11 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 		case confparser.RuleIPCIDR, confparser.RuleIPCIDR6:
 			entry["ip_cidr"] = []string{r.Value}
 		case confparser.RuleProcessName:
-			entry["process_name"] = []string{r.Value}
+			if in.AndroidMode {
+				entry["package_name"] = []string{r.Value}
+			} else {
+				entry["process_name"] = []string{r.Value}
+			}
 		case confparser.RuleRuleSet:
 			tag := ruleset.CacheKey(r.Value)
 			localPath := in.RuleSetPaths[r.Value]

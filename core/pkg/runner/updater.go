@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -158,6 +159,30 @@ func (m *Manager) ApplyUpdate(ctx context.Context) error {
 		safeVer = "latest"
 	}
 
+	// On Android, download the APK asset (if present) and hand off to the Android package installer.
+	if m.IsAndroid() {
+		m.mu.Lock()
+		hooks := m.androidHooks
+		m.mu.Unlock()
+		if !strings.HasSuffix(strings.ToLower(info.DownloadURL), ".apk") {
+			clearApplying("")
+			if info.ReleaseURL != "" {
+				m.OpenExternalURL(info.ReleaseURL)
+			}
+			return errors.New("в этом релизе нет APK-файла — открыта страница релиза")
+		}
+		apkPath := filepath.Join(m.dataDir, fmt.Sprintf("neeo-vpn-update-%s.apk", safeVer))
+		if err := downloadAPKBinary(ctx, nil, info.DownloadURL, apkPath); err != nil {
+			clearApplying(err.Error())
+			return err
+		}
+		clearApplying("")
+		if hooks != nil && hooks.InstallAPK != nil {
+			return hooks.InstallAPK(apkPath)
+		}
+		return errors.New("установщик APK недоступен")
+	}
+
 	dstPath := filepath.Join(os.TempDir(), fmt.Sprintf("neeo-vpn-update-%s.exe", safeVer))
 	m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("downloading update v%s from %s", info.LatestVersion, info.DownloadURL))
 
@@ -246,6 +271,61 @@ func downloadInstallerBinary(ctx context.Context, client *http.Client, urlStr, d
 	return os.Rename(tmpPath, dstPath)
 }
 
+func downloadAPKBinary(ctx context.Context, client *http.Client, urlStr, dstPath string) error {
+	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, urlStr, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "NeeoVPN/"+AppVersion)
+
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ошибка загрузки APK: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ошибка загрузки APK: HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := dstPath + ".part"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 250<<20))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("прервана загрузка APK: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if n < 1<<20 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("скачанный APK слишком мал (%d байт)", n)
+	}
+	// Verify ZIP/APK header ("PK")
+	hdr := make([]byte, 2)
+	if rf, err := os.Open(tmpPath); err == nil {
+		_, _ = io.ReadFull(rf, hdr)
+		_ = rf.Close()
+	}
+	if hdr[0] != 'P' || hdr[1] != 'K' {
+		_ = os.Remove(tmpPath)
+		return errors.New("скачанный файл не является корректным APK")
+	}
+	return os.Rename(tmpPath, dstPath)
+}
+
 func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, currentVer string) UpdateInfo {
 	info := UpdateInfo{
 		CurrentVersion: normalizeVersionString(currentVer),
@@ -305,6 +385,13 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, curren
 
 	for _, a := range rel.Assets {
 		low := strings.ToLower(a.Name)
+		if runtime.GOOS == "android" {
+			if strings.HasSuffix(low, ".apk") {
+				info.DownloadURL = a.BrowserDownloadURL
+				break
+			}
+			continue
+		}
 		if strings.Contains(low, "setup") && strings.HasSuffix(low, ".exe") {
 			info.DownloadURL = a.BrowserDownloadURL
 			break

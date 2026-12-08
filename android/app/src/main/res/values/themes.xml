@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.NeeoVPN" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#FAFAFA</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

@@ -134,6 +134,8 @@ type Manager struct {
 	onThemeSync      func(theme string)
 	onStatusSync     func(st engine.StatusSnapshot, cfg UserConfig)
 	onAppExit        func()
+	androidMode      bool
+	androidHooks     *AndroidHooks
 }
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
@@ -1069,8 +1071,26 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 		return m.orch.Status(), err
 	}
 
-	st, err := m.orch.Start(ctx, compileInput, cfg.KillSwitchEnabled)
+	m.mu.Lock()
+	hooks := m.androidHooks
+	m.mu.Unlock()
+	if hooks != nil && hooks.BeforeStart != nil {
+		if err := hooks.BeforeStart(ctx); err != nil {
+			return m.orch.Status(), err
+		}
+	}
+
+	// On Android, OS-level Kill Switch is configured in Android VPN settings (Block connections without VPN).
+	ksEnable := cfg.KillSwitchEnabled
+	if m.IsAndroid() {
+		ksEnable = false
+	}
+
+	st, err := m.orch.Start(ctx, compileInput, ksEnable)
 	if err != nil {
+		if hooks != nil && hooks.AfterStop != nil {
+			hooks.AfterStop()
+		}
 		m.notifyStatus()
 		return st, err
 	}
@@ -1089,6 +1109,12 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 // Stop disconnects the tunnel cleanly.
 func (m *Manager) Stop() (engine.StatusSnapshot, error) {
 	st, err := m.orch.Stop()
+	m.mu.Lock()
+	hooks := m.androidHooks
+	m.mu.Unlock()
+	if hooks != nil && hooks.AfterStop != nil {
+		hooks.AfterStop()
+	}
 	m.notifyStatus()
 	return st, err
 }
@@ -1330,14 +1356,25 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		splitMode = compiler.SplitTunnelInclude
 	}
 
+	m.mu.Lock()
+	isAndroid := m.androidMode
+	hooks := m.androidHooks
+	m.mu.Unlock()
+	sysDNS := ""
+	if isAndroid && hooks != nil && hooks.GetSystemDNS != nil {
+		sysDNS = strings.TrimSpace(hooks.GetSystemDNS())
+	}
+
 	// If mode is PROXY or DIRECT, bypass .conf & modules completely!
 	if mode == compiler.RoutingModeProxy || mode == compiler.RoutingModeDirect {
 		return compiler.CompileInput{
-			ActiveNode:   activeNode,
-			RoutingMode:  mode,
-			Merged:       &confparser.MergedConfig{BaseName: string(mode)},
-			ClashAPIAddr: cfg.ClashAPIAddr,
-			DebugMode:    true,
+			ActiveNode:      activeNode,
+			RoutingMode:     mode,
+			Merged:          &confparser.MergedConfig{BaseName: string(mode)},
+			ClashAPIAddr:    cfg.ClashAPIAddr,
+			DebugMode:       true,
+			AndroidMode:     isAndroid,
+			SystemDNSServer: sysDNS,
 			SplitTunnel: compiler.SplitTunnelConfig{
 				Mode:         splitMode,
 				ProcessNames: cfg.SplitTunnelProcesses,
@@ -1515,6 +1552,8 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		ASNRuleSetPaths:   asnPaths,
 		ClashAPIAddr:      cfg.ClashAPIAddr,
 		DebugMode:         true,
+		AndroidMode:       isAndroid,
+		SystemDNSServer:   sysDNS,
 		SplitTunnel: compiler.SplitTunnelConfig{
 			Mode:         splitMode,
 			ProcessNames: cfg.SplitTunnelProcesses,

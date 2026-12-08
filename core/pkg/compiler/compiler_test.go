@@ -126,3 +126,64 @@ FINAL,DIRECT
 		t.Fatalf("expected final=direct in DIRECT mode, got %v", routeDirect["final"])
 	}
 }
+
+func TestCompile_AndroidMode(t *testing.T) {
+	node, err := subparser.ParseNodeURI(`naive+https://alice:pass123@naive.example.space:443?sni=naive.example.space#Naive`)
+	if err != nil {
+		t.Fatalf("ParseNodeURI failed: %v", err)
+	}
+	base, _ := confparser.Parse(`[General]
+mtu = 1420
+dns-direct-system = true
+[Rule]
+PROCESS-NAME,ru.sberbankmobile,DIRECT
+FINAL,PROXY
+`, "base")
+
+	plan, err := Compile(CompileInput{
+		ActiveNode:      node,
+		Merged:          confparser.Merge(base, nil),
+		AndroidMode:     true,
+		SystemDNSServer: "77.88.8.8",
+		SplitTunnel: SplitTunnelConfig{
+			Mode:         SplitTunnelExclude,
+			ProcessNames: []string{"com.whatsapp", "ru.sberbankmobile"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Compile AndroidMode failed: %v", err)
+	}
+
+	inbounds := plan.SingBoxConfig["inbounds"].([]any)
+	tun := inbounds[0].(map[string]any)
+	if tun["stack"] != "gvisor" {
+		t.Fatalf("expected stack=gvisor on Android, got %v", tun["stack"])
+	}
+	excl, ok := tun["exclude_package"].([]string)
+	if !ok || len(excl) != 2 || excl[0] != "com.whatsapp" {
+		t.Fatalf("expected exclude_package on Android TUN, got %#v", tun["exclude_package"])
+	}
+
+	dnsCfg := plan.SingBoxConfig["dns"].(map[string]any)
+	dnsServers := dnsCfg["servers"].([]any)
+	localSrv := dnsServers[0].(map[string]any)
+	if localSrv["type"] != "udp" || localSrv["server"] != "77.88.8.8" {
+		t.Fatalf("expected Android dns-local UDP 77.88.8.8, got %#v", localSrv)
+	}
+
+	routeCfg := plan.SingBoxConfig["route"].(map[string]any)
+	rules := routeCfg["rules"].([]any)
+	foundPkgRule := false
+	for _, r := range rules {
+		m := r.(map[string]any)
+		if _, hasWinProc := m["process_name"]; hasWinProc {
+			t.Fatalf("unexpected Windows process_name rule in AndroidMode: %#v", m)
+		}
+		if pkgs, ok := m["package_name"].([]string); ok && len(pkgs) == 1 && pkgs[0] == "ru.sberbankmobile" {
+			foundPkgRule = true
+		}
+	}
+	if !foundPkgRule {
+		t.Fatalf("expected PROCESS-NAME rule to map to package_name on Android")
+	}
+}

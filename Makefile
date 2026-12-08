@@ -1,4 +1,4 @@
-.PHONY: test-core proto build-app-windows build-uninstaller-windows build-service-local build-installer-windows
+.PHONY: test-core proto build-app-windows build-uninstaller-windows build-service-local build-installer-windows build-android-core build-android-apk
 
 GO ?= go
 PROTOC ?= protoc
@@ -32,3 +32,19 @@ build-installer-windows: build-app-windows build-uninstaller-windows
 	gzip -9 -c installer/windows/assets/wintun.dll > installer/windows/assets/wintun.dll.gz
 	gzip -9 -c installer/windows/assets/libcronet.dll > installer/windows/assets/libcronet.dll.gz
 	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o ../../dist/neeo-vpn-setup.exe .
+
+# Android build (requires Android SDK + NDK r29+ with LLVM 21 for static cronet-go linking)
+ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/29.0.14206865
+ANDROID_HOST_TAG ?= darwin-x86_64
+ANDROID_CC_ARM64 ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android24-clang
+ANDROID_BUILD_TAGS ?= with_core_runtime,with_gvisor,with_quic,with_utls,with_clash_api,with_naive_outbound
+
+build-android-core:
+	mkdir -p android/app/src/main/jniLibs/arm64-v8a
+	cd core && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$(ANDROID_CC_ARM64)" CGO_LDFLAGS="-Wl,-z,max-page-size=16384" $(GO) build -trimpath -buildmode=c-shared -ldflags "-s -w" -tags "$(ANDROID_BUILD_TAGS)" -o ../android/app/src/main/jniLibs/arm64-v8a/libneeocore.so ./cmd/neeo-android
+	rm -f android/app/src/main/jniLibs/arm64-v8a/libneeocore.h
+
+build-android-apk: build-android-core
+	mkdir -p dist
+	cd android && ./gradlew assembleRelease
+	cp android/app/build/outputs/apk/release/app-release.apk dist/neeo-vpn-android-arm64.apk

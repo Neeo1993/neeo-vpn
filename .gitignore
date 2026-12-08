@@ -40,3 +40,14 @@ AGENTS.local.md
 *.pem
 .env
 .cache/
+
+# Android build artifacts
+*.apk
+*.aab
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+android/app/src/main/jniLibs/
+android/.idea/
+android/*.iml

@@ -82,6 +82,22 @@ func (o *Orchestrator) Logs() *LogBus {
 	return o.logBus
 }
 
+// SetPlatformInterface attaches an optional platform interface (e.g. Android VpnService bridge) to the backend.
+func (o *Orchestrator) SetPlatformInterface(p any) {
+	type setter interface{ SetPlatformInterface(any) }
+	if s, ok := o.backend.(setter); ok {
+		s.SetPlatformInterface(p)
+	}
+}
+
+// SetSocketProtector registers a socket protector callback (e.g. Android VpnService.protect) on the backend.
+func (o *Orchestrator) SetSocketProtector(fn func(fd int) error) {
+	type setter interface{ SetSocketProtector(func(fd int) error) }
+	if s, ok := o.backend.(setter); ok {
+		s.SetSocketProtector(fn)
+	}
+}
+
 // DebugReport returns a sanitized full diagnostic bundle (configs + logs) for troubleshooting.
 func (o *Orchestrator) DebugReport() string {
 	o.mu.Lock()

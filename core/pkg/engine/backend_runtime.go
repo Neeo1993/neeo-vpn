@@ -7,17 +7,21 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"syscall"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/include"
 	sblog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
 
 	xraylog "github.com/xtls/xray-core/common/log"
 	xraycore "github.com/xtls/xray-core/core"
 	xrayserial "github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
+	xrayinternet "github.com/xtls/xray-core/transport/internet"
 )
 
 type xrayLogAdapter struct {
@@ -63,16 +67,56 @@ func (w *logBusPlatformWriter) WriteMessage(level sblog.Level, message string) {
 }
 
 type coreRuntimeBackend struct {
-	mu       sync.Mutex
-	logBus   *LogBus
-	sbCancel context.CancelFunc
-	sbBox    *box.Box
-	xrayInst *xraycore.Instance
+	mu              sync.Mutex
+	logBus          *LogBus
+	sbCancel        context.CancelFunc
+	sbBox           *box.Box
+	xrayInst        *xraycore.Instance
+	platformIface   adapter.PlatformInterface
+	socketProtector func(fd int) error
+	xrayCtrlOnce    sync.Once
 }
 
 // NewDefaultBackend returns the production in-process sing-box + xray-core backend.
 func NewDefaultBackend() RuntimeBackend {
 	return &coreRuntimeBackend{}
+}
+
+// SetPlatformInterface attaches an OS-specific sing-box adapter.PlatformInterface (used on Android VpnService).
+func (b *coreRuntimeBackend) SetPlatformInterface(p any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if pi, ok := p.(adapter.PlatformInterface); ok {
+		b.platformIface = pi
+	} else {
+		b.platformIface = nil
+	}
+}
+
+// SetSocketProtector registers a socket fd protector (e.g. Android VpnService.protect) for in-process Xray-core.
+func (b *coreRuntimeBackend) SetSocketProtector(fn func(fd int) error) {
+	b.mu.Lock()
+	b.socketProtector = fn
+	b.mu.Unlock()
+	if fn != nil {
+		b.xrayCtrlOnce.Do(func() {
+			_ = xrayinternet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
+				b.mu.Lock()
+				protect := b.socketProtector
+				b.mu.Unlock()
+				if protect == nil {
+					return nil
+				}
+				var pErr error
+				if err := c.Control(func(fd uintptr) {
+					pErr = protect(int(fd))
+				}); err != nil {
+					return err
+				}
+				return pErr
+			})
+		})
+	}
 }
 
 func (b *coreRuntimeBackend) SetLogBus(bus *LogBus) {
@@ -135,6 +179,9 @@ func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON
 	}
 
 	runCtx, cancel := context.WithCancel(include.Context(ctx))
+	if b.platformIface != nil {
+		runCtx = service.ContextWith[adapter.PlatformInterface](runCtx, b.platformIface)
+	}
 	options, err := sjson.UnmarshalExtendedContext[option.Options](runCtx, singBoxConfigJSON)
 	if err != nil {
 		cancel()
