@@ -1180,7 +1180,7 @@ const desktopAppHTML = `<!doctype html>
     </button>
 
     <div class="sidebar-meta">
-      <span class="mono" id="appVerLabel">v0.6.2</span>
+      <span class="mono" id="appVerLabel">v0.7.0</span>
       <div class="sidebar-meta-links">
         <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
         <span aria-hidden="true">·</span>
@@ -1651,7 +1651,7 @@ const desktopAppHTML = `<!doctype html>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.6.2</span></div>
+              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.7.0</span></div>
               <div class="setting-desc" id="updateStatusText">Нажмите «Проверить сейчас»</div>
             </div>
             <div class="row">
@@ -1812,7 +1812,7 @@ const desktopAppHTML = `<!doctype html>
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
         <div style="font-size:16px; font-weight:600; color:var(--text);">Neeo VPN</div>
-        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.6.2</div>
+        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.7.0</div>
       </div>
     </div>
     <div class="about-kv">
