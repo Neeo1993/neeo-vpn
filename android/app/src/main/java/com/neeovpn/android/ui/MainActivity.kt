@@ -3,6 +3,7 @@ package com.neeovpn.android.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -26,6 +27,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        private const val PREFS_NAME = "neeo_prefs"
+        private const val KEY_BATTERY_OPT_PROMPTED = "battery_opt_prompted"
+    }
+
     private lateinit var webView: WebView
 
     private val vpnConsentLauncher = registerForActivityResult(
@@ -41,16 +47,19 @@ class MainActivity : AppCompatActivity() {
             val rt = NeeoApp.instance.runtime
             NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
         }
+        maybePromptBatteryOptimizationOnce()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        var awaitingNotifPrompt = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                awaitingNotifPrompt = true
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -124,6 +133,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }.start()
+
+        if (!awaitingNotifPrompt) {
+            window.decorView.post {
+                maybePromptBatteryOptimizationOnce()
+            }
+        }
+    }
+
+    private fun maybePromptBatteryOptimizationOnce() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_BATTERY_OPT_PROMPTED, false)) {
+            return
+        }
+        prefs.edit().putBoolean(KEY_BATTERY_OPT_PROMPTED, true).apply()
+        val rt = NeeoApp.instance.runtime
+        if (!rt.isIgnoringBatteryOptimizations()) {
+            rt.requestIgnoreBatteryOptimizations()
+        }
     }
 
     override fun onResume() {
