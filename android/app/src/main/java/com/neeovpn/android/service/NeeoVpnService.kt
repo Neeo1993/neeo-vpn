@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.neeovpn.android.NeeoApp
 import com.neeovpn.android.R
 import com.neeovpn.android.core.NeeoCoreBridge
@@ -30,6 +32,98 @@ class NeeoVpnService : VpnService() {
         @Volatile
         var activeInstance: NeeoVpnService? = null
             private set
+
+        fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.notif_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.notif_channel_desc)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+
+        fun buildStatusNotification(
+            context: Context,
+            state: String,
+            node: String,
+            routeLabel: String
+        ): Notification {
+            ensureChannel(context)
+            val route = routeLabel.ifBlank { "CONFIG" }
+            val title = when (state) {
+                "connected" -> "Подключено · $route"
+                "connecting", "reloading" -> "Подключение... · $route"
+                "error" -> "Ошибка · $route"
+                else -> "Отключено · $route"
+            }
+            val content = if (node.isNotBlank()) "Сервер: $node" else "Сервер не выбран"
+
+            val openPi = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val isActive = state == "connected" || state == "connecting" || state == "reloading"
+            val actionIntent = Intent(context, NeeoVpnService::class.java).apply {
+                action = if (isActive) ACTION_STOP_VPN else ACTION_START_VPN
+            }
+            val actionPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    context,
+                    if (isActive) 1 else 2,
+                    actionIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    context,
+                    if (isActive) 1 else 2,
+                    actionIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val actionLabel = if (isActive) {
+                context.getString(R.string.notif_disconnect)
+            } else {
+                context.getString(R.string.notif_connect)
+            }
+
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_vpn_key)
+                .setContentTitle(title)
+                .setContentText(content)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(openPi)
+                .addAction(0, actionLabel, actionPi)
+                .build()
+        }
+
+        fun postStatusNotification(
+            context: Context,
+            state: String,
+            node: String,
+            routeLabel: String
+        ) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIF_ID, buildStatusNotification(context, state, node, routeLabel))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private var tunPfd: ParcelFileDescriptor? = null
@@ -37,13 +131,15 @@ class NeeoVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
-        ensureChannel()
+        ensureChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
+        val rt = NeeoApp.instance.runtime
         when (intent?.action) {
             ACTION_STOP_VPN -> {
+                startForegroundCompat("disconnected", rt.lastNode, rt.lastMode)
                 Thread {
                     try {
                         NeeoCoreBridge.nativeStopVpn()
@@ -54,11 +150,27 @@ class NeeoVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START_VPN -> {
-                startForegroundCompat("Подключение...", "", "CONFIG")
+                if (VpnService.prepare(this) != null) {
+                    // User needs to confirm Android VPN permission in the Activity first
+                    startForegroundCompat(rt.lastState, rt.lastNode, rt.lastMode)
+                    closeTunAndStop()
+                    try {
+                        startActivity(Intent(this, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Throwable) {
+                    }
+                    return START_NOT_STICKY
+                }
+                startForegroundCompat("connecting", rt.lastNode, rt.lastMode)
                 Thread {
                     try {
-                        NeeoApp.instance.runtime.ensureStarted()
-                        NeeoCoreBridge.nativeStartVpn()
+                        rt.ensureStarted()
+                        val err = NeeoCoreBridge.nativeStartVpn()
+                        if (err.isNotBlank()) {
+                            Log.e(TAG, "notification start failed: $err")
+                            closeTunAndStop()
+                        }
                     } catch (e: Throwable) {
                         Log.e(TAG, "auto-start failed", e)
                         closeTunAndStop()
@@ -67,7 +179,7 @@ class NeeoVpnService : VpnService() {
                 return START_STICKY
             }
             else -> {
-                startForegroundCompat("Подключение...", "", "CONFIG")
+                startForegroundCompat("connecting", rt.lastNode, rt.lastMode)
                 return START_STICKY
             }
         }
@@ -89,6 +201,8 @@ class NeeoVpnService : VpnService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        val rt = NeeoApp.instance.runtime
+        postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
         super.onDestroy()
     }
 
@@ -214,82 +328,34 @@ class NeeoVpnService : VpnService() {
 
     fun closeTunAndStop() {
         closeTunOnly()
+        val rt = NeeoApp.instance.runtime
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopForeground(STOP_FOREGROUND_DETACH)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(true)
+                stopForeground(false)
             }
         } catch (_: Throwable) {
         }
+        postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
         stopSelf()
     }
 
-    fun updateNotification(state: String, node: String, mode: String) {
+    fun updateNotification(state: String, node: String, routeLabel: String) {
         if (state == "disconnected") {
             closeTunAndStop()
             return
         }
-        val title = when (state) {
-            "connected" -> "Подключено ($mode)"
-            "connecting", "reloading" -> "Подключение..."
-            "error" -> "Ошибка подключения"
-            else -> "Neeo VPN"
-        }
-        val text = node.ifBlank { "Активный туннель" }
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(title, text))
+        postStatusNotification(this, state, node, routeLabel)
     }
 
-    private fun startForegroundCompat(title: String, node: String, mode: String) {
-        val notif = buildNotification(title, node.ifBlank { "Режим: $mode" })
+    private fun startForegroundCompat(state: String, node: String, routeLabel: String) {
+        val notif = buildStatusNotification(this, state, node, routeLabel)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
-        }
-    }
-
-    private fun buildNotification(title: String, content: String): Notification {
-        val openPi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopIntent = Intent(this, NeeoVpnService::class.java).apply {
-            action = ACTION_STOP_VPN
-        }
-        val stopPi = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn_key)
-            .setContentTitle(title)
-            .setContentText(content)
-            .setOngoing(true)
-            .setSilent(true)
-            .setContentIntent(openPi)
-            .addAction(0, getString(R.string.notif_disconnect), stopPi)
-            .build()
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notif_channel_desc)
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(ch)
         }
     }
 }

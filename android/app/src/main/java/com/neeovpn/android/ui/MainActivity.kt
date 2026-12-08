@@ -20,6 +20,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.neeovpn.android.NeeoApp
+import com.neeovpn.android.service.NeeoVpnService
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,7 +36,12 @@ class MainActivity : AppCompatActivity() {
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    ) { granted ->
+        if (granted) {
+            val rt = NeeoApp.instance.runtime
+            NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,6 +124,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val rt = NeeoApp.instance.runtime
+        if (rt.uiUrl.isNotEmpty()) {
+            webView.evaluateJavascript("if (typeof loadState === 'function') loadState(false);", null)
+            NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
+        }
     }
 
     override fun onDestroy() {

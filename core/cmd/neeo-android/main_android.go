@@ -103,8 +103,11 @@ func goStartCore(cDataDir *C.char) *C.char {
 			}
 			return apps, nil
 		},
-		OpenVPNSettings: func() {
-			C.android_open_vpn_settings()
+		IsIgnoringBatteryOptimizations: func() bool {
+			return C.android_is_ignoring_battery_optimizations() != 0
+		},
+		RequestIgnoreBatteryOptimization: func() {
+			C.android_request_ignore_battery_optimizations()
 		},
 		InstallAPK: func(apkPath string) error {
 			cPath := C.CString(apkPath)
@@ -122,23 +125,30 @@ func goStartCore(cDataDir *C.char) *C.char {
 		},
 	})
 
-	mgr.SetStatusCallback(func(st engine.StatusSnapshot, cfg runner.UserConfig) {
-		nodeName := st.ActiveNodeName
+	pushStatus := func(st engine.StatusSnapshot, cfg runner.UserConfig) {
+		nodeName := strings.TrimSpace(st.ActiveNodeName)
 		if nodeName == "" {
-			nodeName = cfg.ActiveNodeName
+			nodeName = strings.TrimSpace(cfg.ActiveNodeName)
 		}
-		mode := strings.ToUpper(strings.TrimSpace(cfg.RoutingMode))
-		if mode == "" {
-			mode = "CONFIG"
+		if nodeName == "" {
+			if nodes := mgr.Nodes(); len(nodes) > 0 && nodes[0] != nil {
+				nodeName = strings.TrimSpace(nodes[0].Name)
+			}
 		}
+		routeLbl := runner.ActiveRouteLabel(st, cfg)
 		cSt := C.CString(string(st.State))
 		cNd := C.CString(nodeName)
-		cMd := C.CString(mode)
+		cMd := C.CString(routeLbl)
 		C.android_on_status_changed(cSt, cNd, cMd)
 		C.free(unsafe.Pointer(cSt))
 		C.free(unsafe.Pointer(cNd))
 		C.free(unsafe.Pointer(cMd))
-	})
+	}
+	mgr.SetStatusCallback(pushStatus)
+
+	// Immediately populate the persistent Android status notification widget with initial state.
+	initSt, _, _ := mgr.Status()
+	pushStatus(initSt, mgr.GetConfig())
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

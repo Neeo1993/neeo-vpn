@@ -56,9 +56,10 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			plat = "android"
 		}
 		resp := map[string]any{
-			"version":      AppVersion,
-			"platform":     plat,
-			"update":       mgr.GetUpdateInfo(),
+			"version":              AppVersion,
+			"platform":             plat,
+			"battery_unrestricted": mgr.IsAndroidBatteryUnrestricted(),
+			"update":               mgr.GetUpdateInfo(),
 			"status":       st,
 			"warnings":     warnings,
 			"last_refresh": lastRefresh,
@@ -372,6 +373,15 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	})
+
+	mux.HandleFunc("/api/android/battery-optimization", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ok := mgr.RequestAndroidBatteryUnrestricted()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "battery_unrestricted": mgr.IsAndroidBatteryUnrestricted()})
 	})
 
 	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
@@ -1587,6 +1597,13 @@ const desktopAppHTML = `<!doctype html>
             <div class="setting-label">Не закрывать приложение при закрытии окна</div>
             <label class="check-row"><input type="checkbox" id="minimizeToTray" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
+          <div class="setting-row" id="rowAndroidBattery" style="display:none;">
+            <div>
+              <div class="setting-label">Работа в фоне без ограничений <span class="tag" id="batteryStatusTag" style="margin-left:6px;">Ограничено</span></div>
+              <div class="setting-desc">Исключить Neeo VPN из оптимизации батареи Android, чтобы система не усыпляла туннель</div>
+            </div>
+            <button class="btn sec sm" id="batteryOptBtn" onclick="requestBatteryUnrestricted()">Разрешить</button>
+          </div>
         </div>
 
         <!-- Updates -->
@@ -1876,7 +1893,7 @@ async function loadState(fillInputs=true) {
   const conf = appState.conf || {};
 
   applyTheme(cfg.theme || 'light');
-  applyPlatformUI(appState.platform || '');
+  applyPlatformUI(appState.platform || '', !!appState.battery_unrestricted);
   if (appState.version) {
     const vStr = 'v' + appState.version;
     document.getElementById('appVerLabel').textContent = vStr;
@@ -1935,9 +1952,23 @@ function closeAboutModal() {
 let androidAppsCache = [];
 let androidAppsSelected = new Set();
 
-function applyPlatformUI(platform) {
+function applyPlatformUI(platform, batteryUnrestricted) {
   const isAndroid = platform === 'android';
   document.getElementById('rowMinimizeToTray').style.display = isAndroid ? 'none' : '';
+  document.getElementById('rowAndroidBattery').style.display = isAndroid ? '' : 'none';
+  if (isAndroid) {
+    const tag = document.getElementById('batteryStatusTag');
+    const btn = document.getElementById('batteryOptBtn');
+    if (batteryUnrestricted) {
+      tag.textContent = 'Без ограничений';
+      tag.className = 'tag direct';
+      btn.textContent = 'Настроить';
+    } else {
+      tag.textContent = 'Ограничено';
+      tag.className = 'tag warn';
+      btn.textContent = 'Разрешить';
+    }
+  }
   document.getElementById('autoStartLabel').textContent = isAndroid
     ? 'Запускать при включении устройства'
     : 'Запускать вместе с загрузкой Windows';
@@ -1955,6 +1986,14 @@ function applyPlatformUI(platform) {
     : 'steam.exe\ndiscord.exe\nqbittorrent.exe';
   document.getElementById('pickAppsBtn').style.display = isAndroid ? 'inline-flex' : 'none';
   document.getElementById('killSwitchDesktopRow').style.display = isAndroid ? 'none' : '';
+}
+
+async function requestBatteryUnrestricted() {
+  try {
+    await api('/api/android/battery-optimization', 'POST');
+  } catch (e) {
+    toast('Ошибка: ' + e.message);
+  }
 }
 
 async function openAppsPickerModal() {

@@ -15,7 +15,8 @@ void  android_stop_default_interface_monitor(void);
 void  android_on_status_changed(const char* state, const char* node, const char* mode);
 void  android_open_external_url(const char* url);
 char* android_list_apps_json(void);
-void  android_open_vpn_settings(void);
+int   android_is_ignoring_battery_optimizations(void);
+void  android_request_ignore_battery_optimizations(void);
 char* android_install_apk(const char* apk_path);
 
 #endif

@@ -24,13 +24,14 @@ type AndroidAppInfo struct {
 
 // AndroidHooks bridges Manager to Android's VpnService, PackageManager, and OS settings.
 type AndroidHooks struct {
-	GetSystemDNS    func() string
-	BeforeStart     func(ctx context.Context) error
-	AfterStop       func()
-	OpenExternalURL func(u string)
-	ListApps        func() ([]AndroidAppInfo, error)
-	OpenVPNSettings func()
-	InstallAPK      func(apkPath string) error
+	GetSystemDNS                    func() string
+	BeforeStart                     func(ctx context.Context) error
+	AfterStop                       func()
+	OpenExternalURL                 func(u string)
+	ListApps                        func() ([]AndroidAppInfo, error)
+	InstallAPK                      func(apkPath string) error
+	IsIgnoringBatteryOptimizations  func() bool
+	RequestIgnoreBatteryOptimization func()
 }
 
 // Orchestrator returns the underlying dual-core engine Orchestrator (used by platform bridges).
@@ -84,16 +85,52 @@ func (m *Manager) ListAndroidApps() ([]AndroidAppInfo, error) {
 	return h.ListApps()
 }
 
-// OpenAndroidVPNSettings opens the native Android system VPN settings screen (Always-on / Kill Switch).
-func (m *Manager) OpenAndroidVPNSettings() bool {
+// IsAndroidBatteryUnrestricted reports whether Android battery optimization is disabled for Neeo VPN.
+func (m *Manager) IsAndroidBatteryUnrestricted() bool {
 	m.mu.Lock()
 	h := m.androidHooks
 	m.mu.Unlock()
-	if h == nil || h.OpenVPNSettings == nil {
+	if h == nil || h.IsIgnoringBatteryOptimizations == nil {
 		return false
 	}
-	h.OpenVPNSettings()
+	return h.IsIgnoringBatteryOptimizations()
+}
+
+// RequestAndroidBatteryUnrestricted opens the Android system prompt to disable battery optimization.
+func (m *Manager) RequestAndroidBatteryUnrestricted() bool {
+	m.mu.Lock()
+	h := m.androidHooks
+	m.mu.Unlock()
+	if h == nil || h.RequestIgnoreBatteryOptimization == nil {
+		return false
+	}
+	h.RequestIgnoreBatteryOptimization()
 	return true
+}
+
+// ActiveRouteLabel returns the human-readable routing label for tray/notification widgets:
+// "PROXY", "DIRECT", or the active config profile name when in CONFIG mode.
+func ActiveRouteLabel(st engine.StatusSnapshot, cfg UserConfig) string {
+	mode := strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+	switch mode {
+	case "proxy":
+		return "PROXY"
+	case "direct":
+		return "DIRECT"
+	default:
+		for _, c := range cfg.Configs {
+			if c.ID == cfg.ActiveConfigID && strings.TrimSpace(c.Name) != "" {
+				return strings.TrimSpace(c.Name)
+			}
+		}
+		if len(cfg.Configs) > 0 && strings.TrimSpace(cfg.Configs[0].Name) != "" {
+			return strings.TrimSpace(cfg.Configs[0].Name)
+		}
+		if name := strings.TrimSpace(st.ActiveConfName); name != "" && !strings.EqualFold(name, "proxy") && !strings.EqualFold(name, "direct") {
+			return name
+		}
+		return "CONFIG"
+	}
 }
 
 // SeedRFPresets adds the public RU-NET routing presets and GeoLite2 URLs without touching user data.

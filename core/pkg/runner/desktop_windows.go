@@ -613,26 +613,23 @@ func formatTrayTooltip(st engine.StatusSnapshot, cfg UserConfig, busy bool) stri
 	if node == "" {
 		node = strings.TrimSpace(cfg.ActiveNodeName)
 	}
-	mode := strings.ToUpper(strings.TrimSpace(cfg.RoutingMode))
-	if mode == "" {
-		mode = "CONFIG"
-	}
+	routeLbl := ActiveRouteLabel(st, cfg)
 
 	switch {
 	case busy:
 		return "Neeo VPN — Переключение..."
 	case st.State == engine.StateConnected:
 		if node != "" {
-			return fmt.Sprintf("Neeo VPN — Подключено\n%s (%s)", node, mode)
+			return fmt.Sprintf("Neeo VPN — Подключено\n%s · %s", node, routeLbl)
 		}
-		return fmt.Sprintf("Neeo VPN — Подключено (%s)", mode)
+		return fmt.Sprintf("Neeo VPN — Подключено (%s)", routeLbl)
 	case st.State == engine.StateError:
-		return "Neeo VPN — Ошибка подключения"
+		return fmt.Sprintf("Neeo VPN — Ошибка (%s)", routeLbl)
 	default:
 		if node != "" {
-			return fmt.Sprintf("Neeo VPN — Отключено\nСервер: %s", node)
+			return fmt.Sprintf("Neeo VPN — Отключено · %s\nСервер: %s", routeLbl, node)
 		}
-		return "Neeo VPN — Отключено"
+		return fmt.Sprintf("Neeo VPN — Отключено · %s", routeLbl)
 	}
 }
 

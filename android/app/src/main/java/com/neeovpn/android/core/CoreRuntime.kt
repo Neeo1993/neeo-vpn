@@ -11,6 +11,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -336,7 +337,12 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         lastState = state
         lastNode = node
         lastMode = mode
-        NeeoVpnService.activeInstance?.updateNotification(state, node, mode)
+        val svc = NeeoVpnService.activeInstance
+        if (svc != null) {
+            svc.updateNotification(state, node, mode)
+        } else {
+            NeeoVpnService.postStatusNotification(appContext, state, node, mode)
+        }
         NeeoTileService.requestSync(appContext)
     }
 
@@ -378,14 +384,31 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         }
     }
 
-    override fun openVpnSettings() {
+    override fun isIgnoringBatteryOptimizations(): Boolean {
+        return try {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(appContext.packageName)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override fun requestIgnoreBatteryOptimizations() {
         try {
-            val intent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${appContext.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-        } catch (e: Throwable) {
-            Log.w(TAG, "openVpnSettings failed", e)
+        } catch (_: Throwable) {
+            try {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(fallback)
+            } catch (e: Throwable) {
+                Log.w(TAG, "requestIgnoreBatteryOptimizations failed", e)
+            }
         }
     }
 

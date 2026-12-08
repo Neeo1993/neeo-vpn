@@ -13,7 +13,8 @@ interface CoreCallback {
     fun onStatusChanged(state: String, node: String, mode: String)
     fun openExternalUrl(url: String)
     fun listAppsJson(): String
-    fun openVpnSettings()
+    fun isIgnoringBatteryOptimizations(): Boolean
+    fun requestIgnoreBatteryOptimizations()
     fun installApk(apkPath: String): String
 }
 

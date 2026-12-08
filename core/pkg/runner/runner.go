@@ -671,6 +671,7 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 		m.orch.Logs().Ingest("INFO", "service", fmt.Sprintf("active config switched to %q, reloading tunnel", chosenName))
 		return m.Start(ctx)
 	}
+	m.notifyStatus()
 	return st, nil
 }
 
@@ -1120,6 +1121,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	m.lastWarnings = warnings
 	m.saveNodesCacheLocked()
 	m.mu.Unlock()
+	m.notifyStatus()
 
 	if len(allNodes) == 0 {
 		return nil, warnings, errors.New("нет доступных серверов (добавьте ссылку на подписку или ручной узел)")

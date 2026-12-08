@@ -27,7 +27,8 @@ static jmethodID m_stopDefaultInterfaceMonitor = NULL;
 static jmethodID m_onStatusChanged = NULL;
 static jmethodID m_openExternalUrl = NULL;
 static jmethodID m_listAppsJson = NULL;
-static jmethodID m_openVpnSettings = NULL;
+static jmethodID m_isIgnoringBattery = NULL;
+static jmethodID m_requestIgnoreBattery = NULL;
 static jmethodID m_installApk = NULL;
 
 static JNIEnv* attach_env(int* did_attach) {
@@ -93,7 +94,8 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass
             m_onStatusChanged = (*env)->GetMethodID(env, cbCls, "onStatusChanged", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
             m_openExternalUrl = (*env)->GetMethodID(env, cbCls, "openExternalUrl", "(Ljava/lang/String;)V");
             m_listAppsJson = (*env)->GetMethodID(env, cbCls, "listAppsJson", "()Ljava/lang/String;");
-            m_openVpnSettings = (*env)->GetMethodID(env, cbCls, "openVpnSettings", "()V");
+            m_isIgnoringBattery = (*env)->GetMethodID(env, cbCls, "isIgnoringBatteryOptimizations", "()Z");
+            m_requestIgnoreBattery = (*env)->GetMethodID(env, cbCls, "requestIgnoreBatteryOptimizations", "()V");
             m_installApk = (*env)->GetMethodID(env, cbCls, "installApk", "(Ljava/lang/String;)Ljava/lang/String;");
             (*env)->DeleteLocalRef(env, cbCls);
         }
@@ -315,11 +317,24 @@ char* android_list_apps_json(void) {
     return out;
 }
 
-void android_open_vpn_settings(void) {
+int android_is_ignoring_battery_optimizations(void) {
     int attached = 0;
     JNIEnv* env = attach_env(&attached);
-    if (env && g_callback && m_openVpnSettings) {
-        (*env)->CallVoidMethod(env, g_callback, m_openVpnSettings);
+    if (!env || !g_callback || !m_isIgnoringBattery) {
+        detach_env(attached);
+        return 0;
+    }
+    jboolean ok = (*env)->CallBooleanMethod(env, g_callback, m_isIgnoringBattery);
+    clear_exception(env);
+    detach_env(attached);
+    return ok ? 1 : 0;
+}
+
+void android_request_ignore_battery_optimizations(void) {
+    int attached = 0;
+    JNIEnv* env = attach_env(&attached);
+    if (env && g_callback && m_requestIgnoreBattery) {
+        (*env)->CallVoidMethod(env, g_callback, m_requestIgnoreBattery);
         clear_exception(env);
     }
     detach_env(attached);

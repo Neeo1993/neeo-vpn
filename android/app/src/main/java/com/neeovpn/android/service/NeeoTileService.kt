@@ -72,26 +72,27 @@ class NeeoTileService : TileService() {
     private fun syncTile() {
         val tile = qsTile ?: return
         val rt = NeeoApp.instance.runtime
+        val route = rt.lastMode.ifBlank { "CONFIG" }
         when (rt.lastState) {
             "connected" -> {
                 tile.state = Tile.STATE_ACTIVE
                 tile.label = "Neeo VPN"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = rt.lastNode.ifBlank { rt.lastMode }
+                    tile.subtitle = if (rt.lastNode.isNotBlank()) "${rt.lastNode} · $route" else route
                 }
             }
             "connecting", "reloading" -> {
                 tile.state = Tile.STATE_ACTIVE
                 tile.label = "Neeo VPN"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Подключение..."
+                    tile.subtitle = "Подключение... · $route"
                 }
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
                 tile.label = "Neeo VPN"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Отключено"
+                    tile.subtitle = "Отключено · $route"
                 }
             }
         }
