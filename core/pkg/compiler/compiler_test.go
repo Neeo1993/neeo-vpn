@@ -1,0 +1,128 @@
+package compiler
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
+)
+
+func TestCompile_VLESSXHTTPWithXrayBridgeAndModule(t *testing.T) {
+	node, err := subparser.ParseNodeURI(
+		`vless://00000000-0000-4000-8000-000000000001@nl.example.space:47841?alpn=h2%2Chttp%2F1.1&ech=QUdEK0RRQmNBQUFn&encryption=none&extra=%7B%22mode%22%3A%22packet-up%22%2C%22xPaddingBytes%22%3A%22100-1000%22%7D&fp=edge&mode=packet-up&path=%2Fnvapp%2Fapp.exe&security=tls&sni=nl.example.space&type=xhttp#VLESS`,
+	)
+	if err != nil {
+		t.Fatalf("ParseNodeURI failed: %v", err)
+	}
+
+	base, _ := confparser.Parse(`[General]
+mtu = 1420
+dns-server = https://dns.adguard-dns.com/dns-query
+fallback-dns-server = 1.1.1.1
+[Rule]
+DOMAIN-SUFFIX,battle.net,DIRECT
+RULE-SET,https://example.org/telegram.list,PROXY
+FINAL,DIRECT
+`, "base")
+
+	mod, _ := confparser.Parse(`[Rule]
+DOMAIN-SUFFIX,custom-work.internal,DIRECT
+`, "module:Work")
+
+	merged := confparser.Merge(base, []*confparser.Module{
+		{ID: "1", Name: "Work", Enabled: true, Priority: 1, Config: mod},
+	})
+
+	plan, err := Compile(CompileInput{
+		ActiveNode: node,
+		Merged:     merged,
+		SplitTunnel: SplitTunnelConfig{
+			Mode:         SplitTunnelExclude,
+			ProcessNames: []string{"steam.exe"},
+		},
+		RuleSetPaths: map[string]string{
+			"https://example.org/telegram.list": "/cache/rs_telegram.json",
+		},
+		XrayBridgePort: 18443,
+		ClashAPIAddr:   "127.0.0.1:9090",
+	})
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+
+	if !plan.RequiresXray || plan.XrayConfig == nil {
+		t.Fatalf("expected Xray bridge config for VLESS+XHTTP")
+	}
+
+	// Verify fp=edge with ECH is automatically upgraded to single-packet ECH-capable "hellochrome_120" preset.
+	outbounds := plan.XrayConfig["outbounds"].([]any)
+	stream := outbounds[0].(map[string]any)["streamSettings"].(map[string]any)
+	tlsSettings := stream["tlsSettings"].(map[string]any)
+	if tlsSettings["fingerprint"] != "hellochrome_120" {
+		t.Fatalf("expected ECH-compatible fingerprint 'hellochrome_120', got %v", tlsSettings["fingerprint"])
+	}
+
+	// Ensure both configs serialize cleanly to JSON.
+	if _, err := json.Marshal(plan.SingBoxConfig); err != nil {
+		t.Fatalf("SingBoxConfig marshal failed: %v", err)
+	}
+	if _, err := json.Marshal(plan.XrayConfig); err != nil {
+		t.Fatalf("XrayConfig marshal failed: %v", err)
+	}
+}
+
+func TestCompile_NaiveProxyDirectInSingBox(t *testing.T) {
+	node, err := subparser.ParseNodeURI(`naive+quic://alice:pass123@naive.example.space:443?sni=naive.example.space#Naive`)
+	if err != nil {
+		t.Fatalf("ParseNodeURI failed: %v", err)
+	}
+	base, _ := confparser.Parse(`[General]
+mtu = 1420
+[Rule]
+FINAL,PROXY
+`, "base")
+
+	plan, err := Compile(CompileInput{
+		ActiveNode: node,
+		Merged:     confparser.Merge(base, nil),
+	})
+	if err != nil {
+		t.Fatalf("Compile failed: %v", err)
+	}
+	if plan.RequiresXray || plan.XrayConfig != nil {
+		t.Fatalf("NaiveProxy should run natively in sing-box without Xray bridge")
+	}
+}
+
+func TestCompile_RoutingModesBypassConf(t *testing.T) {
+	node, err := subparser.ParseNodeURI(`naive+https://alice:pass123@naive.example.space:443?sni=naive.example.space#Naive`)
+	if err != nil {
+		t.Fatalf("ParseNodeURI failed: %v", err)
+	}
+	base, _ := confparser.Parse(`[General]
+mtu = 1420
+[Rule]
+DOMAIN-SUFFIX,custom-rule.example,DIRECT
+FINAL,DIRECT
+`, "base")
+	merged := confparser.Merge(base, nil)
+
+	proxyPlan, err := Compile(CompileInput{ActiveNode: node, RoutingMode: RoutingModeProxy, Merged: merged})
+	if err != nil {
+		t.Fatalf("Compile PROXY failed: %v", err)
+	}
+	routeProxy := proxyPlan.SingBoxConfig["route"].(map[string]any)
+	if routeProxy["final"] != "proxy" {
+		t.Fatalf("expected final=proxy in PROXY mode, got %v", routeProxy["final"])
+	}
+
+	directPlan, err := Compile(CompileInput{ActiveNode: node, RoutingMode: RoutingModeDirect, Merged: merged})
+	if err != nil {
+		t.Fatalf("Compile DIRECT failed: %v", err)
+	}
+	routeDirect := directPlan.SingBoxConfig["route"].(map[string]any)
+	if routeDirect["final"] != "direct" {
+		t.Fatalf("expected final=direct in DIRECT mode, got %v", routeDirect["final"])
+	}
+}

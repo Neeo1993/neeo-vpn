@@ -1,0 +1,298 @@
+syntax = "proto3";
+
+package neeo.v1;
+
+option go_package = "github.com/neeo-vpn/neeo-vpn/core/pkg/ipc/pb;pb";
+
+// VpnControlService defines the local IPC contract between the Flutter UI
+// and the privileged background daemon (Windows Service / systemd / launchd / Mobile VPN Ext).
+service VpnControlService {
+  // Tunnel lifecycle
+  rpc GetStatus(Empty) returns (TunnelStatus);
+  rpc Start(StartRequest) returns (TunnelStatus);
+  rpc Stop(Empty) returns (TunnelStatus);
+  rpc Reload(StartRequest) returns (TunnelStatus);
+
+  // Subscriptions, nodes and latency
+  rpc FetchSubscription(FetchSubscriptionRequest) returns (SubscriptionResult);
+  rpc ParseNodeUri(ParseNodeUriRequest) returns (ProxyNode);
+  rpc TestDelay(TestDelayRequest) returns (TestDelayResponse);
+
+  // Shadowrocket/Surge .conf, Additional Modules, RULE-SET and GeoLite2 MMDB
+  rpc FetchConf(FetchConfRequest) returns (FetchConfResponse);
+  rpc ValidateConfig(StartRequest) returns (ConfigValidationResult);
+  rpc RefreshResources(RefreshResourcesRequest) returns (RefreshResourcesResponse);
+
+  // Windows / OS integration
+  rpc SetKillSwitch(KillSwitchRequest) returns (Empty);
+  rpc ListSystemApps(Empty) returns (SystemAppsResponse);
+
+  // Real-time observability streams
+  rpc WatchStatus(Empty) returns (stream TunnelStatus);
+  rpc WatchTraffic(TrafficWatchRequest) returns (stream TrafficSample);
+  rpc WatchConnections(ConnectionsWatchRequest) returns (stream ConnectionsSnapshot);
+  rpc WatchLogs(LogWatchRequest) returns (stream LogEntry);
+}
+
+message Empty {}
+
+enum TunnelState {
+  TUNNEL_STATE_UNSPECIFIED = 0;
+  TUNNEL_STATE_DISCONNECTED = 1;
+  TUNNEL_STATE_CONNECTING = 2;
+  TUNNEL_STATE_CONNECTED = 3;
+  TUNNEL_STATE_RELOADING = 4;
+  TUNNEL_STATE_DISCONNECTING = 5;
+  TUNNEL_STATE_ERROR = 6;
+}
+
+message TunnelStatus {
+  TunnelState state = 1;
+  string active_node_id = 2;
+  string active_node_name = 3;
+  string active_conf_name = 4;
+  repeated string active_module_names = 5;
+  bool xray_bridge_active = 6;   // true when in-process xray-core is active (e.g. VLESS XHTTP)
+  bool kill_switch_active = 7;
+  int64 connected_since_unix = 8;
+  string error_message = 9;
+  string core_version = 10;
+}
+
+// ---------------------------------------------------------------------------
+// Proxy nodes & subscriptions
+// ---------------------------------------------------------------------------
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_VLESS = 1;
+  PROTOCOL_HYSTERIA2 = 2;
+  PROTOCOL_NAIVE = 3;
+  PROTOCOL_VMESS = 4;
+  PROTOCOL_TROJAN = 5;
+  PROTOCOL_SHADOWSOCKS = 6;
+  PROTOCOL_TUIC = 7;
+  PROTOCOL_WIREGUARD = 8;
+}
+
+message ProxyNode {
+  string id = 1;
+  string name = 2;
+  Protocol protocol = 3;
+  string raw_uri = 4;
+  string server = 5;
+  uint32 port = 6;
+  string transport = 7;          // tcp, xhttp, ws, grpc, httpupgrade, quic, h2, etc.
+  bool requires_xray_core = 8;   // true for xhttp and Xray-specific transports
+  string normalized_json = 9;    // Canonical serialized Node struct
+}
+
+message SubscriptionUserInfo {
+  int64 upload_bytes = 1;
+  int64 download_bytes = 2;
+  int64 total_bytes = 3;
+  int64 expire_unix = 4;
+}
+
+message FetchSubscriptionRequest {
+  string url = 1;
+  bool use_vpn_if_available = 2;
+  string user_agent = 3;
+}
+
+message SubscriptionResult {
+  string title = 1;
+  int32 update_interval_hours = 2;
+  SubscriptionUserInfo user_info = 3;
+  repeated ProxyNode nodes = 4;
+  repeated string warnings = 5;
+}
+
+message ParseNodeUriRequest {
+  string uri = 1;
+}
+
+message TestDelayRequest {
+  repeated ProxyNode nodes = 1;
+  string test_url = 2;           // e.g. https://www.gstatic.com/generate_204
+  int32 timeout_ms = 3;
+  int32 concurrency = 4;
+}
+
+message NodeDelayResult {
+  string node_id = 1;
+  int32 delay_ms = 2;            // -1 on failure
+  string error = 3;
+}
+
+message TestDelayResponse {
+  repeated NodeDelayResult results = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Configuration (.conf), Additional Modules & Split Tunneling
+// ---------------------------------------------------------------------------
+
+message ConfigModule {
+  string id = 1;
+  string name = 2;
+  string raw_content = 3;
+  bool enabled = 4;
+  int32 priority = 5;            // Lower number = higher priority, applied before base .conf
+}
+
+enum SplitTunnelMode {
+  SPLIT_TUNNEL_MODE_DISABLED = 0;
+  SPLIT_TUNNEL_MODE_EXCLUDE = 1; // Selected apps bypass VPN (DIRECT)
+  SPLIT_TUNNEL_MODE_INCLUDE = 2; // Only selected apps go through VPN
+}
+
+message SplitTunnelConfig {
+  SplitTunnelMode mode = 1;
+  repeated string process_names = 2; // e.g. "steam.exe", "qbittorrent.exe"
+  repeated string process_paths = 3; // full executable paths when available
+}
+
+message GeoIPConfig {
+  string country_mmdb_url = 1;
+  string asn_mmdb_url = 2;
+  string country_mmdb_path = 3;
+  string asn_mmdb_path = 4;
+}
+
+message StartRequest {
+  ProxyNode active_node = 1;
+  string base_conf_name = 2;
+  string base_conf_raw = 3;      // Shadowrocket/Surge .conf content
+  repeated ConfigModule modules = 4; // High-priority override modules
+  SplitTunnelConfig split_tunnel = 5;
+  GeoIPConfig geoip = 6;
+  bool kill_switch_enabled = 7;
+  string cache_dir = 8;
+}
+
+message FetchConfRequest {
+  string url = 1;
+  bool use_vpn_if_available = 2;
+}
+
+message FetchConfResponse {
+  string raw_content = 1;
+  string etag = 2;
+  int64 fetched_at_unix = 3;
+  repeated string detected_rule_set_urls = 4;
+  repeated string warnings = 5;
+}
+
+message ConfigValidationResult {
+  bool valid = 1;
+  repeated string errors = 2;
+  repeated string warnings = 3;
+  int32 total_rules = 4;
+  int32 remote_rule_sets = 5;
+  bool requires_xray_bridge = 6;
+}
+
+message RefreshResourcesRequest {
+  repeated string rule_set_urls = 1;
+  GeoIPConfig geoip = 2;
+  string cache_dir = 3;
+  bool force = 4;
+  bool prefer_vpn = 5;
+}
+
+message ResourceStatus {
+  string url = 1;
+  bool success = 2;
+  bool used_vpn = 3;
+  int32 rule_count = 4;
+  int64 updated_at_unix = 5;
+  string error = 6;
+}
+
+message RefreshResourcesResponse {
+  repeated ResourceStatus rule_sets = 1;
+  ResourceStatus country_mmdb = 2;
+  ResourceStatus asn_mmdb = 3;
+}
+
+// ---------------------------------------------------------------------------
+// OS integration & telemetry
+// ---------------------------------------------------------------------------
+
+message KillSwitchRequest {
+  bool enabled = 1;
+  string vpn_server_ip = 2;
+  repeated string excluded_process_paths = 3;
+}
+
+message SystemApp {
+  string name = 1;
+  string process_name = 2;
+  string executable_path = 3;
+}
+
+message SystemAppsResponse {
+  repeated SystemApp apps = 1;
+}
+
+message TrafficWatchRequest {
+  int32 interval_ms = 1;         // e.g. 1000
+}
+
+message TrafficSample {
+  int64 upload_bps = 1;
+  int64 download_bps = 2;
+  int64 total_upload_bytes = 3;
+  int64 total_download_bytes = 4;
+  int32 active_connections = 5;
+  int64 timestamp_unix_ms = 6;
+}
+
+message ConnectionsWatchRequest {
+  int32 interval_ms = 1;
+  bool include_closed = 2;
+}
+
+message ConnectionRecord {
+  string id = 1;
+  string network = 2;            // tcp / udp
+  string source_ip = 3;
+  uint32 source_port = 4;
+  string destination_host = 5;
+  string destination_ip = 6;
+  uint32 destination_port = 7;
+  string process_name = 8;
+  string process_path = 9;
+  string matched_rule = 10;      // e.g. "RULE-SET:Telegram.list" or "MODULE:MyRules/DOMAIN-SUFFIX:example.com"
+  string policy = 11;            // PROXY / DIRECT / REJECT
+  string outbound_tag = 12;
+  int64 upload_bytes = 13;
+  int64 download_bytes = 14;
+  int64 started_at_unix_ms = 15;
+  bool closed = 16;
+}
+
+message ConnectionsSnapshot {
+  repeated ConnectionRecord connections = 1;
+}
+
+enum LogLevel {
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_DEBUG = 1;
+  LOG_LEVEL_INFO = 2;
+  LOG_LEVEL_WARN = 3;
+  LOG_LEVEL_ERROR = 4;
+}
+
+message LogWatchRequest {
+  LogLevel min_level = 1;
+  int32 history_lines = 2;
+}
+
+message LogEntry {
+  int64 timestamp_unix_ms = 1;
+  LogLevel level = 2;
+  string source = 3;             // sing-box / xray / service / wfp / updater
+  string message = 4;
+}

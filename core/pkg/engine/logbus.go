@@ -1,0 +1,387 @@
+package engine
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ProxyLogEntry is a structured proxy routing log entry separated by route decision.
+type ProxyLogEntry struct {
+	Seq      uint64 `json:"seq"`
+	Time     string `json:"time"`
+	Level    string `json:"level"`    // INFO / WARN / ERROR / DEBUG
+	Route    string `json:"route"`    // PROXY / DIRECT / REJECT
+	Protocol string `json:"protocol"` // TCP / UDP
+	Outbound string `json:"outbound"` // vless / hysteria2 / naive / socks / direct / xray
+	Target   string `json:"target"`   // host:port or ip:port
+	Latency  string `json:"latency,omitempty"`
+	Detail   string `json:"detail"`
+}
+
+// DNSLogEntry is a structured DNS query/response log entry.
+type DNSLogEntry struct {
+	Seq     uint64 `json:"seq"`
+	Time    string `json:"time"`
+	Level   string `json:"level"`  // INFO / ERROR / DEBUG
+	Status  string `json:"status"` // RESOLVED / CACHED / ERROR
+	Domain  string `json:"domain"`
+	QType   string `json:"qtype"` // A / AAAA / CNAME / HTTPS / ...
+	Answer  string `json:"answer"`
+	Latency string `json:"latency,omitempty"`
+	Detail  string `json:"detail"`
+}
+
+// SystemLogEntry captures core lifecycle, Xray bridge, and debug/error messages.
+type SystemLogEntry struct {
+	Seq     uint64 `json:"seq"`
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Source  string `json:"source"`
+	Message string `json:"message"`
+}
+
+// LogSnapshot bundles the latest Proxy, DNS, and System logs for the UI.
+type LogSnapshot struct {
+	Proxy  []ProxyLogEntry  `json:"proxy"`
+	DNS    []DNSLogEntry    `json:"dns"`
+	System []SystemLogEntry `json:"system"`
+}
+
+// LogBus captures and categorizes sing-box, xray-core, and service log messages into
+// dedicated Proxy Routing, DNS, and System ring buffers.
+type LogBus struct {
+	mu      sync.RWMutex
+	seq     uint64
+	maxSize int
+	proxy   []ProxyLogEntry
+	dns     []DNSLogEntry
+	system  []SystemLogEntry
+	xray    []SystemLogEntry
+}
+
+func NewLogBus(maxSize int) *LogBus {
+	if maxSize <= 0 {
+		maxSize = 800
+	}
+	return &LogBus{maxSize: maxSize}
+}
+
+var (
+	ansiRegex          = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	leadingPrefixRegex = regexp.MustCompile(`^(?:[+-]\d{4}\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+)?(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|PANIC)(?:\[\d+\])?\s+`)
+	connMetaRegex      = regexp.MustCompile(`^\[(\d+)\s+([^\]]+)\]\s*(.*)$`)
+	outboundRegex      = regexp.MustCompile(`outbound/([a-z0-9_-]+)\[([^\]]+)\]:\s+outbound\s+(packet\s+)?connection\s+to\s+(\S+)`)
+	dnsExchRegex       = regexp.MustCompile(`dns:\s+(exchanged|cached)\s+([A-Z0-9]+)\s+(\S+)\s+\d+\s+IN\s+[A-Z0-9]+\s+(.+)$`)
+	dnsExchFailRegex   = regexp.MustCompile(`dns:\s+exchange\s+failed\s+for\s+(\S+)\s+IN\s+([A-Z0-9]+):\s*(.+)$`)
+	dnsLookupRegex     = regexp.MustCompile(`dns:\s+lookup\s+(\S+)\s+(.*)$`)
+	connErrRegex       = regexp.MustCompile(`connection:\s+open\s+(packet\s+)?connection\s+to\s+(\S+)\s+using\s+outbound/([a-z0-9_-]+)\[([^\]]+)\]:\s*(.+)$`)
+)
+
+// Ingest parses a single sing-box/xray/service log line and routes it to Proxy, DNS, or System logs.
+func (b *LogBus) Ingest(level string, source string, rawMsg string) {
+	clean := strings.TrimSpace(ansiRegex.ReplaceAllString(rawMsg, ""))
+	if clean == "" {
+		return
+	}
+	// Strip sing-box PlatformLogWriter leading timestamp + level prefix so anchored regexes match cleanly.
+	clean = strings.TrimSpace(leadingPrefixRegex.ReplaceAllString(clean, ""))
+
+	now := time.Now().Format("15:04:05")
+	level = strings.ToUpper(strings.TrimSpace(level))
+	if level == "" {
+		level = "INFO"
+	}
+
+	latency := ""
+	body := clean
+	if m := connMetaRegex.FindStringSubmatch(clean); len(m) == 4 {
+		latency = m[2]
+		body = strings.TrimSpace(m[3])
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq++
+	seq := b.seq
+
+	// 1. DNS logs (exchanged / cached / exchange failed / lookup / dns errors)
+	if m := dnsExchRegex.FindStringSubmatch(body); len(m) == 5 {
+		status := "RESOLVED"
+		if strings.EqualFold(m[1], "cached") {
+			status = "CACHED"
+		}
+		b.appendDNSLocked(DNSLogEntry{
+			Seq:     seq,
+			Time:    now,
+			Level:   level,
+			Status:  status,
+			QType:   m[2],
+			Domain:  strings.TrimSuffix(m[3], "."),
+			Answer:  strings.TrimSpace(m[4]),
+			Latency: latency,
+			Detail:  body,
+		})
+		return
+	}
+	if m := dnsExchFailRegex.FindStringSubmatch(body); len(m) == 4 {
+		b.appendDNSLocked(DNSLogEntry{
+			Seq:     seq,
+			Time:    now,
+			Level:   "ERROR",
+			Status:  "ERROR",
+			QType:   m[2],
+			Domain:  strings.TrimSuffix(m[1], "."),
+			Answer:  strings.TrimSpace(m[3]),
+			Latency: latency,
+			Detail:  body,
+		})
+		return
+	}
+	if m := dnsLookupRegex.FindStringSubmatch(body); len(m) == 3 {
+		status := "RESOLVED"
+		if level == "ERROR" || strings.Contains(strings.ToLower(m[2]), "fail") || strings.Contains(strings.ToLower(m[2]), "error") {
+			status = "ERROR"
+		}
+		b.appendDNSLocked(DNSLogEntry{
+			Seq:     seq,
+			Time:    now,
+			Level:   level,
+			Status:  status,
+			QType:   "LOOKUP",
+			Domain:  strings.TrimSuffix(m[1], "."),
+			Answer:  strings.TrimSpace(m[2]),
+			Latency: latency,
+			Detail:  body,
+		})
+		return
+	}
+	if strings.Contains(body, "dns:") {
+		// Skip noisy intermediate debug lines and NOERROR summary headers
+		// (concrete A/AAAA/CNAME answer lines follow immediately).
+		lower := strings.ToLower(body)
+		if strings.Contains(body, "inbound DNS packet") ||
+			strings.HasPrefix(body, "dns: exchange ") ||
+			strings.HasPrefix(body, "dns: match[") ||
+			strings.HasPrefix(body, "dns: lookup_domain") ||
+			strings.Contains(lower, "noerror") {
+			return
+		}
+		if level == "ERROR" || strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
+			b.appendDNSLocked(DNSLogEntry{
+				Seq:     seq,
+				Time:    now,
+				Level:   "ERROR",
+				Status:  "ERROR",
+				Detail:  body,
+				Latency: latency,
+			})
+		}
+		return
+	}
+
+	// 2. Proxy route logs (outbound connections & errors)
+	if m := connErrRegex.FindStringSubmatch(body); len(m) == 6 {
+		proto := "TCP"
+		if strings.TrimSpace(m[1]) != "" {
+			proto = "UDP"
+		}
+		b.appendProxyLocked(ProxyLogEntry{
+			Seq:      seq,
+			Time:     now,
+			Level:    "ERROR",
+			Route:    tagToRoute(m[4]),
+			Protocol: proto,
+			Outbound: m[3],
+			Target:   m[2],
+			Latency:  latency,
+			Detail:   m[5],
+		})
+		return
+	}
+
+	if m := outboundRegex.FindStringSubmatch(body); len(m) == 5 {
+		proto := "TCP"
+		if strings.TrimSpace(m[3]) != "" {
+			proto = "UDP"
+		}
+		b.appendProxyLocked(ProxyLogEntry{
+			Seq:      seq,
+			Time:     now,
+			Level:    level,
+			Route:    tagToRoute(m[2]),
+			Protocol: proto,
+			Outbound: m[1],
+			Target:   m[4],
+			Latency:  latency,
+			Detail:   body,
+		})
+		return
+	}
+
+	if strings.Contains(body, "rejected") {
+		b.appendProxyLocked(ProxyLogEntry{
+			Seq:      seq,
+			Time:     now,
+			Level:    level,
+			Route:    "REJECT",
+			Protocol: "TCP",
+			Detail:   body,
+			Latency:  latency,
+		})
+		return
+	}
+
+	// Skip duplicate inbound/tun boilerplate at INFO level (keep in DEBUG mode)
+	if level != "DEBUG" && strings.HasPrefix(body, "inbound/tun[") &&
+		(strings.Contains(body, "inbound connection") || strings.Contains(body, "inbound packet connection") || strings.Contains(body, "inbound DNS packet")) {
+		return
+	}
+
+	// 3. System / Xray / Debug logs
+	entry := SystemLogEntry{
+		Seq:     seq,
+		Time:    now,
+		Level:   level,
+		Source:  source,
+		Message: body,
+	}
+	b.appendSystemLocked(entry)
+	if source == "xray" {
+		b.appendXrayLocked(entry)
+	}
+}
+
+func tagToRoute(tag string) string {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "direct":
+		return "DIRECT"
+	case "block", "reject":
+		return "REJECT"
+	default:
+		return "PROXY"
+	}
+}
+
+func (b *LogBus) appendProxyLocked(e ProxyLogEntry) {
+	b.proxy = append(b.proxy, e)
+	if len(b.proxy) > b.maxSize {
+		b.proxy = b.proxy[len(b.proxy)-b.maxSize:]
+	}
+}
+
+func (b *LogBus) appendDNSLocked(e DNSLogEntry) {
+	b.dns = append(b.dns, e)
+	if len(b.dns) > b.maxSize {
+		b.dns = b.dns[len(b.dns)-b.maxSize:]
+	}
+}
+
+func (b *LogBus) appendSystemLocked(e SystemLogEntry) {
+	b.system = append(b.system, e)
+	if len(b.system) > b.maxSize {
+		b.system = b.system[len(b.system)-b.maxSize:]
+	}
+}
+
+func (b *LogBus) appendXrayLocked(e SystemLogEntry) {
+	b.xray = append(b.xray, e)
+	maxXray := b.maxSize / 2
+	if maxXray < 200 {
+		maxXray = 200
+	}
+	if len(b.xray) > maxXray {
+		b.xray = b.xray[len(b.xray)-maxXray:]
+	}
+}
+
+// Clear empties all log ring buffers.
+func (b *LogBus) Clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.proxy = nil
+	b.dns = nil
+	b.system = nil
+	b.xray = nil
+}
+
+// Snapshot returns copies of the latest Proxy, DNS, and System logs (newest first).
+func (b *LogBus) Snapshot() LogSnapshot {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	revProxy := make([]ProxyLogEntry, len(b.proxy))
+	for i := range b.proxy {
+		revProxy[len(b.proxy)-1-i] = b.proxy[i]
+	}
+	revDNS := make([]DNSLogEntry, len(b.dns))
+	for i := range b.dns {
+		revDNS[len(b.dns)-1-i] = b.dns[i]
+	}
+	revSys := make([]SystemLogEntry, len(b.system))
+	for i := range b.system {
+		revSys[len(b.system)-1-i] = b.system[i]
+	}
+	return LogSnapshot{
+		Proxy:  revProxy,
+		DNS:    revDNS,
+		System: revSys,
+	}
+}
+
+// FormatDebugReport builds a shareable diagnostic text bundle (chronological order).
+func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	var sb strings.Builder
+	sb.WriteString("=== NEEO VPN DEBUG REPORT ===\n")
+	sb.WriteString(fmt.Sprintf("Generated: %s\n", time.Now().Format(time.RFC3339)))
+	sb.WriteString(fmt.Sprintf("State: %s | Node: %s | Conf: %s | XrayBridge: %v\n",
+		st.State, st.ActiveNodeName, st.ActiveConfName, st.XrayBridgeActive))
+	if st.LastError != "" {
+		sb.WriteString("LastError: " + st.LastError + "\n")
+	}
+
+	if sbJSON != "" {
+		sb.WriteString("\n--- COMPILED SING-BOX CONFIG (SECRETS MASKED) ---\n")
+		sb.WriteString(maskSecrets(sbJSON) + "\n")
+	}
+	if xrayJSON != "" {
+		sb.WriteString("\n--- COMPILED XRAY-CORE CONFIG (SECRETS MASKED) ---\n")
+		sb.WriteString(maskSecrets(xrayJSON) + "\n")
+	}
+
+	if len(b.xray) > 0 {
+		sb.WriteString(fmt.Sprintf("\n--- XRAY-CORE LOGS (%d) ---\n", len(b.xray)))
+		for _, e := range b.xray {
+			sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, e.Message))
+		}
+	}
+
+	sb.WriteString(fmt.Sprintf("\n--- SYSTEM & CORE LOGS (%d) ---\n", len(b.system)))
+	for _, e := range b.system {
+		sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, e.Message))
+	}
+
+	sb.WriteString(fmt.Sprintf("\n--- PROXY ROUTE LOGS (%d) ---\n", len(b.proxy)))
+	for _, e := range b.proxy {
+		sb.WriteString(fmt.Sprintf("[%s] %-5s %-6s %-3s %-10s %s (%s) %s\n",
+			e.Time, e.Level, e.Route, e.Protocol, e.Outbound, e.Target, e.Latency, e.Detail))
+	}
+
+	sb.WriteString(fmt.Sprintf("\n--- DNS LOGS (%d) ---\n", len(b.dns)))
+	for _, e := range b.dns {
+		sb.WriteString(fmt.Sprintf("[%s] %-8s %-6s %s -> %s (%s) %s\n",
+			e.Time, e.Status, e.QType, e.Domain, e.Answer, e.Latency, e.Detail))
+	}
+	return sb.String()
+}
+
+var secretFieldRegex = regexp.MustCompile(`("(?:uuid|password|id|private_key|pre_shared_key)"\s*:\s*")([^"]+)(")`)
+
+func maskSecrets(s string) string {
+	return secretFieldRegex.ReplaceAllString(s, `${1}***REDACTED***${3}`)
+}

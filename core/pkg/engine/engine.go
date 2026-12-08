@@ -1,0 +1,248 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/killswitch"
+)
+
+// State represents the lifecycle state of the VPN tunnel.
+type State string
+
+const (
+	StateDisconnected  State = "disconnected"
+	StateConnecting    State = "connecting"
+	StateConnected     State = "connected"
+	StateReloading     State = "reloading"
+	StateDisconnecting State = "disconnecting"
+	StateError         State = "error"
+)
+
+// StatusSnapshot is a read-only view of the current engine status.
+type StatusSnapshot struct {
+	State            State     `json:"state"`
+	ActiveNodeID     string    `json:"active_node_id,omitempty"`
+	ActiveNodeName   string    `json:"active_node_name,omitempty"`
+	ActiveConfName   string    `json:"active_conf_name,omitempty"`
+	ActiveModules    []string  `json:"active_modules,omitempty"`
+	XrayBridgeActive bool      `json:"xray_bridge_active"`
+	KillSwitchActive bool      `json:"kill_switch_active"`
+	ConnectedSince   time.Time `json:"connected_since,omitempty"`
+	LastError        string    `json:"last_error,omitempty"`
+}
+
+// RuntimeBackend abstracts the concrete sing-box / xray-core instances so the
+// orchestrator can be unit-tested without CGo/Wintun and swapped cleanly across OSes.
+type RuntimeBackend interface {
+	SetLogBus(bus *LogBus)
+	StartXray(ctx context.Context, xrayConfigJSON []byte) error
+	StopXray() error
+	StartSingBox(ctx context.Context, singBoxConfigJSON []byte) error
+	StopSingBox() error
+}
+
+// Orchestrator coordinates sing-box, optional in-process xray-core, LogBus, and OS Kill Switch.
+type Orchestrator struct {
+	mu           sync.Mutex
+	backend      RuntimeBackend
+	killSwitch   killswitch.Controller
+	logBus       *LogBus
+	status       StatusSnapshot
+	lastSingBox  string
+	lastXrayJSON string
+}
+
+// NewOrchestrator creates a new libcore Orchestrator.
+func NewOrchestrator(backend RuntimeBackend, ks killswitch.Controller) *Orchestrator {
+	if backend == nil {
+		backend = NewDefaultBackend()
+	}
+	if ks == nil {
+		ks = killswitch.NewController()
+	}
+	bus := NewLogBus(800)
+	backend.SetLogBus(bus)
+	return &Orchestrator{
+		backend:    backend,
+		killSwitch: ks,
+		logBus:     bus,
+		status:     StatusSnapshot{State: StateDisconnected},
+	}
+}
+
+// Logs returns the shared LogBus capturing categorized Proxy, DNS, and System logs.
+func (o *Orchestrator) Logs() *LogBus {
+	return o.logBus
+}
+
+// DebugReport returns a sanitized full diagnostic bundle (configs + logs) for troubleshooting.
+func (o *Orchestrator) DebugReport() string {
+	o.mu.Lock()
+	st := o.status
+	sb := o.lastSingBox
+	xr := o.lastXrayJSON
+	o.mu.Unlock()
+	return o.logBus.FormatDebugReport(st, sb, xr)
+}
+
+// Status returns a snapshot of the current engine state.
+func (o *Orchestrator) Status() StatusSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.status
+}
+
+// Start compiles and starts the tunnel (resolving server IPs before TUN starts to prevent routing loops).
+func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enableKillSwitch bool) (StatusSnapshot, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.status.State == StateConnected {
+		if err := o.stopLocked(); err != nil {
+			return o.status, err
+		}
+	}
+
+	o.status.State = StateConnecting
+	o.status.LastError = ""
+
+	// Resolve server IPs before starting Wintun so route_exclude_address protects
+	// in-process Xray-core and Cronet sockets from looping back into the TUN.
+	if in.ActiveNode != nil && in.ActiveNode.Server != "" && len(in.ServerIPs) == 0 {
+		resolveCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		ips, err := net.DefaultResolver.LookupIPAddr(resolveCtx, in.ActiveNode.Server)
+		cancel()
+		if err == nil {
+			for _, ip := range ips {
+				in.ServerIPs = append(in.ServerIPs, ip.IP.String())
+			}
+			o.logBus.Ingest("INFO", "service", fmt.Sprintf("resolved VPN server %s -> %v (excluded from TUN)", in.ActiveNode.Server, in.ServerIPs))
+		}
+	}
+
+	if in.ActiveNode != nil && in.ActiveNode.RequiresXray && in.XrayBridgePort == 0 {
+		port, err := pickEphemeralLoopbackPort()
+		if err != nil {
+			return o.failLocked(fmt.Errorf("allocate xray bridge port: %w", err))
+		}
+		in.XrayBridgePort = port
+	}
+
+	plan, err := compiler.Compile(in)
+	if err != nil {
+		return o.failLocked(err)
+	}
+
+	o.lastXrayJSON = ""
+	if plan.RequiresXray {
+		xrayJSON, err := json.MarshalIndent(plan.XrayConfig, "", "  ")
+		if err != nil {
+			return o.failLocked(err)
+		}
+		o.lastXrayJSON = string(xrayJSON)
+		o.logBus.Ingest("INFO", "xray", fmt.Sprintf("starting in-process Xray-core bridge for %s (%s)", in.ActiveNode.Name, in.ActiveNode.Transport.Type))
+		if err := o.backend.StartXray(ctx, xrayJSON); err != nil {
+			return o.failLocked(fmt.Errorf("start in-process xray: %w", err))
+		}
+	}
+
+	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
+	if err != nil {
+		_ = o.backend.StopXray()
+		return o.failLocked(err)
+	}
+	o.lastSingBox = string(sbJSON)
+
+	if err := o.backend.StartSingBox(ctx, sbJSON); err != nil {
+		_ = o.backend.StopXray()
+		return o.failLocked(fmt.Errorf("start sing-box: %w", err))
+	}
+
+	if enableKillSwitch {
+		if err := o.killSwitch.Enable(killswitch.Policy{
+			VPNServerHost:        in.ActiveNode.Server,
+			ExcludedProcessPaths: in.SplitTunnel.ProcessPaths,
+		}); err != nil {
+			_ = o.backend.StopSingBox()
+			_ = o.backend.StopXray()
+			return o.failLocked(fmt.Errorf("enable kill switch: %w", err))
+		}
+	}
+
+	o.status = StatusSnapshot{
+		State:            StateConnected,
+		ActiveNodeID:     in.ActiveNode.ID,
+		ActiveNodeName:   in.ActiveNode.Name,
+		ActiveConfName:   in.Merged.BaseName,
+		ActiveModules:    append([]string{}, in.Merged.ActiveModules...),
+		XrayBridgeActive: plan.RequiresXray,
+		KillSwitchActive: enableKillSwitch,
+		ConnectedSince:   time.Now().UTC(),
+	}
+	o.logBus.Ingest("INFO", "service", fmt.Sprintf("connected to %s (%s)", in.ActiveNode.Name, in.ActiveNode.Protocol))
+	return o.status, nil
+}
+
+// Stop tears down sing-box, optional in-process xray-core, and Kill Switch cleanly.
+func (o *Orchestrator) Stop() (StatusSnapshot, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	err := o.stopLocked()
+	return o.status, err
+}
+
+func (o *Orchestrator) stopLocked() error {
+	o.status.State = StateDisconnecting
+	var firstErr error
+
+	if err := o.backend.StopSingBox(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := o.backend.StopXray(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if o.killSwitch.IsEnabled() {
+		if err := o.killSwitch.Disable(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	o.status = StatusSnapshot{
+		State: StateDisconnected,
+	}
+	if firstErr != nil {
+		o.status.State = StateError
+		o.status.LastError = firstErr.Error()
+		o.logBus.Ingest("ERROR", "service", "disconnect error: "+firstErr.Error())
+	} else {
+		o.logBus.Ingest("INFO", "service", "tunnel disconnected")
+	}
+	return firstErr
+}
+
+func (o *Orchestrator) failLocked(err error) (StatusSnapshot, error) {
+	o.status.State = StateError
+	o.status.LastError = err.Error()
+	o.status.XrayBridgeActive = false
+	o.logBus.Ingest("ERROR", "service", err.Error())
+	return o.status, err
+}
+
+func pickEphemeralLoopbackPort() (uint16, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return 0, fmt.Errorf("unexpected listener addr type %T", ln.Addr())
+	}
+	return uint16(addr.Port), nil
+}

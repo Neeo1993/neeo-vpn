@@ -1,0 +1,41 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+bin/
+dist/
+core/vendor/
+installer/windows/assets/*.gz
+installer/windows/assets/*.exe
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+apps/client/build/
+apps/client/.idea/
+apps/client/*.iml
+
+# Generated proto outputs (uncomment if you prefer not to commit generated code)
+# core/pkg/ipc/pb/
+# apps/client/lib/core/ipc/pb/
+
+# Local runtime cache & secrets
+*.local.conf
+*.key
+*.pem
+.env
+.cache/
