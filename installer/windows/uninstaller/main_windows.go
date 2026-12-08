@@ -20,7 +20,7 @@ import (
 	"github.com/jchv/go-webview2"
 )
 
-const appVersion = "0.5.1"
+const appVersion = "0.5.2"
 
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte

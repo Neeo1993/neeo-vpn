@@ -67,3 +67,32 @@ func TestFetchLatestRelease(t *testing.T) {
 		t.Fatalf("unexpected download URL: %q", info.DownloadURL)
 	}
 }
+
+func TestNodesCachePersistenceAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	mgr1, err := NewManager(dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager 1: %v", err)
+	}
+	cfg := mgr1.GetConfig()
+	cfg.AutoCheckUpdates = false
+	cfg.ManualNodeURIs = []string{"naive+https://user:pass@example.com:443#TestNaive"}
+	if err := mgr1.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	nodes, _, err := mgr1.RefreshNodes(context.Background())
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("RefreshNodes: err=%v len=%d", err, len(nodes))
+	}
+	mgr1.Close()
+
+	// Recreate manager (simulates app restart / update) — nodes must be loaded immediately without RefreshNodes!
+	mgr2, err := NewManager(dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager 2: %v", err)
+	}
+	defer mgr2.Close()
+	if got := mgr2.Nodes(); len(got) != 1 || got[0].Name != "TestNaive" {
+		t.Fatalf("expected persisted node TestNaive after restart, got %+v", got)
+	}
+}

@@ -326,6 +326,18 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 		writeJSON(w, http.StatusOK, map[string]any{"update": info})
 	})
 
+	mux.HandleFunc("/api/updates/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := mgr.ApplyUpdate(r.Context()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "update": mgr.GetUpdateInfo()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true})
+	})
+
 	mux.HandleFunc("/api/open-url", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -339,7 +351,7 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			return
 		}
 		u := strings.TrimSpace(req.URL)
-		if !strings.HasPrefix(u, "https://github.com/Neeo1993/neeo-vpn/") {
+		if u != RepoPageURL && !strings.HasPrefix(u, RepoPageURL+"/") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "недопустимый URL"})
 			return
 		}
@@ -541,6 +553,26 @@ const desktopAppHTML = `<!doctype html>
   .brand img { width: 32px; height: 32px; border-radius: 8px; object-fit: contain; }
   .brand-name { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.2; }
   .brand-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .sidebar-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 8px 10px 10px;
+    font-size: 11px; color: var(--text-3);
+  }
+  .sidebar-meta-links { display: flex; align-items: center; gap: 8px; }
+  .meta-link {
+    background: none; border: none; padding: 0; margin: 0;
+    font-family: inherit; font-size: 11px; color: var(--text-2);
+    cursor: pointer; text-decoration: none;
+    transition: color var(--ease);
+  }
+  .meta-link:hover { color: var(--accent); text-decoration: underline; }
+  .about-head { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+  .about-head img { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--border); background: #fff; }
+  .about-kv { display: flex; flex-direction: column; gap: 10px; }
+  .about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .about-k { color: var(--text-2); }
+  .about-v { color: var(--text); font-weight: 500; text-align: right; }
 
   .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
   .nav-item {
@@ -900,7 +932,7 @@ const desktopAppHTML = `<!doctype html>
     <div class="brand">
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
-        <div class="brand-name">Neeo VPN <span class="mono" id="appVerLabel" style="font-size:11px; font-weight:400; color:var(--text-3);">v0.5.1</span></div>
+        <div class="brand-name">Neeo VPN</div>
         <div class="brand-meta" id="sideModeSub">Режим: CONFIG</div>
       </div>
     </div>
@@ -931,10 +963,19 @@ const desktopAppHTML = `<!doctype html>
       </button>
     </nav>
 
-    <button class="btn sec sm" id="sideUpdateBtn" style="display:none; margin:0 12px 8px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="go('settings')">
+    <button class="btn sec sm" id="sideUpdateBtn" style="display:none; margin:0 8px 6px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="go('settings')">
       <span id="sideUpdateLabel">Доступно обновление</span>
       <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
     </button>
+
+    <div class="sidebar-meta">
+      <span class="mono" id="appVerLabel">v0.5.2</span>
+      <div class="sidebar-meta-links">
+        <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
+        <span aria-hidden="true">·</span>
+        <button class="meta-link" onclick="openAboutModal()">О программе</button>
+      </div>
+    </div>
 
     <div class="sidebar-foot">
       <div class="live-row">
@@ -1045,7 +1086,6 @@ const desktopAppHTML = `<!doctype html>
         <div class="page-head">
           <div>
             <h1 class="page-title">Серверы</h1>
-            <div class="page-sub">Выбор узла, проверка задержки и источники подписок</div>
           </div>
           <div class="row">
             <select id="pingMode" style="width:136px;">
@@ -1054,16 +1094,14 @@ const desktopAppHTML = `<!doctype html>
               <option value="connect">Пинг: CONNECT</option>
             </select>
             <button class="btn sec" id="pingAllBtn" onclick="runPing()">Проверить все</button>
-            <button class="btn sec" onclick="toggleSourcesPanel()">Источники</button>
             <button class="btn accent" id="refreshSubBtn" onclick="saveAndRefreshNodes()">Обновить</button>
           </div>
         </div>
 
-        <!-- Collapsible Sources Panel (keeps server list primary) -->
-        <div class="card" id="sourcesPanel" style="display:none;">
+        <!-- Sources Panel (always visible) -->
+        <div class="card" id="sourcesPanel">
           <div class="card-head">
             <h2 class="card-title">Подписки и ручные узлы</h2>
-            <button class="btn ghost sm" onclick="toggleSourcesPanel(false)">Скрыть</button>
           </div>
           <div class="grid-2">
             <div class="field">
@@ -1170,7 +1208,6 @@ const desktopAppHTML = `<!doctype html>
             <div class="card-head" style="margin-bottom:12px;">
               <div>
                 <h2 class="card-title">Собственные правила и RULE-SET</h2>
-                <div class="card-hint">Выполняются раньше правил из файла .conf и сохраняются при обновлении по ссылке</div>
               </div>
               <span class="tag mono" id="customRulesCount">0</span>
             </div>
@@ -1355,10 +1392,7 @@ const desktopAppHTML = `<!doctype html>
         <!-- App & System Behavior -->
         <div class="card">
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Тема оформления</div>
-              <div class="setting-desc">Светлая, тёмная или по настройкам системы</div>
-            </div>
+            <div class="setting-label">Тема оформления</div>
             <select id="themeSelect" style="width:180px;" onchange="onThemeChanged()">
               <option value="light">Светлая</option>
               <option value="dark">Тёмная</option>
@@ -1366,10 +1400,7 @@ const desktopAppHTML = `<!doctype html>
             </select>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Метод тестирования по умолчанию</div>
-              <div class="setting-desc">Используется при проверке задержки серверов</div>
-            </div>
+            <div class="setting-label">Метод тестирования по умолчанию</div>
             <select id="defaultPingMode" style="width:180px;" onchange="onDefaultPingChanged()">
               <option value="tcp">TCP</option>
               <option value="icmp">ICMP</option>
@@ -1377,17 +1408,11 @@ const desktopAppHTML = `<!doctype html>
             </select>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Запускать вместе с загрузкой Windows</div>
-              <div class="setting-desc">Автоматический старт клиента в системный трей при входе в систему</div>
-            </div>
+            <div class="setting-label">Запускать вместе с загрузкой Windows</div>
             <label class="check-row"><input type="checkbox" id="autoStart" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Не закрывать приложение при закрытии окна</div>
-              <div class="setting-desc">Сворачивать окно в системный трей, сохраняя подключение VPN</div>
-            </div>
+            <div class="setting-label">Не закрывать приложение при закрытии окна</div>
             <label class="check-row"><input type="checkbox" id="minimizeToTray" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
         </div>
@@ -1395,20 +1420,24 @@ const desktopAppHTML = `<!doctype html>
         <!-- Updates -->
         <div class="card">
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Проверять обновления автоматически</div>
-              <div class="setting-desc">Отслеживает последний релиз в репозитории GitHub</div>
-            </div>
+            <div class="setting-label">Проверять обновления автоматически</div>
             <label class="check-row"><input type="checkbox" id="autoCheckUpdates" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
           <div class="setting-row">
+            <div class="setting-label">Периодичность проверки</div>
+            <select id="updateCheckInterval" style="width:180px;" onchange="saveConfig()">
+              <option value="daily">Ежедневно</option>
+              <option value="weekly">Еженедельно</option>
+              <option value="monthly">Ежемесячно</option>
+            </select>
+          </div>
+          <div class="setting-row">
             <div>
-              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.5.1</span></div>
-              <div class="setting-desc" id="updateStatusText">Нажмите «Проверить сейчас» для проверки новой версии</div>
+              <div class="setting-label">Версия приложения <span class="tag mono" id="settingsVerTag" style="margin-left:6px;">v0.5.2</span></div>
+              <div class="setting-desc" id="updateStatusText">Нажмите «Проверить сейчас»</div>
             </div>
             <div class="row">
-              <button class="btn accent sm" id="downloadUpdateBtn" style="display:none;" onclick="downloadLatestUpdate()">Скачать установщик</button>
-              <button class="btn sec sm" id="openReleaseBtn" style="display:none;" onclick="openLatestRelease()">Релиз</button>
+              <button class="btn accent sm" id="applyUpdateBtn" style="display:none;" onclick="applyUpdate()">Обновить</button>
               <button class="btn sec sm" id="checkUpdateBtn" onclick="checkForUpdates()">Проверить сейчас</button>
             </div>
           </div>
@@ -1442,10 +1471,7 @@ const desktopAppHTML = `<!doctype html>
         <!-- GeoLite2 Databases -->
         <div class="card">
           <div class="card-head">
-            <div>
-              <h2 class="card-title">Базы GeoLite2</h2>
-              <div class="card-hint">Используются правилами GEOIP и IP-ASN внутри конфигов</div>
-            </div>
+            <h2 class="card-title">Базы GeoLite2</h2>
             <div class="row">
               <span class="tag" id="countryDbPill">Country.mmdb: нет</span>
               <span class="tag" id="asnDbPill">Country-asn.mmdb: нет</span>
@@ -1469,28 +1495,22 @@ const desktopAppHTML = `<!doctype html>
         <!-- Network & Split Tunneling -->
         <div class="card">
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Split Tunneling по процессам</div>
-              <div class="setting-desc">Выборочный обход или включение приложений в туннель</div>
-            </div>
+            <div class="setting-label">Split Tunneling по процессам</div>
             <select id="splitMode" style="width:240px;">
               <option value="disabled">Отключено</option>
               <option value="exclude">Исключить выбранные (DIRECT)</option>
               <option value="include">Только выбранные (PROXY)</option>
             </select>
           </div>
-          <div class="setting-row">
+          <div class="setting-row" style="align-items:flex-start;">
             <div style="flex:1; min-width:220px;">
               <div class="setting-label">Имена процессов</div>
-              <div class="setting-desc">Через запятую, например: steam.exe, qbittorrent.exe</div>
+              <div class="setting-desc">По одному имени на строку</div>
             </div>
-            <input id="splitProcs" type="text" style="width:320px;" placeholder="steam.exe, discord.exe" />
+            <textarea id="splitProcs" rows="4" style="width:320px; min-height:84px;" placeholder="steam.exe&#10;discord.exe&#10;qbittorrent.exe"></textarea>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Kill Switch</div>
-              <div class="setting-desc">Блокировка трафика при обрыве туннеля (экспериментально)</div>
-            </div>
+            <div class="setting-label">Kill Switch (экспериментально)</div>
             <label class="check-row"><input type="checkbox" id="killSwitch" /> <span>Включить</span></label>
           </div>
         </div>
@@ -1505,26 +1525,14 @@ const desktopAppHTML = `<!doctype html>
             <input id="logRetentionDays" type="number" min="0" value="7" style="width:110px;" onchange="saveConfig()" />
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Режим дебага</div>
-              <div class="setting-desc">Подробные логи sing-box и Xray-core для диагностики</div>
-            </div>
+            <div class="setting-label">Режим дебага</div>
             <label class="check-row"><input type="checkbox" id="debugMode" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Отчёт для диагностики</div>
-              <div class="setting-desc">UUID и пароли автоматически скрываются перед экспортом</div>
-            </div>
+            <div class="setting-label">Отчёт для диагностики</div>
             <div class="row">
               <button class="btn sec sm" onclick="copyDebugReport()">Скопировать</button>
               <a class="btn sec sm" href="/api/debug-report" download="neeo-vpn-debug.txt">Скачать файл</a>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div>
-              <div class="setting-label">Папка данных</div>
-              <div class="setting-desc mono selectable" id="dataDirText"></div>
             </div>
           </div>
         </div>
@@ -1558,6 +1566,38 @@ const desktopAppHTML = `<!doctype html>
   </div>
 </div>
 
+<!-- Modal: About -->
+<div class="modal-backdrop" id="aboutModal" onclick="if(event.target===this)closeAboutModal()">
+  <div class="modal" style="max-width:400px;" role="dialog" aria-modal="true" aria-labelledby="aboutModalTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="aboutModalTitle">О программе</h2>
+      <button class="btn ghost icon-only" aria-label="Закрыть" onclick="closeAboutModal()">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="about-head">
+      <img src="/assets/logo-mark.png" alt="Neeo VPN" />
+      <div>
+        <div style="font-size:16px; font-weight:600; color:var(--text);">Neeo VPN</div>
+        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.5.2</div>
+      </div>
+    </div>
+    <div class="about-kv">
+      <div class="about-row">
+        <span class="about-k">Репозиторий</span>
+        <button class="link-btn mono" style="font-size:12px;" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">github.com/Neeo1993/neeo-vpn</button>
+      </div>
+      <div class="about-row">
+        <span class="about-k">Лицензия</span>
+        <button class="link-btn" style="font-size:13px;" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn/blob/main/LICENSE')">GNU GPLv2</button>
+      </div>
+    </div>
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn sec" onclick="closeAboutModal()">Закрыть</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1566,6 +1606,8 @@ let currentView = 'home';
 let previousNavBeforeDetail = 'configs';
 let editingConf = null;
 let editingCustomRules = [];
+let draftModules = [];
+let modulesLoaded = false;
 let logsData = { proxy: [], dns: [], system: [] };
 let connsData = { connections: [], downloadTotal: 0, uploadTotal: 0 };
 let pingResults = {};
@@ -1648,8 +1690,10 @@ async function loadState(fillInputs=true) {
 
   applyTheme(cfg.theme || 'light');
   if (appState.version) {
-    document.getElementById('appVerLabel').textContent = 'v' + appState.version;
-    document.getElementById('settingsVerTag').textContent = 'v' + appState.version;
+    const vStr = 'v' + appState.version;
+    document.getElementById('appVerLabel').textContent = vStr;
+    document.getElementById('settingsVerTag').textContent = vStr;
+    document.getElementById('aboutVer').textContent = vStr;
   }
   renderUpdateUI(appState.update || {});
   updateStatusUI(st, cfg, nodes, conf);
@@ -1669,17 +1713,17 @@ async function loadState(fillInputs=true) {
     document.getElementById('autoStart').checked = !!cfg.auto_start;
     document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
     document.getElementById('autoCheckUpdates').checked = cfg.auto_check_updates !== false;
+    document.getElementById('updateCheckInterval').value = cfg.update_check_interval || 'daily';
     document.getElementById('mmdbUrl').value = cfg.country_mmdb_url || '';
     document.getElementById('asnMmdbUrl').value = cfg.asn_mmdb_url || '';
     document.getElementById('splitMode').value = cfg.split_tunnel_mode || 'disabled';
-    document.getElementById('splitProcs').value = (cfg.split_tunnel_processes || []).join(', ');
+    document.getElementById('splitProcs').value = (cfg.split_tunnel_processes || []).join('\n');
     document.getElementById('killSwitch').checked = !!cfg.kill_switch_enabled;
     document.getElementById('debugMode').checked = !!cfg.debug_mode;
     document.getElementById('themeSelect').value = cfg.theme || 'light';
-    document.getElementById('dataDirText').textContent = appState.data_dir || '';
-    renderModules(cfg.modules || []);
-    // Auto-open Sources panel only if no servers are configured yet
-    if (!nodes.length) document.getElementById('sourcesPanel').style.display = 'block';
+    draftModules = (cfg.modules || []).map(m => Object.assign({}, m));
+    modulesLoaded = true;
+    renderModules();
   }
 
   renderNodes(nodes, cfg.active_node_id);
@@ -1694,37 +1738,51 @@ async function loadState(fillInputs=true) {
   else warnEl.style.display = 'none';
 }
 
+function openAboutModal() {
+  document.getElementById('aboutModal').classList.add('open');
+}
+function closeAboutModal() {
+  document.getElementById('aboutModal').classList.remove('open');
+}
+
 function renderUpdateUI(upd) {
   const statusEl = document.getElementById('updateStatusText');
-  const dlBtn = document.getElementById('downloadUpdateBtn');
-  const relBtn = document.getElementById('openReleaseBtn');
+  const applyBtn = document.getElementById('applyUpdateBtn');
+  const checkBtn = document.getElementById('checkUpdateBtn');
   const sideBtn = document.getElementById('sideUpdateBtn');
   const sideLbl = document.getElementById('sideUpdateLabel');
 
+  if (upd && upd.applying) {
+    statusEl.textContent = 'Загрузка и установка обновления v' + (upd.latest_version || '') + '...';
+    applyBtn.style.display = 'inline-flex';
+    applyBtn.disabled = true;
+    applyBtn.textContent = 'Обновление...';
+    checkBtn.disabled = true;
+    return;
+  }
+  applyBtn.disabled = false;
+  applyBtn.textContent = 'Обновить';
+
   if (!upd || (!upd.checked_at && !upd.error && !upd.available)) {
-    statusEl.textContent = 'Проверка обновлений выполняется через GitHub Releases';
-    dlBtn.style.display = 'none';
-    relBtn.style.display = 'none';
+    statusEl.textContent = 'Нажмите «Проверить сейчас»';
+    applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
     return;
   }
   if (upd.error) {
     statusEl.textContent = 'Ошибка проверки: ' + upd.error;
-    dlBtn.style.display = 'none';
-    relBtn.style.display = 'none';
+    applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
     return;
   }
   if (upd.available) {
-    statusEl.textContent = 'Доступна новая версия v' + upd.latest_version + (upd.checked_at ? (' · проверено ' + upd.checked_at) : '');
-    dlBtn.style.display = upd.download_url ? 'inline-flex' : 'none';
-    relBtn.style.display = upd.release_url ? 'inline-flex' : 'none';
+    statusEl.textContent = 'Доступна версия v' + upd.latest_version + (upd.checked_at ? (' · проверено ' + upd.checked_at) : '');
+    applyBtn.style.display = upd.download_url ? 'inline-flex' : 'none';
     sideLbl.textContent = 'Доступна v' + upd.latest_version;
     sideBtn.style.display = 'inline-flex';
   } else {
     statusEl.textContent = 'Установлена последняя версия' + (upd.checked_at ? (' · проверено ' + upd.checked_at) : '');
-    dlBtn.style.display = 'none';
-    relBtn.style.display = 'none';
+    applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
   }
 }
@@ -1738,12 +1796,32 @@ async function checkForUpdates() {
     if (appState) appState.update = upd;
     renderUpdateUI(upd);
     if (upd.error) toast('Ошибка проверки обновлений');
-    else if (upd.available) toast('Доступна новая версия v' + upd.latest_version);
+    else if (upd.available) toast('Доступна версия v' + upd.latest_version);
     else toast('Установлена последняя версия');
   } catch (e) {
     toast('Ошибка: ' + e.message);
   } finally {
     btn.disabled = false; btn.textContent = 'Проверить сейчас';
+  }
+}
+
+async function applyUpdate() {
+  const btn = document.getElementById('applyUpdateBtn');
+  const checkBtn = document.getElementById('checkUpdateBtn');
+  const statusEl = document.getElementById('updateStatusText');
+  btn.disabled = true;
+  btn.textContent = 'Обновление...';
+  checkBtn.disabled = true;
+  statusEl.textContent = 'Загрузка и установка обновления, приложение перезапустится автоматически...';
+  try {
+    await api('/api/updates/apply', 'POST');
+    toast('Обновление загружено, перезапуск...');
+  } catch (e) {
+    toast('Ошибка обновления: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = 'Обновить';
+    checkBtn.disabled = false;
+    await loadState(false);
   }
 }
 
@@ -1754,16 +1832,6 @@ async function openExternalURL(url) {
   } catch (e) {
     toast('Ошибка: ' + e.message);
   }
-}
-
-function downloadLatestUpdate() {
-  const upd = appState && appState.update;
-  if (upd && upd.download_url) openExternalURL(upd.download_url);
-}
-
-function openLatestRelease() {
-  const upd = appState && appState.update;
-  if (upd && upd.release_url) openExternalURL(upd.release_url);
 }
 
 function updateGeoPills(conf) {
@@ -1811,7 +1879,7 @@ function updateStatusUI(st, cfg, nodes) {
   const configs = cfg.configs || [];
   document.getElementById('cntConf').textContent = configs.length;
   document.getElementById('cTabProfilesCnt').textContent = configs.length;
-  document.getElementById('cTabModulesCnt').textContent = (cfg.modules || []).length;
+  document.getElementById('cTabModulesCnt').textContent = modulesLoaded ? draftModules.length : (cfg.modules || []).length;
 
   const mode = (cfg.routing_mode || 'config').toLowerCase();
   document.getElementById('sideModeSub').textContent = 'Режим: ' + mode.toUpperCase();
@@ -1845,12 +1913,6 @@ async function setRoutingMode(mode) {
 }
 
 /* ---------- SERVERS ---------- */
-function toggleSourcesPanel(force) {
-  const el = document.getElementById('sourcesPanel');
-  const next = typeof force === 'boolean' ? force : (el.style.display === 'none');
-  el.style.display = next ? 'block' : 'none';
-}
-
 function renderPingTag(nodeId) {
   const p = pingResults[nodeId];
   if (!p) return '';
@@ -1861,7 +1923,7 @@ function renderPingTag(nodeId) {
 
 function renderNodes(nodes, activeId) {
   const html = !nodes.length
-    ? '<div class="empty">Серверы не добавлены. Нажмите «Источники» в разделе «Серверы», чтобы указать подписку или узел.</div>'
+    ? '<div class="empty">Серверы не добавлены. Укажите подписку или ручной узел в разделе «Серверы» и нажмите «Обновить».</div>'
     : nodes.map(n => {
         const active = n.id === activeId;
         const protoTag = n.requires_xray
@@ -1903,7 +1965,6 @@ async function saveAndRefreshNodes() {
     await api('/api/config', 'POST', collectConfig());
     const r = await api('/api/refresh-nodes', 'POST');
     toast('Загружено серверов: ' + (r.nodes || []).length);
-    toggleSourcesPanel(false);
     await loadState(false);
   } catch (e) {
     toast('Ошибка: ' + e.message);
@@ -2312,25 +2373,35 @@ async function saveAndFetchGeo() {
 }
 
 /* ---------- MODULES ---------- */
-function renderModules(mods) {
+function renderModules() {
   const el = document.getElementById('modulesList');
-  if (!mods.length) { el.innerHTML = '<div class="empty">Нет дополнительных модулей</div>'; return; }
-  el.innerHTML = mods.map((m, i) => '<div style="padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--bg); display:flex; flex-direction:column; gap:8px;">'
+  document.getElementById('cTabModulesCnt').textContent = draftModules.length;
+  if (!draftModules.length) { el.innerHTML = '<div class="empty">Нет дополнительных модулей</div>'; return; }
+  el.innerHTML = draftModules.map((m, i) => '<div style="padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--bg); display:flex; flex-direction:column; gap:8px;">'
     + '<div class="row" style="justify-content:space-between;">'
-    + '<input type="text" style="flex:1;" value="' + esc(m.name) + '" onchange="updateMod(' + i + ',\'name\',this.value)" placeholder="Название модуля" />'
+    + '<input type="text" style="flex:1;" value="' + esc(m.name) + '" oninput="updateMod(' + i + ',\'name\',this.value)" placeholder="Название модуля" />'
     + '<label class="check-row"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' onchange="updateMod(' + i + ',\'enabled\',this.checked)" /> <span>Включён</span></label>'
-    + '<button class="btn danger sm" onclick="delMod(' + i + ')">Удалить</button>'
+    + '<button class="btn danger sm" type="button" onclick="delMod(' + i + ')">Удалить</button>'
     + '</div>'
-    + '<textarea onchange="updateMod(' + i + ',\'content\',this.value)" placeholder="[General]\nmtu = 1400\n\n[Rule]\nDOMAIN-SUFFIX,example.com,DIRECT">' + esc(m.content || '') + '</textarea>'
+    + '<textarea oninput="updateMod(' + i + ',\'content\',this.value)" placeholder="[General]\nmtu = 1400\n\n[Rule]\nDOMAIN-SUFFIX,example.com,DIRECT">' + esc(m.content || '') + '</textarea>'
     + '</div>').join('');
 }
 function addModule() {
-  appState.config.modules = appState.config.modules || [];
-  appState.config.modules.push({ id: 'mod-' + Date.now(), name: 'Новый модуль', content: '[Rule]\n', enabled: true, priority: appState.config.modules.length + 1 });
-  renderModules(appState.config.modules);
+  draftModules.push({ id: 'mod-' + Date.now(), name: 'Новый модуль', content: '[Rule]\n', enabled: true, priority: draftModules.length + 1, _unsaved: true });
+  modulesLoaded = true;
+  renderModules();
 }
-function updateMod(i, k, v) { appState.config.modules[i][k] = v; }
-function delMod(i) { appState.config.modules.splice(i, 1); renderModules(appState.config.modules); }
+function updateMod(i, k, v) {
+  if (draftModules[i]) draftModules[i][k] = v;
+}
+async function delMod(i) {
+  if (i < 0 || i >= draftModules.length) return;
+  const removed = draftModules.splice(i, 1)[0];
+  renderModules();
+  if (removed && !removed._unsaved) {
+    await saveConfig();
+  }
+}
 
 /* ---------- GENERAL CONFIG SAVE & VPN TOGGLE ---------- */
 function collectConfig() {
@@ -2345,19 +2416,31 @@ function collectConfig() {
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;
   cfg.auto_check_updates = document.getElementById('autoCheckUpdates').checked;
+  cfg.update_check_interval = document.getElementById('updateCheckInterval').value || 'daily';
   cfg.country_mmdb_url = document.getElementById('mmdbUrl').value.trim();
   cfg.asn_mmdb_url = document.getElementById('asnMmdbUrl').value.trim();
   cfg.split_tunnel_mode = document.getElementById('splitMode').value;
-  cfg.split_tunnel_processes = document.getElementById('splitProcs').value.split(',').map(s=>s.trim()).filter(Boolean);
+  cfg.split_tunnel_processes = document.getElementById('splitProcs').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
   cfg.kill_switch_enabled = document.getElementById('killSwitch').checked;
   cfg.debug_mode = document.getElementById('debugMode').checked;
   cfg.theme = document.getElementById('themeSelect').value || 'light';
+  if (modulesLoaded) {
+    cfg.modules = draftModules.map((m, idx) => ({
+      id: m.id,
+      name: m.name,
+      source: m.source || '',
+      content: m.content || '',
+      enabled: !!m.enabled,
+      priority: idx + 1
+    }));
+  }
   return cfg;
 }
 
 async function saveConfig() {
   try {
     await api('/api/config', 'POST', collectConfig());
+    draftModules.forEach(m => { delete m._unsaved; });
     toast('Настройки сохранены');
     await loadState(false);
   } catch (e) {

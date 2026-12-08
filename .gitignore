@@ -33,7 +33,8 @@ apps/client/*.iml
 # core/pkg/ipc/pb/
 # apps/client/lib/core/ipc/pb/
 
-# Local runtime cache & secrets
+# Local runtime cache, local agent notes & secrets
+AGENTS.local.md
 *.local.conf
 *.key
 *.pem

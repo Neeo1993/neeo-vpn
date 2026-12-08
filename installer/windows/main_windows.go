@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	appVersion    = "0.5.1"
+	appVersion    = "0.5.2"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 
@@ -104,18 +104,35 @@ func main() {
 	_, _, _ = procCoInitializeEx.Call(0, 0x2)
 	defer procCoUninitialize.Call()
 
-	if targetDir, createShortcut, installPresets, silent := parseCLIArgs(); silent {
-		if err := performInstall(targetDir, createShortcut, installPresets); err != nil {
-			showMessageBox(0, "Neeo VPN Setup", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
+	targetDir, updateDir, createShortcut, installPresets, silent := parseCLIArgs()
+
+	// Silent in-place self-update mode triggered by the running app's "Обновить" button
+	if updateDir != "" {
+		time.Sleep(700 * time.Millisecond)
+		if err := performInstall(updateDir, false, false, true); err != nil {
+			showMessageBox(0, "Neeo VPN", "Ошибка обновления:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		showMessageBox(0, "Neeo VPN Setup", "Neeo VPN "+appVersion+" успешно установлен в:\n"+targetDir, mbOK|mbIconInformation)
+		exePath := filepath.Join(updateDir, "neeo-vpn.exe")
+		cmd := exec.Command(exePath)
+		cmd.Dir = updateDir
+		_ = cmd.Start()
+		return
+	}
+
+	if silent {
+		if err := performInstall(targetDir, createShortcut, installPresets, false); err != nil {
+			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
+			os.Exit(1)
+		}
+		_ = applyPostInstallPrefs(targetDir, true, true)
+		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+targetDir, mbOK|mbIconInformation)
 		return
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		showMessageBox(0, "Neeo VPN Setup", "Ошибка запуска установщика: "+err.Error(), mbOK|mbIconError)
+		showMessageBox(0, "Neeo VPN", "Ошибка запуска установщика: "+err.Error(), mbOK|mbIconError)
 		return
 	}
 	defer ln.Close()
@@ -162,7 +179,7 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Укажите папку установки"})
 			return
 		}
-		if err := performInstall(dir, req.Shortcut, req.Presets); err != nil {
+		if err := performInstall(dir, req.Shortcut, req.Presets, false); err != nil {
 			if os.IsPermission(err) {
 				if relaunchElevated(ownerHWND, dir, req.Shortcut, req.Presets) {
 					writeJSON(w, http.StatusOK, map[string]any{"elevated": true})
@@ -176,6 +193,21 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": dir})
+	})
+	mux.HandleFunc("/api/post-install", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Dir            string `json:"dir"`
+			AutoStart      bool   `json:"auto_start"`
+			MinimizeToTray bool   `json:"minimize_to_tray"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.TrimSpace(req.Dir) != "" {
+			_ = applyPostInstallPrefs(strings.TrimSpace(req.Dir), req.AutoStart, req.MinimizeToTray)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		if wv != nil {
+			wv.Dispatch(func() { wv.Terminate() })
+		}
 	})
 	mux.HandleFunc("/api/close", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -195,18 +227,19 @@ func main() {
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "Установка Neeo VPN " + appVersion,
-			Width:  600,
-			Height: 452,
+			Width:  560,
+			Height: 370,
 			Center: true,
 		},
 	})
 	if wv == nil {
 		target := defaultInstallDir()
-		if err := performInstall(target, true, true); err != nil {
-			showMessageBox(0, "Neeo VPN Setup", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
+		if err := performInstall(target, true, true, false); err != nil {
+			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
 			return
 		}
-		showMessageBox(0, "Neeo VPN Setup", "Neeo VPN "+appVersion+" успешно установлен в:\n"+target, mbOK|mbIconInformation)
+		_ = applyPostInstallPrefs(target, true, true)
+		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+target, mbOK|mbIconInformation)
 		return
 	}
 	defer wv.Destroy()
@@ -221,36 +254,36 @@ func main() {
 		}
 	}
 
-	wv.SetSize(600, 452, webview2.HintFixed)
+	wv.SetSize(560, 370, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
 }
 
-func performInstall(targetDir string, createShortcut bool, installPresets bool) error {
+func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
 	// Stop running client cleanly if upgrading an existing installation
 	_ = runHidden("taskkill.exe", "/F", "/IM", "neeo-vpn.exe")
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(450 * time.Millisecond)
 
 	if err := os.MkdirAll(filepath.Join(targetDir, "data"), 0o755); err != nil {
 		return err
 	}
 	var totalBytes int64
-	if n, err := writeGzipAsset(embeddedAppGz, filepath.Join(targetDir, "neeo-vpn.exe")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedAppGz, filepath.Join(targetDir, "neeo-vpn.exe")); err != nil {
 		return fmt.Errorf("neeo-vpn.exe: %w", err)
 	} else {
 		totalBytes += n
 	}
-	if n, err := writeGzipAsset(embeddedWintunGz, filepath.Join(targetDir, "wintun.dll")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedWintunGz, filepath.Join(targetDir, "wintun.dll")); err != nil {
 		return fmt.Errorf("wintun.dll: %w", err)
 	} else {
 		totalBytes += n
 	}
-	if n, err := writeGzipAsset(embeddedCronetGz, filepath.Join(targetDir, "libcronet.dll")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedCronetGz, filepath.Join(targetDir, "libcronet.dll")); err != nil {
 		return fmt.Errorf("libcronet.dll: %w", err)
 	} else {
 		totalBytes += n
 	}
-	if n, err := writeGzipAsset(embeddedUninstallGz, filepath.Join(targetDir, "uninstall.exe")); err != nil {
+	if n, err := writeGzipAssetRetry(embeddedUninstallGz, filepath.Join(targetDir, "uninstall.exe")); err != nil {
 		return fmt.Errorf("uninstall.exe: %w", err)
 	} else {
 		totalBytes += n
@@ -269,34 +302,107 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool) 
 
 	readmeTxt := "Neeo VPN " + appVersion + " (Windows x64)\r\n" +
 		"==================================\r\n\r\n" +
-		"Установленные компоненты:\r\n" +
-		"  - neeo-vpn.exe    (клиент: sing-box + cronet-go NaiveProxy + in-process Xray-core)\r\n" +
-		"  - wintun.dll      (драйвер TUN)\r\n" +
-		"  - libcronet.dll   (Chromium-стек для NaiveProxy)\r\n" +
-		"  - uninstall.exe   (деинсталлятор)\r\n\r\n" +
-		"Запуск: ярлык «Neeo VPN» в меню «Пуск», на рабочем столе или «Launch Neeo VPN.vbs».\r\n" +
-		"Удаление: «Параметры Windows → Установленные приложения → Neeo VPN» или uninstall.exe.\r\n"
+		"Компоненты:\r\n" +
+		"  - neeo-vpn.exe\r\n" +
+		"  - wintun.dll\r\n" +
+		"  - libcronet.dll\r\n" +
+		"  - uninstall.exe\r\n"
 	if err := os.WriteFile(filepath.Join(targetDir, "README.txt"), []byte(readmeTxt), 0o644); err != nil {
 		return err
 	}
 
-	if installPresets {
+	if installPresets && !isUpdate {
 		if err := applyRFPresets(filepath.Join(targetDir, "data", "user_config.json")); err != nil {
 			return fmt.Errorf("установка пресетов: %w", err)
 		}
 	}
 
 	_ = createStartMenuShortcuts(targetDir)
-	if createShortcut {
+	if createShortcut && !isUpdate {
 		_ = createDesktopShortcut(targetDir)
 	}
 	_ = registerWindowsUninstall(targetDir, totalBytes)
 
-	// Notify Windows Explorer to refresh cached shortcut and executable icons immediately.
 	const shcneAssocChanged = 0x08000000
 	const shcnfIDList = 0x0000
 	_, _, _ = procSHChangeNotify.Call(shcneAssocChanged, shcnfIDList, 0, 0)
 	return nil
+}
+
+// applyPostInstallPrefs persists auto_start and minimize_to_tray into data/user_config.json
+// and registers/removes Windows login autostart accordingly.
+func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool) error {
+	cfgPath := filepath.Join(targetDir, "data", "user_config.json")
+	doc := map[string]any{}
+	if existing, err := os.ReadFile(cfgPath); err == nil && len(bytes.TrimSpace(existing)) > 0 {
+		_ = json.Unmarshal(existing, &doc)
+	}
+	doc["auto_start"] = autoStart
+	doc["minimize_to_tray"] = minimizeToTray
+	if _, ok := doc["auto_check_updates"]; !ok {
+		doc["auto_check_updates"] = true
+	}
+	if _, ok := doc["update_check_interval"]; !ok {
+		doc["update_check_interval"] = "daily"
+	}
+	if _, ok := doc["sub_refresh_hours"]; !ok {
+		doc["sub_refresh_hours"] = 24
+	}
+	if _, ok := doc["conf_refresh_hours"]; !ok {
+		doc["conf_refresh_hours"] = 24
+	}
+	if _, ok := doc["geo_refresh_hours"]; !ok {
+		doc["geo_refresh_hours"] = 24
+	}
+	if _, ok := doc["log_retention_days"]; !ok {
+		doc["log_retention_days"] = 7
+	}
+	if _, ok := doc["default_ping_mode"]; !ok {
+		doc["default_ping_mode"] = "tcp"
+	}
+	if _, ok := doc["theme"]; !ok {
+		doc["theme"] = "light"
+	}
+	if _, ok := doc["clash_api_addr"]; !ok {
+		doc["clash_api_addr"] = "127.0.0.1:9090"
+	}
+
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, cfgPath); err != nil {
+		return err
+	}
+
+	applyWindowsAutoStart(filepath.Join(targetDir, "neeo-vpn.exe"), autoStart)
+	return nil
+}
+
+func applyWindowsAutoStart(exePath string, enabled bool) {
+	const taskName = "NeeoVPNAutoStart"
+	const regKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+	const regVal = "NeeoVPN"
+
+	if !enabled {
+		_ = runHidden("schtasks.exe", "/Delete", "/TN", taskName, "/F")
+		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
+		return
+	}
+	taskCmd := fmt.Sprintf(`"%s" --minimized`, exePath)
+	if runHidden("schtasks.exe", "/Create", "/TN", taskName, "/TR", taskCmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F") == nil {
+		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
+		return
+	}
+	if runHidden("schtasks.exe", "/Create", "/TN", taskName, "/TR", taskCmd, "/SC", "ONLOGON", "/F") == nil {
+		_ = runHidden("reg.exe", "delete", regKey, "/v", regVal, "/f")
+		return
+	}
+	_ = runHidden("reg.exe", "add", regKey, "/v", regVal, "/t", "REG_SZ", "/d", taskCmd, "/f")
 }
 
 // applyRFPresets writes or merges the two RU-NET .conf presets + GeoLite2 Country & ASN URLs
@@ -320,7 +426,6 @@ func applyRFPresets(cfgPath string) error {
 		_ = json.Unmarshal(existing, &doc)
 	}
 
-	// Ensure empty subscription lists on fresh install (never add preset subscriptions)
 	if _, ok := doc["subscription_urls"]; !ok {
 		doc["subscription_urls"] = []string{}
 	}
@@ -328,7 +433,6 @@ func applyRFPresets(cfgPath string) error {
 		doc["manual_node_uris"] = []string{}
 	}
 
-	// Merge preset configs by source URL so upgrading never duplicates or overwrites user profiles
 	var configs []any
 	if rawList, ok := doc["configs"].([]any); ok {
 		configs = rawList
@@ -381,6 +485,9 @@ func applyRFPresets(cfgPath string) error {
 	}
 	if _, ok := doc["auto_check_updates"]; !ok {
 		doc["auto_check_updates"] = true
+	}
+	if _, ok := doc["update_check_interval"]; !ok {
+		doc["update_check_interval"] = "daily"
 	}
 	if _, ok := doc["theme"]; !ok {
 		doc["theme"] = "light"
@@ -453,6 +560,19 @@ func relaunchElevated(hwnd syscall.Handle, targetDir string, createShortcut bool
 	return ret > 32
 }
 
+func writeGzipAssetRetry(gzData []byte, dstPath string) (int64, error) {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		n, err := writeGzipAsset(gzData, dstPath)
+		if err == nil {
+			return n, nil
+		}
+		lastErr = err
+		time.Sleep(350 * time.Millisecond)
+	}
+	return 0, lastErr
+}
+
 func writeGzipAsset(gzData []byte, dstPath string) (int64, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(gzData))
 	if err != nil {
@@ -476,6 +596,7 @@ func writeGzipAsset(gzData []byte, dstPath string) (int64, error) {
 		return 0, err
 	}
 	if err := os.Rename(tmp, dstPath); err != nil {
+		_ = os.Remove(tmp)
 		return 0, err
 	}
 	return n, nil
@@ -541,7 +662,7 @@ func browseFolder(owner syscall.Handle) string {
 	bi := browseInfoW{
 		hwndOwner:      owner,
 		pszDisplayName: &display[0],
-		lpszTitle:      mustUTF16Ptr("Выберите папку для установки Neeo VPN"),
+		lpszTitle:      mustUTF16Ptr("Папка установки"),
 		ulFlags:        bifReturnOnlyFSDirs | bifNewDialogStyle | bifEditBox,
 	}
 	pidl, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
@@ -565,7 +686,7 @@ func defaultInstallDir() string {
 	return `C:\NeeoVPN`
 }
 
-func parseCLIArgs() (targetDir string, createShortcut bool, installPresets bool, silent bool) {
+func parseCLIArgs() (targetDir string, updateDir string, createShortcut bool, installPresets bool, silent bool) {
 	createShortcut = true
 	installPresets = true
 	for i := 1; i < len(os.Args); i++ {
@@ -576,13 +697,18 @@ func parseCLIArgs() (targetDir string, createShortcut bool, installPresets bool,
 				silent = true
 				i++
 			}
+		case "--update-dir":
+			if i+1 < len(os.Args) {
+				updateDir = os.Args[i+1]
+				i++
+			}
 		case "--no-shortcut":
 			createShortcut = false
 		case "--no-presets":
 			installPresets = false
 		}
 	}
-	return targetDir, createShortcut, installPresets, silent
+	return targetDir, updateDir, createShortcut, installPresets, silent
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -620,7 +746,6 @@ const installerHTML = `<!doctype html>
     --border-strong: rgba(17, 17, 19, 0.14);
     --text: #111113;
     --text-2: #52525b;
-    --text-3: #71717a;
     --accent: #2563eb;
     --accent-hover: #1d4ed8;
     --ok: #15803d;
@@ -649,12 +774,12 @@ const installerHTML = `<!doctype html>
   .head {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
   }
   .head img {
-    width: 48px;
-    height: 48px;
-    border-radius: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
     border: 1px solid var(--border);
     background: #ffffff;
     flex-shrink: 0;
@@ -666,7 +791,7 @@ const installerHTML = `<!doctype html>
   }
   h1 {
     margin: 0;
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 600;
     letter-spacing: -0.02em;
     color: var(--text);
@@ -680,12 +805,6 @@ const installerHTML = `<!doctype html>
     border: 1px solid var(--border);
     border-radius: 6px;
     padding: 2px 7px;
-  }
-  .sub {
-    margin-top: 4px;
-    font-size: 13px;
-    color: var(--text-2);
-    line-height: 1.45;
   }
 
   .card {
@@ -732,7 +851,7 @@ const installerHTML = `<!doctype html>
   }
   .toggle {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     margin: 0;
     font-size: 13px;
@@ -744,16 +863,10 @@ const installerHTML = `<!doctype html>
   .toggle input {
     width: 16px;
     height: 16px;
-    margin: 1px 0 0;
+    margin: 0;
     accent-color: var(--accent);
     cursor: pointer;
     flex-shrink: 0;
-  }
-  .toggle-hint {
-    display: block;
-    margin-top: 2px;
-    font-size: 12px;
-    color: var(--text-3);
   }
 
   .progress-wrap {
@@ -782,6 +895,19 @@ const installerHTML = `<!doctype html>
   }
   .status.ok { color: var(--ok); }
   .status.err { color: var(--err); }
+
+  .done-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ok);
+    margin: 0 0 4px;
+  }
+  .done-path {
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 12px;
+    color: var(--text-2);
+    word-break: break-all;
+  }
 
   .foot {
     display: flex;
@@ -819,16 +945,14 @@ const installerHTML = `<!doctype html>
 <div class="wrap">
   <div class="head">
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
-    <div>
-      <div class="title-row">
-        <h1>Установка Neeo VPN</h1>
-        <span class="ver" id="verTag">v0.5.1</span>
-      </div>
-      <div class="sub">Приложение будет зарегистрировано в Windows с ярлыками и деинсталлятором</div>
+    <div class="title-row">
+      <h1>Установка Neeo VPN</h1>
+      <span class="ver" id="verTag">v0.5.2</span>
     </div>
   </div>
 
-  <div class="card">
+  <!-- Step 1: Install Options -->
+  <div class="card" id="stepInstall">
     <label class="fld-lbl" for="dirInput">Папка установки</label>
     <div class="path-row">
       <input id="dirInput" type="text" placeholder="C:\Users\...\AppData\Local\NeeoVPN" />
@@ -840,19 +964,31 @@ const installerHTML = `<!doctype html>
         <input id="chkShortcut" type="checkbox" checked />
         <span>Создать ярлык на рабочем столе</span>
       </label>
-
       <label class="toggle">
         <input id="chkPresets" type="checkbox" checked />
-        <span>
-          Установить пресеты для РФ
-          <span class="toggle-hint">Конфиги RU-NET, RU-NET allVPN и базы GeoLite2 (Country + ASN). Подписки добавляются отдельно.</span>
-        </span>
+        <span>Установить пресеты для РФ</span>
       </label>
     </div>
 
     <div class="progress-wrap" id="progWrap">
       <div class="bar-bg"><div class="bar-fill" id="barFill"></div></div>
-      <div class="status" id="statusText">Подготовка...</div>
+      <div class="status" id="statusText">Установка...</div>
+    </div>
+  </div>
+
+  <!-- Step 2: Post-Install Preferences before Closing -->
+  <div class="card" id="stepDone" style="display:none;">
+    <div class="done-title">Установлено</div>
+    <div class="done-path" id="donePath"></div>
+    <div class="opts">
+      <label class="toggle">
+        <input id="chkPostAutoStart" type="checkbox" checked />
+        <span>Запускать вместе с загрузкой Windows</span>
+      </label>
+      <label class="toggle">
+        <input id="chkPostTray" type="checkbox" checked />
+        <span>Не закрывать приложение при закрытии окна</span>
+      </label>
     </div>
   </div>
 
@@ -861,11 +997,13 @@ const installerHTML = `<!doctype html>
     <button class="btn" id="installBtn" onclick="doInstall()">Установить</button>
   </div>
   <div class="foot" id="footDone" style="display:none;">
-    <button class="btn" onclick="doClose()">Закрыть</button>
+    <button class="btn" id="finishBtn" onclick="doFinishAndClose()">Закрыть</button>
   </div>
 </div>
 
 <script>
+let installedDir = '';
+
 fetch('/api/defaults').then(r=>r.json()).then(d => {
   document.getElementById('dirInput').value = d.default_dir || '';
   if (d.version) document.getElementById('verTag').textContent = 'v' + d.version;
@@ -889,7 +1027,7 @@ async function doInstall() {
   document.getElementById('browseBtn').disabled = true;
   wrap.style.display = 'block';
   st.className = 'status';
-  st.textContent = 'Установка Neeo VPN...';
+  st.textContent = 'Установка...';
   fill.style.width = '55%';
 
   try {
@@ -901,12 +1039,14 @@ async function doInstall() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ошибка установки');
     if (data.elevated) {
-      st.textContent = 'Продолжение установки с правами администратора...';
+      st.textContent = 'Запуск с правами администратора...';
       return;
     }
+    installedDir = data.dir;
     fill.style.width = '100%';
-    st.className = 'status ok';
-    st.textContent = 'Установлено в ' + data.dir;
+    document.getElementById('donePath').textContent = installedDir;
+    document.getElementById('stepInstall').style.display = 'none';
+    document.getElementById('stepDone').style.display = 'block';
     document.getElementById('footPre').style.display = 'none';
     document.getElementById('footDone').style.display = 'flex';
   } catch (e) {
@@ -915,6 +1055,24 @@ async function doInstall() {
     st.textContent = 'Ошибка: ' + e.message;
     btn.disabled = false;
     document.getElementById('browseBtn').disabled = false;
+  }
+}
+
+async function doFinishAndClose() {
+  const btn = document.getElementById('finishBtn');
+  btn.disabled = true;
+  try {
+    await fetch('/api/post-install', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        dir: installedDir,
+        auto_start: document.getElementById('chkPostAutoStart').checked,
+        minimize_to_tray: document.getElementById('chkPostTray').checked
+      })
+    });
+  } catch (_) {
+    await fetch('/api/close');
   }
 }
 

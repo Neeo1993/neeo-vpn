@@ -24,7 +24,7 @@ import (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.5.1"
+const AppVersion = "0.5.2"
 
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
@@ -75,6 +75,7 @@ type UserConfig struct {
 	AutoStart            bool            `json:"auto_start"`
 	MinimizeToTray       bool            `json:"minimize_to_tray"`
 	AutoCheckUpdates     bool            `json:"auto_check_updates"`
+	UpdateCheckInterval  string          `json:"update_check_interval,omitempty"` // "daily" (default), "weekly", "monthly"
 	CountryMMDBURL       string          `json:"country_mmdb_url,omitempty"`
 	ASNMMDBURL           string          `json:"asn_mmdb_url,omitempty"`
 	Modules              []ModuleEntry   `json:"modules"`
@@ -129,9 +130,10 @@ type Manager struct {
 	logCleanupDays   int
 	updateInfo       UpdateInfo
 	updateLoopStop   context.CancelFunc
-	updateLoopOn     bool
+	updateLoopKey    string
 	onThemeSync      func(theme string)
 	onStatusSync     func(st engine.StatusSnapshot, cfg UserConfig)
+	onAppExit        func()
 }
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
@@ -158,15 +160,17 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			SubRefreshHours:  24,
 			GeoRefreshHours:  24,
 			LogRetentionDays: 7,
-			DefaultPingMode:  "tcp",
-			MinimizeToTray:   true,
-			AutoCheckUpdates: true,
+			DefaultPingMode:     "tcp",
+			MinimizeToTray:      true,
+			AutoCheckUpdates:    true,
+			UpdateCheckInterval: "daily",
 		},
 		updateInfo: UpdateInfo{
 			CurrentVersion: AppVersion,
 		},
 	}
 	_ = m.loadConfig()
+	m.loadNodesCache()
 	m.mu.Lock()
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
@@ -225,6 +229,13 @@ func (m *Manager) SetStatusCallback(fn func(st engine.StatusSnapshot, cfg UserCo
 	m.mu.Unlock()
 }
 
+// SetExitCallback registers a clean application exit trigger (used by self-update).
+func (m *Manager) SetExitCallback(fn func()) {
+	m.mu.Lock()
+	m.onAppExit = fn
+	m.mu.Unlock()
+}
+
 func (m *Manager) notifyStatus() {
 	m.mu.Lock()
 	cb := m.onStatusSync
@@ -262,8 +273,59 @@ func (m *Manager) Close() {
 	if m.updateLoopStop != nil {
 		m.updateLoopStop()
 		m.updateLoopStop = nil
-		m.updateLoopOn = false
+		m.updateLoopKey = ""
 	}
+}
+
+func (m *Manager) nodesCacheFilePath() string {
+	return filepath.Join(m.dataDir, "nodes_cache.json")
+}
+
+func (m *Manager) loadNodesCache() {
+	data, err := os.ReadFile(m.nodesCacheFilePath())
+	if err == nil && len(data) > 0 {
+		var cached []*subparser.Node
+		if json.Unmarshal(data, &cached) == nil && len(cached) > 0 {
+			m.mu.Lock()
+			m.nodes = cached
+			m.mu.Unlock()
+			return
+		}
+	}
+	// Fallback: parse any saved manual node URIs so they appear immediately without network fetch
+	cfg := m.GetConfig()
+	if len(cfg.ManualNodeURIs) == 0 {
+		return
+	}
+	var manual []*subparser.Node
+	seen := map[string]bool{}
+	for _, rawURI := range cfg.ManualNodeURIs {
+		rawURI = strings.TrimSpace(rawURI)
+		if rawURI == "" {
+			continue
+		}
+		if node, err := subparser.ParseNodeURI(rawURI); err == nil && !seen[node.ID] {
+			seen[node.ID] = true
+			manual = append(manual, node)
+		}
+	}
+	if len(manual) > 0 {
+		m.mu.Lock()
+		m.nodes = manual
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) saveNodesCacheLocked() {
+	data, err := json.MarshalIndent(m.nodes, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := m.nodesCacheFilePath() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, m.nodesCacheFilePath())
 }
 
 func (m *Manager) configFilePath() string {
@@ -308,6 +370,7 @@ func (m *Manager) loadConfig() error {
 		cfg.Theme = "light"
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
+	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 
 	// Seamless migration from legacy single ConfSource/ConfRawCache to multi-config list.
 	migrated := false
@@ -383,6 +446,7 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 		cfg.Theme = "light"
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
+	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 	if cfg.ConfRefreshHours < 0 {
 		cfg.ConfRefreshHours = 0
 	}
@@ -967,6 +1031,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	m.mu.Lock()
 	m.nodes = allNodes
 	m.lastWarnings = warnings
+	m.saveNodesCacheLocked()
 	m.mu.Unlock()
 
 	if len(allNodes) == 0 {
@@ -1126,14 +1191,19 @@ func (m *Manager) syncSchedulersLocked() {
 		}
 	}
 
-	// 4. Periodic GitHub Releases update check (enabled by default; checks shortly after start + every 12h)
-	if m.cfg.AutoCheckUpdates != m.updateLoopOn {
+	// 4. Periodic GitHub Releases update check (enabled by default; daily / weekly / monthly)
+	wantUpdateKey := "off"
+	if m.cfg.AutoCheckUpdates {
+		wantUpdateKey = normalizeUpdateInterval(m.cfg.UpdateCheckInterval)
+	}
+	if wantUpdateKey != m.updateLoopKey {
 		if m.updateLoopStop != nil {
 			m.updateLoopStop()
 			m.updateLoopStop = nil
 		}
-		m.updateLoopOn = m.cfg.AutoCheckUpdates
-		if m.cfg.AutoCheckUpdates {
+		m.updateLoopKey = wantUpdateKey
+		if wantUpdateKey != "off" {
+			period := updateIntervalDuration(wantUpdateKey)
 			loopCtx, cancel := context.WithCancel(context.Background())
 			m.updateLoopStop = cancel
 			go func() {
@@ -1145,7 +1215,7 @@ func (m *Manager) syncSchedulersLocked() {
 				case <-initial.C:
 					m.CheckForUpdates(loopCtx)
 				}
-				ticker := time.NewTicker(12 * time.Hour)
+				ticker := time.NewTicker(period)
 				defer ticker.Stop()
 				for {
 					select {

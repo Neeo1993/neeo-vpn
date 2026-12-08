@@ -3,9 +3,12 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,11 +19,14 @@ const (
 	ReleasesLatestAPIURL = "https://api.github.com/repos/Neeo1993/neeo-vpn/releases/latest"
 	// ReleasesPageURL is the fallback human-readable releases page.
 	ReleasesPageURL = "https://github.com/Neeo1993/neeo-vpn/releases"
+	// RepoPageURL is the main GitHub repository page.
+	RepoPageURL = "https://github.com/Neeo1993/neeo-vpn"
 )
 
 // UpdateInfo describes the latest release check state exposed to the UI.
 type UpdateInfo struct {
 	Checking       bool   `json:"checking"`
+	Applying       bool   `json:"applying"`
 	Available      bool   `json:"available"`
 	CurrentVersion string `json:"current_version"`
 	LatestVersion  string `json:"latest_version,omitempty"`
@@ -40,6 +46,28 @@ type githubReleaseResp struct {
 	} `json:"assets"`
 }
 
+func normalizeUpdateInterval(interval string) string {
+	switch strings.ToLower(strings.TrimSpace(interval)) {
+	case "weekly":
+		return "weekly"
+	case "monthly":
+		return "monthly"
+	default:
+		return "daily"
+	}
+}
+
+func updateIntervalDuration(interval string) time.Duration {
+	switch normalizeUpdateInterval(interval) {
+	case "weekly":
+		return 7 * 24 * time.Hour
+	case "monthly":
+		return 30 * 24 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
+}
+
 // GetUpdateInfo returns a snapshot of the last update check result.
 func (m *Manager) GetUpdateInfo() UpdateInfo {
 	m.mu.Lock()
@@ -54,6 +82,11 @@ func (m *Manager) GetUpdateInfo() UpdateInfo {
 // CheckForUpdates queries GitHub's latest release API and updates cached UpdateInfo.
 func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
 	m.mu.Lock()
+	if m.updateInfo.Applying {
+		info := m.updateInfo
+		m.mu.Unlock()
+		return info
+	}
 	m.updateInfo.Checking = true
 	m.updateInfo.CurrentVersion = AppVersion
 	m.updateInfo.Error = ""
@@ -72,6 +105,138 @@ func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
 		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("update available: v%s (current v%s)", info.LatestVersion, info.CurrentVersion))
 	}
 	return info
+}
+
+// ApplyUpdate downloads the latest neeo-vpn-setup.exe release asset, stops the VPN tunnel,
+// launches silent in-place update (--update-dir), and terminates the current app so the installer
+// replaces binaries and relaunches the new version automatically.
+func (m *Manager) ApplyUpdate(ctx context.Context) error {
+	info := m.GetUpdateInfo()
+	if info.Applying {
+		return errors.New("обновление уже выполняется")
+	}
+	if !info.Available || info.DownloadURL == "" {
+		info = m.CheckForUpdates(ctx)
+	}
+	if info.Error != "" {
+		return errors.New(info.Error)
+	}
+	if !info.Available {
+		return errors.New("установлена последняя версия")
+	}
+	if info.DownloadURL == "" {
+		return errors.New("в релизе не найден файл установщика")
+	}
+
+	m.mu.Lock()
+	m.updateInfo.Applying = true
+	m.updateInfo.Error = ""
+	exitCB := m.onAppExit
+	m.mu.Unlock()
+
+	clearApplying := func(errMsg string) {
+		m.mu.Lock()
+		m.updateInfo.Applying = false
+		m.updateInfo.Error = errMsg
+		m.mu.Unlock()
+	}
+
+	safeVer := strings.Map(func(r rune) rune {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' {
+			return r
+		}
+		return '_'
+	}, info.LatestVersion)
+	if safeVer == "" {
+		safeVer = "latest"
+	}
+
+	dstPath := filepath.Join(os.TempDir(), fmt.Sprintf("neeo-vpn-update-%s.exe", safeVer))
+	m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("downloading update v%s from %s", info.LatestVersion, info.DownloadURL))
+
+	if err := downloadInstallerBinary(ctx, nil, info.DownloadURL, dstPath); err != nil {
+		clearApplying(err.Error())
+		return err
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		clearApplying(err.Error())
+		return fmt.Errorf("не удалось определить путь приложения: %w", err)
+	}
+	installDir := filepath.Dir(exePath)
+
+	// Stop active VPN cleanly before handing off to the updater
+	_, _ = m.Stop()
+
+	if err := launchSelfUpdateInstaller(dstPath, installDir); err != nil {
+		clearApplying(err.Error())
+		return err
+	}
+
+	m.orch.Logs().Ingest("INFO", "updater", "installer launched in update mode; restarting application")
+	if exitCB != nil {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			exitCB()
+		}()
+	}
+	return nil
+}
+
+func downloadInstallerBinary(ctx context.Context, client *http.Client, urlStr, dstPath string) error {
+	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, urlStr, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "NeeoVPN/"+AppVersion)
+
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ошибка загрузки обновления: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ошибка загрузки обновления: HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := dstPath + ".part"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 250<<20))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("прервана загрузка обновления: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if n < 1<<20 {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("скачанный файл слишком мал (%d байт)", n)
+	}
+	// Verify Windows PE header ("MZ")
+	hdr := make([]byte, 2)
+	if rf, err := os.Open(tmpPath); err == nil {
+		_, _ = io.ReadFull(rf, hdr)
+		_ = rf.Close()
+	}
+	if hdr[0] != 'M' || hdr[1] != 'Z' {
+		_ = os.Remove(tmpPath)
+		return errors.New("скачанный файл не является корректным установщиком Windows")
+	}
+	return os.Rename(tmpPath, dstPath)
 }
 
 func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, currentVer string) UpdateInfo {

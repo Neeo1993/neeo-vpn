@@ -90,7 +90,8 @@ const (
 	idTrayStatus = 2000
 	idTrayShow   = 2001
 	idTrayToggle = 2002
-	idTrayExit   = 2003
+	idTrayAbout  = 2003
+	idTrayExit   = 2004
 
 	// Win32 icon resource IDs embedded in rsrc_windows_amd64.syso
 	resIconApp     = 1
@@ -216,10 +217,19 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		}
 	})
 
-	updateTray, stopTray := startTrayIcon(syscall.Handle(hwnd), mgr, hIconTrayOn, hIconTrayOff, func() {
+	exitApp := func() {
 		forceExit.Store(true)
 		w.Dispatch(func() { w.Terminate() })
-	})
+	}
+	mgr.SetExitCallback(exitApp)
+
+	openAbout := func() {
+		w.Dispatch(func() {
+			w.Eval("if (typeof openAboutModal === 'function') openAboutModal();")
+		})
+	}
+
+	updateTray, stopTray := startTrayIcon(syscall.Handle(hwnd), mgr, hIconTrayOn, hIconTrayOff, openAbout, exitApp)
 	defer stopTray()
 
 	mgr.SetStatusCallback(func(_ engine.StatusSnapshot, _ UserConfig) {
@@ -328,7 +338,7 @@ func setNotifyTip(nid *notifyIconDataW, tip string) {
 	copy(nid.szTip[:], u16)
 }
 
-func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff syscall.Handle, onExit func()) (updateFn func(), stopFn func()) {
+func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff syscall.Handle, onAbout func(), onExit func()) (updateFn func(), stopFn func()) {
 	if (hIconOn == 0 && hIconOff == 0) || mainHwnd == 0 {
 		return func() {}, func() {}
 	}
@@ -401,12 +411,14 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 					sStatus, _ := syscall.UTF16PtrFromString(statusLabel)
 					sToggle, _ := syscall.UTF16PtrFromString(toggleLabel)
 					sShow, _ := syscall.UTF16PtrFromString("Открыть Neeo VPN")
+					sAbout, _ := syscall.UTF16PtrFromString("О программе")
 					sExit, _ := syscall.UTF16PtrFromString("Выход")
 
 					_, _, _ = procAppendMenuW.Call(menu, mfString|mfGrayed, idTrayStatus, uintptr(unsafe.Pointer(sStatus)))
 					_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 					_, _, _ = procAppendMenuW.Call(menu, toggleFlags, idTrayToggle, uintptr(unsafe.Pointer(sToggle)))
 					_, _, _ = procAppendMenuW.Call(menu, mfString, idTrayShow, uintptr(unsafe.Pointer(sShow)))
+					_, _, _ = procAppendMenuW.Call(menu, mfString, idTrayAbout, uintptr(unsafe.Pointer(sAbout)))
 					_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 					_, _, _ = procAppendMenuW.Call(menu, mfString, idTrayExit, uintptr(unsafe.Pointer(sExit)))
 
@@ -422,6 +434,11 @@ func startTrayIcon(mainHwnd syscall.Handle, mgr *Manager, hIconOn, hIconOff sysc
 				switch uint16(wParam & 0xFFFF) {
 				case idTrayShow:
 					showMainWindow()
+				case idTrayAbout:
+					showMainWindow()
+					if onAbout != nil {
+						onAbout()
+					}
 				case idTrayToggle:
 					if trayBusy.CompareAndSwap(false, true) {
 						syncTrayVisuals()
