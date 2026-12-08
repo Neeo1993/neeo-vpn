@@ -41,10 +41,13 @@ AGENTS.local.md
 .env
 .cache/
 
-# Android build artifacts
+# Android build artifacts & signing secrets
 *.apk
 *.aab
+*.jks
+*.keystore
 android/local.properties
+android/keystore.properties
 android/.gradle/
 android/app/build/
 android/build/

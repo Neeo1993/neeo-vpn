@@ -1,7 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystoreProps = Properties()
+val keystorePropsFile = rootProject.file("keystore.properties")
+if (keystorePropsFile.isFile) {
+    keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+}
+
+val releaseStorePath = keystoreProps.getProperty("storeFile")
+    ?: System.getenv("NEEO_KEYSTORE_PATH")
+    ?: ""
+val releaseStorePassword = keystoreProps.getProperty("storePassword")
+    ?: System.getenv("NEEO_KEYSTORE_PASSWORD")
+    ?: ""
+val releaseKeyAlias = keystoreProps.getProperty("keyAlias")
+    ?: System.getenv("NEEO_KEY_ALIAS")
+    ?: ""
+val releaseKeyPassword = keystoreProps.getProperty("keyPassword")
+    ?: System.getenv("NEEO_KEY_PASSWORD")
+    ?: releaseStorePassword
+val hasReleaseSigning = releaseStorePath.isNotBlank()
+    && file(releaseStorePath).isFile
+    && releaseStorePassword.isNotBlank()
+    && releaseKeyAlias.isNotBlank()
 
 android {
     namespace = "com.neeovpn.android"
@@ -19,10 +44,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false
