@@ -31,9 +31,12 @@ var (
 	user32Win                 = syscall.NewLazyDLL("user32.dll")
 	shell32Win                = syscall.NewLazyDLL("shell32.dll")
 	dwmapi                    = syscall.NewLazyDLL("dwmapi.dll")
-	procGetModuleHandleW      = kernel32Win.NewProc("GetModuleHandleW")
-	procLoadImageW            = user32Win.NewProc("LoadImageW")
-	procGetSystemMetrics      = user32Win.NewProc("GetSystemMetrics")
+	procGetModuleHandleW         = kernel32Win.NewProc("GetModuleHandleW")
+	procCreateMutexW             = kernel32Win.NewProc("CreateMutexW")
+	procLoadImageW               = user32Win.NewProc("LoadImageW")
+	procGetSystemMetrics         = user32Win.NewProc("GetSystemMetrics")
+	procFindWindowW              = user32Win.NewProc("FindWindowW")
+	procAllowSetForegroundWindow = user32Win.NewProc("AllowSetForegroundWindow")
 	procSendMessageW          = user32Win.NewProc("SendMessageW")
 	procShowWindow            = user32Win.NewProc("ShowWindow")
 	procSetForegroundWindow   = user32Win.NewProc("SetForegroundWindow")
@@ -64,9 +67,15 @@ const (
 	wmClose                   = 0x0010
 	wmSetIcon                 = 0x0080
 	wmCommand                 = 0x0111
-	wmAppTray                 = 0x8000 + 101
-	wmAppTrayUpdate           = 0x8000 + 102
-	wmLButtonUp               = 0x0202
+	wmAppTray       = 0x8000 + 101
+	wmAppTrayUpdate = 0x8000 + 102
+	wmAppShowWindow = 0x8000 + 103
+	wmLButtonUp     = 0x0202
+
+	trayHostClassName       = "NeeoVPNTrayHost"
+	singleInstanceMutexName = `Local\NeeoVPNDesktopUI`
+	winErrAlreadyExists     = 183
+	asfwAny                 = ^uintptr(0)
 	wmLButtonDbl              = 0x0203
 	wmRButtonUp               = 0x0205
 
@@ -277,10 +286,54 @@ func (b *pipeBackend) StopVPN() error {
 	return nil
 }
 
+func acquireSingleInstanceMutex() (syscall.Handle, bool) {
+	namePtr, err := syscall.UTF16PtrFromString(singleInstanceMutexName)
+	if err != nil {
+		return 0, false
+	}
+	h, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(namePtr)))
+	if h == 0 {
+		return 0, false
+	}
+	if errno, ok := callErr.(syscall.Errno); ok && errno == winErrAlreadyExists {
+		_ = syscall.CloseHandle(syscall.Handle(h))
+		return 0, true
+	}
+	return syscall.Handle(h), false
+}
+
+func activateExistingDesktopWindow() {
+	clsPtr, err := syscall.UTF16PtrFromString(trayHostClassName)
+	if err != nil {
+		return
+	}
+	_, _, _ = procAllowSetForegroundWindow.Call(asfwAny)
+	// Retry briefly in case the primary instance is still finishing startup.
+	for i := 0; i < 10; i++ {
+		hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(clsPtr)), 0)
+		if hwnd != 0 {
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppShowWindow, 0, 0)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // LaunchDesktopWindow starts the native Windows WebView2 window and dynamic status system tray.
 // If mgr == nil, it runs in unprivileged Service Client mode proxying API calls over the protected
 // Named Pipe to NeeoVPNService (no UAC required). If mgr != nil, it runs in standalone mode.
 func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool) error {
+	hMutex, alreadyRunning := acquireSingleInstanceMutex()
+	if alreadyRunning {
+		if !startMinimized {
+			activateExistingDesktopWindow()
+		}
+		return nil
+	}
+	if hMutex != 0 {
+		defer syscall.CloseHandle(hMutex)
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("listen local ui api: %w", err)
@@ -680,7 +733,7 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 		runtime.LockOSThread()
 		hInstPtr, _, _ := procGetModuleHandleW.Call(0)
 		hInst := syscall.Handle(hInstPtr)
-		clsName, _ := syscall.UTF16PtrFromString("NeeoVPNTrayHost")
+		clsName, _ := syscall.UTF16PtrFromString(trayHostClassName)
 
 		var trayHwnd syscall.Handle
 		var nid notifyIconDataW
@@ -706,6 +759,9 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 
 		wndProc := syscall.NewCallback(func(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 			switch msg {
+			case wmAppShowWindow:
+				showMainWindow()
+				return 0
 			case wmAppTrayUpdate:
 				syncTrayVisuals()
 				return 0
