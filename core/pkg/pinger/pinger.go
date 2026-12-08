@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ type Result struct {
 }
 
 // PingAll tests all provided nodes concurrently using the requested mode (tcp, icmp, connect).
+// Hostnames are pre-resolved once before timing so DNS latency and IPv6 fallback delays do not
+// artificially inflate measured TCP/TLS round-trip times.
 func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrency int) []Result {
 	if concurrency <= 0 {
 		concurrency = 6
@@ -40,6 +43,9 @@ func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrenc
 	if mode == "" {
 		mode = ModeTCP
 	}
+
+	resolved := preResolveHosts(ctx, nodes)
+
 	results := make([]Result, len(nodes))
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
@@ -58,7 +64,7 @@ func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrenc
 				results[idx] = Result{NodeID: node.ID, Mode: mode, DelayMs: -1, Error: "cancelled"}
 				return
 			}
-			results[idx] = PingNode(ctx, node, mode)
+			results[idx] = pingNodeWithResolvedIP(ctx, node, mode, resolved[node.Server])
 		}(i, n)
 	}
 	wg.Wait()
@@ -67,16 +73,85 @@ func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrenc
 
 // PingNode measures latency to a single node using TCP, ICMP, or TLS/CONNECT handshake.
 func PingNode(ctx context.Context, node *subparser.Node, mode Mode) Result {
+	if node == nil || node.Server == "" {
+		return Result{Mode: mode, DelayMs: -1, Error: "invalid node"}
+	}
+	ip := resolveHostIP(ctx, node.Server)
+	return pingNodeWithResolvedIP(ctx, node, mode, ip)
+}
+
+func preResolveHosts(ctx context.Context, nodes []*subparser.Node) map[string]string {
+	unique := map[string]struct{}{}
+	for _, n := range nodes {
+		if n != nil && strings.TrimSpace(n.Server) != "" {
+			unique[strings.TrimSpace(n.Server)] = struct{}{}
+		}
+	}
+	out := make(map[string]string, len(unique))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for host := range unique {
+		wg.Add(1)
+		go func(h string) {
+			defer wg.Done()
+			ip := resolveHostIP(ctx, h)
+			mu.Lock()
+			out[h] = ip
+			mu.Unlock()
+		}(host)
+	}
+	wg.Wait()
+	return out
+}
+
+// resolveHostIP resolves host to a concrete IP address (preferring IPv4 to avoid Happy Eyeballs
+// IPv6 timeout inflation on mobile/ISP networks). Returns "" if resolution fails.
+func resolveHostIP(ctx context.Context, host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	if ips, err := net.DefaultResolver.LookupIP(rCtx, "ip4", host); err == nil && len(ips) > 0 {
+		return ips[0].String()
+	}
+	if ips, err := net.DefaultResolver.LookupIP(rCtx, "ip6", host); err == nil && len(ips) > 0 {
+		return ips[0].String()
+	}
+	return ""
+}
+
+func dialNetworkForIP(ip string) string {
+	parsed := net.ParseIP(ip)
+	if parsed != nil && parsed.To4() != nil {
+		return "tcp4"
+	}
+	if parsed != nil {
+		return "tcp6"
+	}
+	return "tcp"
+}
+
+func pingNodeWithResolvedIP(ctx context.Context, node *subparser.Node, mode Mode, resolvedIP string) Result {
 	res := Result{NodeID: node.ID, Mode: mode, DelayMs: -1}
 	if node == nil || node.Server == "" {
 		res.Error = "invalid node"
 		return res
 	}
 
+	targetHost := resolvedIP
+	if targetHost == "" {
+		targetHost = node.Server
+	}
 	timeout := 4 * time.Second
+
 	switch mode {
 	case ModeICMP:
-		ms, err := pingICMP(ctx, node.Server)
+		ms, err := pingICMP(ctx, targetHost)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -85,7 +160,7 @@ func PingNode(ctx context.Context, node *subparser.Node, mode Mode) Result {
 		return res
 
 	case ModeConnect:
-		ms, err := pingConnect(ctx, node, timeout)
+		ms, err := pingConnect(ctx, node, targetHost, timeout)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -94,14 +169,15 @@ func PingNode(ctx context.Context, node *subparser.Node, mode Mode) Result {
 		return res
 
 	default: // ModeTCP
-		addr := net.JoinHostPort(node.Server, strconv.Itoa(int(node.Port)))
-		start := time.Now()
+		addr := net.JoinHostPort(targetHost, strconv.Itoa(int(node.Port)))
+		netProto := dialNetworkForIP(targetHost)
 		d := net.Dialer{Timeout: timeout}
-		conn, err := d.DialContext(ctx, "tcp", addr)
+		start := time.Now()
+		conn, err := d.DialContext(ctx, netProto, addr)
 		if err != nil {
-			// Fallback to UDP reachability check for QUIC-only protocols like Hysteria2/TUIC
+			// Fallback to ICMP reachability check for QUIC/UDP-only protocols like Hysteria2/TUIC/WireGuard
 			if node.Protocol == subparser.ProtocolHysteria2 || node.Protocol == subparser.ProtocolTUIC || node.Protocol == subparser.ProtocolWireGuard {
-				if ms, ierr := pingICMP(ctx, node.Server); ierr == nil {
+				if ms, ierr := pingICMP(ctx, targetHost); ierr == nil {
 					res.DelayMs = ms
 					return res
 				}
@@ -109,34 +185,41 @@ func PingNode(ctx context.Context, node *subparser.Node, mode Mode) Result {
 			res.Error = err.Error()
 			return res
 		}
+		elapsed := max1(int(time.Since(start).Milliseconds()))
 		_ = conn.Close()
-		res.DelayMs = max1(int(time.Since(start).Milliseconds()))
+		res.DelayMs = elapsed
 		return res
 	}
 }
 
-func pingConnect(ctx context.Context, node *subparser.Node, timeout time.Duration) (int, error) {
-	addr := net.JoinHostPort(node.Server, strconv.Itoa(int(node.Port)))
-	start := time.Now()
+func pingConnect(ctx context.Context, node *subparser.Node, targetHost string, timeout time.Duration) (int, error) {
+	addr := net.JoinHostPort(targetHost, strconv.Itoa(int(node.Port)))
+	netProto := dialNetworkForIP(targetHost)
+	d := net.Dialer{Timeout: timeout}
 
 	// For QUIC-only nodes (Hysteria2 / TUIC / Naive QUIC), measure TLS over TCP:443 or ICMP as fallback.
 	if node.Protocol == subparser.ProtocolHysteria2 || node.Protocol == subparser.ProtocolTUIC ||
 		(node.Protocol == subparser.ProtocolNaive && node.Naive != nil && node.Naive.Network == "quic") {
-		d := net.Dialer{Timeout: timeout}
 		sni := node.TLS.ServerName
 		if sni == "" {
 			sni = node.Server
 		}
 		tlsCfg := &tls.Config{ServerName: sni, InsecureSkipVerify: true}
-		conn, err := tls.DialWithDialer(&d, "tcp", net.JoinHostPort(node.Server, "443"), tlsCfg)
+		start := time.Now()
+		rawConn, err := d.DialContext(ctx, netProto, net.JoinHostPort(targetHost, "443"))
 		if err == nil {
-			_ = conn.Close()
-			return max1(int(time.Since(start).Milliseconds())), nil
+			tlsConn := tls.Client(rawConn, tlsCfg)
+			_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+			if hErr := tlsConn.HandshakeContext(ctx); hErr == nil {
+				elapsed := max1(int(time.Since(start).Milliseconds()))
+				_ = tlsConn.Close()
+				return elapsed, nil
+			}
+			_ = tlsConn.Close()
 		}
-		return pingICMP(ctx, node.Server)
+		return pingICMP(ctx, targetHost)
 	}
 
-	d := net.Dialer{Timeout: timeout}
 	if node.TLS.Enabled || node.Protocol == subparser.ProtocolNaive || node.Protocol == subparser.ProtocolTrojan {
 		sni := node.TLS.ServerName
 		if sni == "" {
@@ -149,20 +232,30 @@ func pingConnect(ctx context.Context, node *subparser.Node, timeout time.Duratio
 		if len(node.TLS.ALPN) > 0 {
 			tlsCfg.NextProtos = node.TLS.ALPN
 		}
-		conn, err := tls.DialWithDialer(&d, "tcp", addr, tlsCfg)
+		start := time.Now()
+		rawConn, err := d.DialContext(ctx, netProto, addr)
 		if err != nil {
 			return -1, err
 		}
-		_ = conn.Close()
-		return max1(int(time.Since(start).Milliseconds())), nil
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		_ = tlsConn.SetDeadline(time.Now().Add(timeout))
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = tlsConn.Close()
+			return -1, err
+		}
+		elapsed := max1(int(time.Since(start).Milliseconds()))
+		_ = tlsConn.Close()
+		return elapsed, nil
 	}
 
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	start := time.Now()
+	conn, err := d.DialContext(ctx, netProto, addr)
 	if err != nil {
 		return -1, err
 	}
+	elapsed := max1(int(time.Since(start).Milliseconds()))
 	_ = conn.Close()
-	return max1(int(time.Since(start).Milliseconds())), nil
+	return elapsed, nil
 }
 
 var icmpTimeRegex = regexp.MustCompile(`(?i)(?:time|время|zeit|temps)\s*[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:ms|мс)`)

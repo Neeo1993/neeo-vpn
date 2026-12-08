@@ -145,6 +145,8 @@ FINAL,PROXY
 		Merged:          confparser.Merge(base, nil),
 		AndroidMode:     true,
 		SystemDNSServer: "77.88.8.8",
+		ClashAPIAddr:    "127.0.0.1:9090",
+		CacheFilePath:   "/data/user/0/com.neeovpn.android/files/data/cache.db",
 		SplitTunnel: SplitTunnelConfig{
 			Mode:         SplitTunnelExclude,
 			ProcessNames: []string{"com.whatsapp", "ru.sberbankmobile"},
@@ -152,6 +154,12 @@ FINAL,PROXY
 	})
 	if err != nil {
 		t.Fatalf("Compile AndroidMode failed: %v", err)
+	}
+
+	exp := plan.SingBoxConfig["experimental"].(map[string]any)
+	cf := exp["cache_file"].(map[string]any)
+	if cf["enabled"] != true || cf["path"] != "/data/user/0/com.neeovpn.android/files/data/cache.db" {
+		t.Fatalf("expected writable cache_file path in experimental, got %#v", cf)
 	}
 
 	inbounds := plan.SingBoxConfig["inbounds"].([]any)

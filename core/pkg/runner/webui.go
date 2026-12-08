@@ -243,14 +243,15 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			return
 		}
 		var req struct {
-			Mode string `json:"mode"`
+			Mode    string   `json:"mode"`
+			NodeIDs []string `json:"node_ids,omitempty"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		mode := pinger.Mode(req.Mode)
 		if mode == "" {
 			mode = pinger.ModeTCP
 		}
-		results := mgr.PingNodes(r.Context(), mode)
+		results := mgr.PingNodesByIDs(r.Context(), mode, req.NodeIDs)
 		writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "results": results})
 	})
 
@@ -371,15 +372,6 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
-	})
-
-	mux.HandleFunc("/api/android/vpn-settings", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		ok := mgr.OpenAndroidVPNSettings()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": ok})
 	})
 
 	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
@@ -851,7 +843,33 @@ const desktopAppHTML = `<!doctype html>
   .tag.reject, .tag.err { background: var(--err-soft); color: var(--err-ink); border-color: rgba(220, 38, 38, 0.24); }
   .tag.warn { background: var(--warn-soft); color: var(--warn-ink); border-color: rgba(217, 119, 6, 0.24); }
 
-  /* Clean list rows (Servers & Configs) */
+  /* Clean list rows & grouped servers */
+  .node-groups { display: flex; flex-direction: column; gap: 12px; }
+  .node-group {
+    border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; background: var(--surface);
+  }
+  .node-group-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; background: var(--raised);
+    border-bottom: 1px solid var(--border);
+  }
+  .node-group-title {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+    font-size: 12.5px; font-weight: 600; color: var(--text-2);
+  }
+  .node-group-title span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-group .list { border: none; border-radius: 0; }
+  .node-ping-btn {
+    width: 26px; height: 26px; padding: 0; border-radius: 6px;
+    border: 1px solid transparent; background: transparent;
+    color: var(--muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .node-ping-btn:hover { background: var(--raised); border-color: var(--border); color: var(--text); }
+  .node-ping-btn:disabled { opacity: 0.4; cursor: default; }
+
   .list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
   .list-row {
     display: flex; align-items: center; gap: 12px;
@@ -1229,7 +1247,7 @@ const desktopAppHTML = `<!doctype html>
               <button class="btn ghost sm" onclick="go('servers')">Управление</button>
             </div>
           </div>
-          <div id="homeNodes" class="list"></div>
+          <div id="homeNodes" class="node-groups"></div>
         </div>
       </div>
     </section>
@@ -1272,7 +1290,7 @@ const desktopAppHTML = `<!doctype html>
           </div>
         </div>
 
-        <div id="serversGrid" class="list"></div>
+        <div id="serversGrid" class="node-groups"></div>
       </div>
     </section>
 
@@ -1668,13 +1686,6 @@ const desktopAppHTML = `<!doctype html>
             <div class="setting-label">Kill Switch (экспериментально)</div>
             <label class="check-row"><input type="checkbox" id="killSwitch" /> <span>Включить</span></label>
           </div>
-          <div class="setting-row" id="killSwitchAndroidRow" style="display:none;">
-            <div>
-              <div class="setting-label">Kill Switch (системный Android)</div>
-              <div class="setting-desc">Настраивается в системе: включите «Постоянный VPN» и «Блокировать подключения без VPN»</div>
-            </div>
-            <button class="btn sec sm" onclick="openAndroidVpnSettings()">Настройки VPN Android</button>
-          </div>
         </div>
 
         <!-- Diagnostics -->
@@ -1944,15 +1955,6 @@ function applyPlatformUI(platform) {
     : 'steam.exe\ndiscord.exe\nqbittorrent.exe';
   document.getElementById('pickAppsBtn').style.display = isAndroid ? 'inline-flex' : 'none';
   document.getElementById('killSwitchDesktopRow').style.display = isAndroid ? 'none' : '';
-  document.getElementById('killSwitchAndroidRow').style.display = isAndroid ? '' : 'none';
-}
-
-async function openAndroidVpnSettings() {
-  try {
-    await api('/api/android/vpn-settings', 'POST');
-  } catch (e) {
-    toast('Ошибка: ' + e.message);
-  }
 }
 
 async function openAppsPickerModal() {
@@ -2184,7 +2186,34 @@ async function setRoutingMode(mode) {
 }
 
 /* ---------- SERVERS ---------- */
+let renderedNodeGroups = [];
+let pingPending = {};
+
+function getNodeGroupName(n) {
+  if (!n) return 'Подписка';
+  if ((n.protocol || '').toLowerCase() === 'naive') return 'Naive';
+  const g = (n.group || '').trim();
+  return g || 'Подписка';
+}
+
+function buildNodeGroups(nodes) {
+  const map = new Map();
+  for (const n of (nodes || [])) {
+    const g = getNodeGroupName(n);
+    if (!map.has(g)) map.set(g, []);
+    map.get(g).push(n);
+  }
+  const names = Array.from(map.keys());
+  // Keep subscription groups in original order; place "Naive" and "Ручные серверы" neatly after them.
+  const regular = names.filter(g => g !== 'Naive' && g !== 'Ручные серверы');
+  const ordered = [...regular];
+  if (map.has('Naive')) ordered.push('Naive');
+  if (map.has('Ручные серверы')) ordered.push('Ручные серверы');
+  return ordered.map(name => ({ name, nodes: map.get(name) }));
+}
+
 function renderPingTag(nodeId) {
+  if (pingPending[nodeId]) return '<span class="tag mono">...</span>';
   const p = pingResults[nodeId];
   if (!p) return '';
   if (p.delay_ms < 0) return '<span class="tag err mono">timeout</span>';
@@ -2193,40 +2222,96 @@ function renderPingTag(nodeId) {
 }
 
 function renderNodes(nodes, activeId) {
-  const html = !nodes.length
-    ? '<div class="empty">Серверы не добавлены. Укажите подписку или ручной узел в разделе «Серверы» и нажмите «Обновить».</div>'
-    : nodes.map(n => {
-        const active = n.id === activeId;
-        const protoTag = n.requires_xray
-          ? '<span class="tag proxy">VLESS XHTTP</span>'
-          : '<span class="tag">' + esc(n.protocol.toUpperCase()) + '</span>';
-        return '<div class="list-row clickable ' + (active ? 'selected' : '') + '" onclick="selectNode(\'' + esc(n.id) + '\',\'' + esc(n.name).replace(/'/g,'') + '\')">'
-          + '<span class="radio-dot ' + (active ? 'on' : '') + '"></span>'
-          + '<div class="list-main">'
-          + '<div class="list-title"><span>' + esc(n.name) + '</span>' + protoTag + '</div>'
-          + '<div class="list-meta mono">' + esc(n.server) + ':' + n.port + ' · ' + esc(n.transport?.type || 'tcp') + '</div>'
-          + '</div>'
-          + '<div class="row">' + renderPingTag(n.id) + '</div>'
-          + '</div>';
-      }).join('');
+  if (!nodes || !nodes.length) {
+    renderedNodeGroups = [];
+    const empty = '<div class="list"><div class="empty">Серверы не добавлены. Укажите подписку или ручной узел в разделе «Серверы» и нажмите «Обновить».</div></div>';
+    document.getElementById('homeNodes').innerHTML = empty;
+    document.getElementById('serversGrid').innerHTML = empty;
+    return;
+  }
+
+  renderedNodeGroups = buildNodeGroups(nodes);
+  const pingIcon = '<svg class="ic" style="width:14px;height:14px;flex:0 0 14px;" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+
+  const html = renderedNodeGroups.map((grp, gIdx) => {
+    const groupBusy = grp.nodes.every(n => !!pingPending[n.id]);
+    const rowsHtml = grp.nodes.map(n => {
+      const active = n.id === activeId;
+      const protoTag = n.requires_xray
+        ? '<span class="tag proxy">VLESS XHTTP</span>'
+        : '<span class="tag">' + esc(n.protocol.toUpperCase()) + '</span>';
+      const idAttr = esc(n.id);
+      const safeName = esc(n.name).replace(/'/g, '');
+      const busy = !!pingPending[n.id];
+      return '<div class="list-row clickable ' + (active ? 'selected' : '') + '" onclick="selectNode(\'' + idAttr + '\',\'' + safeName + '\')">'
+        + '<span class="radio-dot ' + (active ? 'on' : '') + '"></span>'
+        + '<div class="list-main">'
+        + '<div class="list-title"><span>' + esc(n.name) + '</span>' + protoTag + '</div>'
+        + '<div class="list-meta mono">' + esc(n.server) + ':' + n.port + ' · ' + esc(n.transport?.type || 'tcp') + '</div>'
+        + '</div>'
+        + '<div class="row" style="gap:6px; flex-wrap:nowrap;">'
+        + renderPingTag(n.id)
+        + '<button type="button" class="node-ping-btn" title="Проверить пинг сервера" aria-label="Проверить пинг сервера" ' + (busy ? 'disabled ' : '') + 'onclick="event.stopPropagation(); runPingNode(\'' + idAttr + '\')">' + pingIcon + '</button>'
+        + '</div>'
+        + '</div>';
+    }).join('');
+
+    return '<div class="node-group">'
+      + '<div class="node-group-head">'
+      + '<div class="node-group-title"><span>' + esc(grp.name) + '</span><span class="tag mono">' + grp.nodes.length + '</span></div>'
+      + '<button type="button" class="btn ghost sm" ' + (groupBusy ? 'disabled ' : '') + 'onclick="event.stopPropagation(); runPingGroup(' + gIdx + ')">'
+      + pingIcon + '<span>' + (groupBusy ? 'Проверка...' : 'Пинг группы') + '</span>'
+      + '</button>'
+      + '</div>'
+      + '<div class="list">' + rowsHtml + '</div>'
+      + '</div>';
+  }).join('');
+
   document.getElementById('homeNodes').innerHTML = html;
   document.getElementById('serversGrid').innerHTML = html;
 }
 
-async function runPing(forceMode) {
-  const mode = forceMode || document.getElementById('pingMode').value || 'tcp';
-  const btn = document.getElementById('pingAllBtn');
+function activePingMode(forceMode) {
+  if (forceMode) return forceMode;
+  const sel = document.getElementById('pingMode');
+  if (sel && sel.value) return sel.value;
+  return (appState && appState.config && appState.config.default_ping_mode) || 'tcp';
+}
+
+async function runPing(forceMode, nodeIds, label) {
+  const mode = activePingMode(forceMode);
+  const allNodes = (appState && appState.nodes) || [];
+  const targetIds = (nodeIds && nodeIds.length) ? nodeIds : allNodes.map(n => n.id);
+  const isAll = !nodeIds || !nodeIds.length;
+  const btn = isAll ? document.getElementById('pingAllBtn') : null;
   if (btn) { btn.disabled = true; btn.textContent = 'Проверка...'; }
+  targetIds.forEach(id => { pingPending[id] = true; });
+  renderNodes(allNodes, appState?.config?.active_node_id);
   try {
-    const res = await api('/api/ping', 'POST', { mode });
+    const body = isAll ? { mode } : { mode, node_ids: targetIds };
+    const res = await api('/api/ping', 'POST', body);
     (res.results || []).forEach(r => { pingResults[r.node_id] = r; });
-    renderNodes(appState?.nodes || [], appState?.config?.active_node_id);
-    toast('Пинг (' + mode.toUpperCase() + ') завершён');
+    const suffix = label ? (' · ' + label) : '';
+    toast('Пинг (' + mode.toUpperCase() + suffix + ') завершён');
   } catch (e) {
     toast('Ошибка пинга: ' + e.message);
   } finally {
+    targetIds.forEach(id => { delete pingPending[id]; });
+    renderNodes(appState?.nodes || [], appState?.config?.active_node_id);
     if (btn) { btn.disabled = false; btn.textContent = 'Проверить все'; }
   }
+}
+
+async function runPingNode(nodeId) {
+  if (!nodeId) return;
+  const node = ((appState && appState.nodes) || []).find(n => n.id === nodeId);
+  await runPing(null, [nodeId], node ? node.name : '');
+}
+
+async function runPingGroup(groupIdx) {
+  const grp = renderedNodeGroups[groupIdx];
+  if (!grp || !grp.nodes || !grp.nodes.length) return;
+  await runPing(null, grp.nodes.map(n => n.id), grp.name);
 }
 
 async function saveAndRefreshNodes() {

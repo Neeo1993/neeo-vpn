@@ -49,6 +49,7 @@ type CompileInput struct {
 	ASNRuleSetPaths   map[string]string // numeric ASN (e.g. "13335") -> local rule-set path
 	XrayBridgePort    uint16            // local ephemeral port used only when ActiveNode.RequiresXray == true
 	ClashAPIAddr      string            // e.g. "127.0.0.1:9090" for live connections/stats telemetry
+	CacheFilePath     string            // writable path for sing-box cache.db (critical on Android where cwd is read-only "/")
 	TunInterfaceName  string            // e.g. "NeeoTUN"
 	DebugMode         bool              // enables debug log level in both sing-box and xray-core
 	AndroidMode       bool              // enables Android VpnService TUN stack (gvisor), package split-tunneling, and ISP DNS fallback
@@ -174,12 +175,20 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		"route": routeConfig,
 	}
 
+	experimental := map[string]any{}
 	if in.ClashAPIAddr != "" {
-		sb["experimental"] = map[string]any{
-			"clash_api": map[string]any{
-				"external_controller": in.ClashAPIAddr,
-			},
+		experimental["clash_api"] = map[string]any{
+			"external_controller": in.ClashAPIAddr,
 		}
+	}
+	if in.CacheFilePath != "" {
+		experimental["cache_file"] = map[string]any{
+			"enabled": true,
+			"path":    in.CacheFilePath,
+		}
+	}
+	if len(experimental) > 0 {
+		sb["experimental"] = experimental
 	}
 
 	plan.SingBoxConfig = sb

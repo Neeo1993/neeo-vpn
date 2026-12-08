@@ -75,6 +75,7 @@ type WireGuardConfig struct {
 type Node struct {
 	ID           string           `json:"id"`
 	Name         string           `json:"name"`
+	Group        string           `json:"group,omitempty"`
 	Protocol     Protocol         `json:"protocol"`
 	Server       string           `json:"server"`
 	Port         uint16           `json:"port"`

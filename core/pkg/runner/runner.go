@@ -136,6 +136,7 @@ type Manager struct {
 	onAppExit        func()
 	androidMode      bool
 	androidHooks     *AndroidHooks
+	prefetching      bool
 }
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
@@ -184,6 +185,19 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 // prefetchUnloadedPresets downloads preset .conf profiles (with Source set but empty RawCache)
 // and configured GeoLite2 databases in the background on first launch so they are ready immediately.
 func (m *Manager) prefetchUnloadedPresets() {
+	m.mu.Lock()
+	if m.prefetching {
+		m.mu.Unlock()
+		return
+	}
+	m.prefetching = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.prefetching = false
+		m.mu.Unlock()
+	}()
+
 	cfg := m.GetConfig()
 	var unloadedIDs []string
 	for _, c := range cfg.Configs {
@@ -289,6 +303,16 @@ func (m *Manager) loadNodesCache() {
 	if err == nil && len(data) > 0 {
 		var cached []*subparser.Node
 		if json.Unmarshal(data, &cached) == nil && len(cached) > 0 {
+			for _, n := range cached {
+				if n == nil {
+					continue
+				}
+				if n.Protocol == subparser.ProtocolNaive {
+					n.Group = "Naive"
+				} else if strings.TrimSpace(n.Group) == "" {
+					n.Group = "Подписка"
+				}
+			}
 			m.mu.Lock()
 			m.nodes = cached
 			m.mu.Unlock()
@@ -309,6 +333,11 @@ func (m *Manager) loadNodesCache() {
 		}
 		if node, err := subparser.ParseNodeURI(rawURI); err == nil && !seen[node.ID] {
 			seen[node.ID] = true
+			if node.Protocol == subparser.ProtocolNaive {
+				node.Group = "Naive"
+			} else {
+				node.Group = "Ручные серверы"
+			}
 			manual = append(manual, node)
 		}
 	}
@@ -427,6 +456,17 @@ func deriveConfigName(src string) string {
 		return base
 	}
 	return "Мой конфиг"
+}
+
+func deriveSubscriptionGroupName(title, subURL string, idx int) string {
+	title = strings.TrimSpace(title)
+	if title != "" {
+		return title
+	}
+	if u, err := url.Parse(strings.TrimSpace(subURL)); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return fmt.Sprintf("Подписка %d", idx)
 }
 
 func normalizePingMode(mode string) string {
@@ -852,8 +892,30 @@ func (m *Manager) Nodes() []*subparser.Node {
 }
 
 // PingNodes measures latency to all currently loaded nodes using TCP, ICMP, or CONNECT.
+// PingNodes tests all loaded nodes concurrently.
 func (m *Manager) PingNodes(ctx context.Context, mode pinger.Mode) []pinger.Result {
+	return m.PingNodesByIDs(ctx, mode, nil)
+}
+
+// PingNodesByIDs tests either all loaded nodes (when nodeIDs is empty) or only the specified node IDs.
+func (m *Manager) PingNodesByIDs(ctx context.Context, mode pinger.Mode, nodeIDs []string) []pinger.Result {
 	nodes := m.Nodes()
+	if len(nodeIDs) > 0 {
+		wanted := make(map[string]bool, len(nodeIDs))
+		for _, id := range nodeIDs {
+			id = strings.TrimSpace(id)
+			if id != "" {
+				wanted[id] = true
+			}
+		}
+		var filtered []*subparser.Node
+		for _, n := range nodes {
+			if n != nil && wanted[n.ID] {
+				filtered = append(filtered, n)
+			}
+		}
+		nodes = filtered
+	}
 	return pinger.PingAll(ctx, nodes, mode, 6)
 }
 
@@ -979,11 +1041,14 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	)
 
 	client := &http.Client{Timeout: 20 * time.Second}
+	subIndex := 0
+	usedGroupCounts := map[string]int{}
 	for _, subURL := range cfg.SubscriptionURLs {
 		subURL = strings.TrimSpace(subURL)
 		if subURL == "" {
 			continue
 		}
+		subIndex++
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("subscription %s: %v", subURL, err))
@@ -1011,9 +1076,19 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 			continue
 		}
 		warnings = append(warnings, sub.Warnings...)
+		groupName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
+		usedGroupCounts[groupName]++
+		if usedGroupCounts[groupName] > 1 {
+			groupName = fmt.Sprintf("%s (%d)", groupName, usedGroupCounts[groupName])
+		}
 		for _, n := range sub.Nodes {
 			if !seenID[n.ID] {
 				seenID[n.ID] = true
+				if n.Protocol == subparser.ProtocolNaive {
+					n.Group = "Naive"
+				} else {
+					n.Group = groupName
+				}
 				allNodes = append(allNodes, n)
 			}
 		}
@@ -1031,6 +1106,11 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		}
 		if !seenID[node.ID] {
 			seenID[node.ID] = true
+			if node.Protocol == subparser.ProtocolNaive {
+				node.Group = "Naive"
+			} else {
+				node.Group = "Ручные серверы"
+			}
 			allNodes = append(allNodes, node)
 		}
 	}
@@ -1372,6 +1452,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 			RoutingMode:     mode,
 			Merged:          &confparser.MergedConfig{BaseName: string(mode)},
 			ClashAPIAddr:    cfg.ClashAPIAddr,
+			CacheFilePath:   filepath.Join(m.dataDir, "cache.db"),
 			DebugMode:       true,
 			AndroidMode:     isAndroid,
 			SystemDNSServer: sysDNS,
@@ -1551,6 +1632,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		GeoIPRuleSetPaths: geoIPPaths,
 		ASNRuleSetPaths:   asnPaths,
 		ClashAPIAddr:      cfg.ClashAPIAddr,
+		CacheFilePath:     filepath.Join(m.dataDir, "cache.db"),
 		DebugMode:         true,
 		AndroidMode:       isAndroid,
 		SystemDNSServer:   sysDNS,

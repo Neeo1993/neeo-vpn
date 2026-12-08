@@ -28,7 +28,20 @@ func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) 
 
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			if sub.Title == "" && strings.HasPrefix(strings.ToLower(line), "#profile-title:") {
+				rawTitle := strings.TrimSpace(line[len("#profile-title:"):])
+				if strings.HasPrefix(strings.ToLower(rawTitle), "base64:") {
+					if dec, err := decodeFlexibleBase64(rawTitle[7:]); err == nil {
+						sub.Title = strings.TrimSpace(string(dec))
+					}
+				} else {
+					sub.Title = rawTitle
+				}
+			}
 			continue
 		}
 		node, err := ParseNodeURI(line)

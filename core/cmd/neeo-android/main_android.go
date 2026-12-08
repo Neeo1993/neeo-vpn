@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"unsafe"
@@ -40,6 +41,10 @@ func goStartCore(cDataDir *C.char) *C.char {
 	if coreMgr != nil && coreUIURL != "" {
 		return C.CString(coreUIURL)
 	}
+
+	// Ensure working directory is writable app storage (Android default cwd "/" is read-only).
+	_ = os.MkdirAll(dataDir, 0o755)
+	_ = os.Chdir(dataDir)
 
 	mgr, err := runner.NewManager(dataDir, nil)
 	if err != nil {
