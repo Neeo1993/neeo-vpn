@@ -37,12 +37,20 @@ const (
 	RoutingModeDirect RoutingMode = "direct" // All traffic goes direct (ignores .conf)
 )
 
+// DefaultProxyDNSServers are the default DNS servers used in global PROXY mode
+// (matching the RU-NET preset config) unless customized in Settings.
+var DefaultProxyDNSServers = []string{
+	"https://dns.adguard-dns.com/dns-query",
+	"https://9.9.9.9/dns-query",
+}
+
 // CompileInput bundles everything needed to produce the runtime sing-box (+ optional xray-core) configs.
 type CompileInput struct {
 	ActiveNode        *subparser.Node
 	ServerIPs         []string // Resolved IPs of ActiveNode.Server (excluded from TUN to prevent routing loops)
 	RoutingMode       RoutingMode
 	Merged            *confparser.MergedConfig
+	ProxyDNSServers   []string // custom DNS servers used in global PROXY mode (falls back to DefaultProxyDNSServers)
 	SplitTunnel       SplitTunnelConfig
 	RuleSetPaths      map[string]string // remote URL -> local JSON/.srs file path
 	GeoIPRuleSetPaths map[string]string // uppercase ISO country code (e.g. "RU") -> local rule-set path
@@ -105,8 +113,18 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		if gen.MTU < 576 {
 			gen.MTU = 1420
 		}
-		if len(gen.DNSServers) == 0 && in.RoutingMode == RoutingModeProxy {
-			gen.DNSServers = []string{"https://1.1.1.1/dns-query"}
+		if in.RoutingMode == RoutingModeProxy {
+			var customProxyDNS []string
+			for _, s := range in.ProxyDNSServers {
+				if t := strings.TrimSpace(s); t != "" {
+					customProxyDNS = append(customProxyDNS, t)
+				}
+			}
+			if len(customProxyDNS) > 0 {
+				gen.DNSServers = customProxyDNS
+			} else if len(gen.DNSServers) == 0 {
+				gen.DNSServers = append([]string{}, DefaultProxyDNSServers...)
+			}
 		}
 		if len(gen.FallbackDNSServers) == 0 {
 			gen.FallbackDNSServers = []string{"1.1.1.1"}
@@ -168,7 +186,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		}
 	} else {
 		var err error
-		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode, in.ServerIPs)
+		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode)
 		if err != nil {
 			return nil, fmt.Errorf("build sing-box outbound: %w", err)
 		}
@@ -367,6 +385,10 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 			"server":      localIP,
 			"server_port": 53,
 		}
+	} else if in.RoutingMode == RoutingModeProxy || in.RoutingMode == RoutingModeDirect {
+		// In global PROXY / DIRECT modes there is no .conf fallback-dns-server;
+		// use the OS system DNS to resolve the VPN server and DoH hostnames directly.
+		bootstrapTag = "dns-local"
 	}
 	servers := []any{
 		localDNSSrv,
@@ -726,6 +748,8 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 		if _, err := netip.ParseAddr(strings.TrimSpace(in.SystemDNSServer)); err == nil {
 			defaultResolver = "dns-local"
 		}
+	} else if in.RoutingMode == RoutingModeProxy || in.RoutingMode == RoutingModeDirect {
+		defaultResolver = "dns-local"
 	}
 
 	route := map[string]any{
@@ -775,28 +799,13 @@ func formatForPath(p string) string {
 	return "source"
 }
 
-func preferredDialServer(server string, serverIPs []string) string {
-	for _, raw := range serverIPs {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.Is4() {
-			return addr.String()
-		}
-	}
-	for _, raw := range serverIPs {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
-			return addr.String()
-		}
-	}
-	return server
-}
-
-func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any, error) {
-	dialServer := preferredDialServer(n.Server, serverIPs)
+func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 	switch n.Protocol {
 	case subparser.ProtocolVLESS:
 		out := map[string]any{
 			"type":        "vless",
 			"tag":         "proxy",
-			"server":      dialServer,
+			"server":      n.Server,
 			"server_port": n.Port,
 			"uuid":        n.UUID,
 		}
@@ -816,7 +825,7 @@ func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any
 		out := map[string]any{
 			"type":        "hysteria2",
 			"tag":         "proxy",
-			"server":      dialServer,
+			"server":      n.Server,
 			"server_port": n.Port,
 			"password":    n.Password,
 			"tls":         buildSingBoxTLS(n.TLS, n.Server, false),
@@ -874,7 +883,7 @@ func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any
 		out := map[string]any{
 			"type":        "trojan",
 			"tag":         "proxy",
-			"server":      dialServer,
+			"server":      n.Server,
 			"server_port": n.Port,
 			"password":    n.Password,
 			"tls":         buildSingBoxTLS(n.TLS, n.Server, true),
@@ -888,7 +897,7 @@ func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any
 		out := map[string]any{
 			"type":        "vmess",
 			"tag":         "proxy",
-			"server":      dialServer,
+			"server":      n.Server,
 			"server_port": n.Port,
 			"uuid":        n.UUID,
 			"security":    n.Method,
@@ -906,7 +915,7 @@ func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any
 		return map[string]any{
 			"type":        "shadowsocks",
 			"tag":         "proxy",
-			"server":      dialServer,
+			"server":      n.Server,
 			"server_port": n.Port,
 			"method":      n.Method,
 			"password":    n.Password,
@@ -916,7 +925,7 @@ func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any
 		return map[string]any{
 			"type":               "tuic",
 			"tag":                "proxy",
-			"server":             dialServer,
+			"server":             n.Server,
 			"server_port":        n.Port,
 			"uuid":               n.UUID,
 			"password":           n.Password,

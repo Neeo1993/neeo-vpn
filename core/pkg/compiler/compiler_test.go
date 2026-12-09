@@ -201,3 +201,69 @@ FINAL,PROXY
 		t.Fatalf("expected PROCESS-NAME rule to map to package_name on Android")
 	}
 }
+
+func TestCompile_ProxyModeUsesPresetAndCustomDNSAndNoIPCaching(t *testing.T) {
+	node, err := subparser.ParseNodeURI(`vless://00000000-0000-4000-8000-000000000001@vpn.example.org:443?encryption=none&security=tls&sni=vpn.example.org&type=tcp#VLESS`)
+	if err != nil {
+		t.Fatalf("ParseNodeURI failed: %v", err)
+	}
+
+	// Default PROXY mode should use DefaultProxyDNSServers and keep original domain in outbound.server.
+	plan, err := Compile(CompileInput{
+		ActiveNode:  node,
+		ServerIPs:   []string{"203.0.113.10"},
+		RoutingMode: RoutingModeProxy,
+	})
+	if err != nil {
+		t.Fatalf("Compile PROXY default failed: %v", err)
+	}
+	outbounds := plan.SingBoxConfig["outbounds"].([]any)
+	proxyOut := outbounds[0].(map[string]any)
+	if proxyOut["server"] != "vpn.example.org" {
+		t.Fatalf("expected outbound server to remain domain vpn.example.org (no IP caching), got %v", proxyOut["server"])
+	}
+	dnsCfg := plan.SingBoxConfig["dns"].(map[string]any)
+	if dnsCfg["final"] != "dns-remote-0" {
+		t.Fatalf("expected dns.final=dns-remote-0 in PROXY mode, got %v", dnsCfg["final"])
+	}
+	servers := dnsCfg["servers"].([]any)
+	foundAdguard := false
+	foundQuad9 := false
+	for _, s := range servers {
+		m := s.(map[string]any)
+		if m["server"] == "dns.adguard-dns.com" && m["detour"] == "proxy" && m["domain_resolver"] == "dns-local" {
+			foundAdguard = true
+		}
+		if m["server"] == "9.9.9.9" && m["detour"] == "proxy" {
+			foundQuad9 = true
+		}
+	}
+	if !foundAdguard || !foundQuad9 {
+		t.Fatalf("expected preset AdGuard + Quad9 DoH servers in PROXY mode, got %#v", servers)
+	}
+	routeCfg := plan.SingBoxConfig["route"].(map[string]any)
+	if routeCfg["default_domain_resolver"] != "dns-local" {
+		t.Fatalf("expected default_domain_resolver=dns-local in PROXY mode, got %v", routeCfg["default_domain_resolver"])
+	}
+
+	// Custom ProxyDNSServers override defaults.
+	customPlan, err := Compile(CompileInput{
+		ActiveNode:      node,
+		RoutingMode:     RoutingModeProxy,
+		ProxyDNSServers: []string{"https://dns.google/dns-query"},
+	})
+	if err != nil {
+		t.Fatalf("Compile PROXY custom DNS failed: %v", err)
+	}
+	customServers := customPlan.SingBoxConfig["dns"].(map[string]any)["servers"].([]any)
+	foundGoogle := false
+	for _, s := range customServers {
+		m := s.(map[string]any)
+		if m["server"] == "dns.google" && m["detour"] == "proxy" {
+			foundGoogle = true
+		}
+	}
+	if !foundGoogle {
+		t.Fatalf("expected custom ProxyDNSServers dns.google, got %#v", customServers)
+	}
+}

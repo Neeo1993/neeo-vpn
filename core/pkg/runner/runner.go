@@ -84,7 +84,8 @@ type UserConfig struct {
 	SubRefreshHours      int             `json:"sub_refresh_hours"`
 	GeoRefreshHours      int             `json:"geo_refresh_hours"`
 	LogRetentionDays     int             `json:"log_retention_days"`
-	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "tcp" (default), "icmp", "connect"
+	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "connect" (default), "tcp", "icmp"
+	ProxyDNSServers      []string        `json:"proxy_dns_servers,omitempty"` // DNS servers used in global PROXY mode
 	AutoStart            bool            `json:"auto_start"`
 	AutoConnect          bool            `json:"auto_connect"`
 	MinimizeToTray       bool            `json:"minimize_to_tray"`
@@ -187,7 +188,8 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			SubRefreshHours:  24,
 			GeoRefreshHours:  24,
 			LogRetentionDays: 7,
-			DefaultPingMode:     "tcp",
+			DefaultPingMode:     "connect",
+			ProxyDNSServers:     append([]string{}, compiler.DefaultProxyDNSServers...),
 			AutoConnect:         true,
 			MinimizeToTray:      true,
 			AutoCheckUpdates:    true,
@@ -479,6 +481,7 @@ func (m *Manager) loadConfig() error {
 		cfg.Theme = "light"
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
+	cfg.ProxyDNSServers = normalizeProxyDNSServers(cfg.ProxyDNSServers)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 	cfg.DebugMode = true
 	cfg.ConfRefreshHours = clampInt(cfg.ConfRefreshHours, 0, maxRefreshHours)
@@ -563,13 +566,30 @@ func deriveSubscriptionGroupName(title, subURL string, idx int) string {
 
 func normalizePingMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "tcp":
+		return "tcp"
 	case "icmp":
 		return "icmp"
-	case "connect":
-		return "connect"
 	default:
-		return "tcp"
+		return "connect"
 	}
+}
+
+func normalizeProxyDNSServers(servers []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range servers {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return append([]string{}, compiler.DefaultProxyDNSServers...)
+	}
+	return out
 }
 
 // SaveConfig persists user settings to disk while preserving multi-config profiles when omitted.
@@ -589,6 +609,7 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 		cfg.Theme = "light"
 	}
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
+	cfg.ProxyDNSServers = normalizeProxyDNSServers(cfg.ProxyDNSServers)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 	cfg.DebugMode = true
 	cfg.ConfRefreshHours = clampInt(cfg.ConfRefreshHours, 0, maxRefreshHours)
@@ -1704,6 +1725,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 			ActiveNode:      activeNode,
 			RoutingMode:     mode,
 			Merged:          &confparser.MergedConfig{BaseName: string(mode)},
+			ProxyDNSServers: cfg.ProxyDNSServers,
 			ClashAPIAddr:    cfg.ClashAPIAddr,
 			CacheFilePath:   filepath.Join(m.dataDir, "cache.db"),
 			DebugMode:       true,

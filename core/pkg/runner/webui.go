@@ -337,7 +337,11 @@ func ServeOnListenerWithOptions(ctx context.Context, mgr *Manager, ln net.Listen
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		mode := pinger.Mode(req.Mode)
 		if mode == "" {
-			mode = pinger.ModeTCP
+			if defMode := strings.TrimSpace(mgr.GetConfig().DefaultPingMode); defMode != "" {
+				mode = pinger.Mode(defMode)
+			} else {
+				mode = pinger.ModeConnect
+			}
 		}
 		results := mgr.PingNodesByIDs(r.Context(), mode, req.NodeIDs)
 		writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "results": results})
@@ -1391,7 +1395,7 @@ const desktopAppHTML = `<!doctype html>
           <div class="card-head">
             <h2 class="card-title">Серверы</h2>
             <div class="row">
-              <button class="btn sec sm" onclick="runPing(appState && appState.config ? appState.config.default_ping_mode : 'tcp')">Проверить пинг</button>
+              <button class="btn sec sm" onclick="runPing(appState && appState.config ? appState.config.default_ping_mode : 'connect')">Проверить пинг</button>
               <button class="btn ghost sm" onclick="go('servers')">Управление</button>
             </div>
           </div>
@@ -1409,9 +1413,9 @@ const desktopAppHTML = `<!doctype html>
           </div>
           <div class="row">
             <select id="pingMode" style="width:152px;">
+              <option value="connect">Пинг: CONNECT</option>
               <option value="tcp">Пинг: TCP</option>
               <option value="icmp">Пинг: ICMP</option>
-              <option value="connect">Пинг: CONNECT</option>
             </select>
             <button class="btn sec" id="pingAllBtn" onclick="runPing()">Проверить все</button>
             <button class="btn accent" id="refreshSubBtn" onclick="saveAndRefreshNodes()">Обновить</button>
@@ -1722,9 +1726,9 @@ const desktopAppHTML = `<!doctype html>
           <div class="setting-row">
             <div class="setting-label">Метод тестирования по умолчанию</div>
             <select id="defaultPingMode" style="width:180px;" onchange="onDefaultPingChanged()">
+              <option value="connect">CONNECT</option>
               <option value="tcp">TCP</option>
               <option value="icmp">ICMP</option>
-              <option value="connect">CONNECT</option>
             </select>
           </div>
           <div class="setting-row">
@@ -1828,6 +1832,13 @@ const desktopAppHTML = `<!doctype html>
 
         <!-- Network & Split Tunneling -->
         <div class="card">
+          <div class="setting-row" style="align-items:flex-start;">
+            <div style="flex:1; min-width:220px;">
+              <div class="setting-label">DNS в режиме PROXY</div>
+              <div class="setting-desc">По одному серверу на строку (DoH/DoT/IP). В режиме CONFIG используются DNS из выбранного конфига; если очистить — вернутся серверы пресета</div>
+            </div>
+            <textarea id="proxyDnsServers" rows="3" style="width:320px; min-height:72px;" placeholder="https://dns.adguard-dns.com/dns-query&#10;https://9.9.9.9/dns-query"></textarea>
+          </div>
           <div class="setting-row">
             <div class="setting-label" id="splitTitle">Split Tunneling по процессам</div>
             <select id="splitMode" style="width:240px;">
@@ -2034,7 +2045,7 @@ async function onThemeChanged() {
 }
 
 async function onDefaultPingChanged() {
-  const mode = document.getElementById('defaultPingMode').value || 'tcp';
+  const mode = document.getElementById('defaultPingMode').value || 'connect';
   document.getElementById('pingMode').value = mode;
   await saveConfig();
 }
@@ -2088,7 +2099,7 @@ async function loadState(fillInputs=true) {
       collapsedGroups = new Set(cfg.collapsed_groups.filter(g => typeof g === 'string' && g.trim()));
       try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(Array.from(collapsedGroups))); } catch (_) {}
     }
-    const defPing = cfg.default_ping_mode || 'tcp';
+    const defPing = cfg.default_ping_mode || 'connect';
     document.getElementById('subUrls').value = (cfg.subscription_urls || []).join('\n');
     document.getElementById('manualUris').value = (cfg.manual_node_uris || []).join('\n');
     document.getElementById('subRefreshHours').value = cfg.sub_refresh_hours ?? 24;
@@ -2097,6 +2108,10 @@ async function loadState(fillInputs=true) {
     document.getElementById('logRetentionDays').value = cfg.log_retention_days ?? 7;
     document.getElementById('defaultPingMode').value = defPing;
     document.getElementById('pingMode').value = defPing;
+    const proxyDns = Array.isArray(cfg.proxy_dns_servers) && cfg.proxy_dns_servers.length
+      ? cfg.proxy_dns_servers
+      : ['https://dns.adguard-dns.com/dns-query', 'https://9.9.9.9/dns-query'];
+    document.getElementById('proxyDnsServers').value = proxyDns.join('\n');
     document.getElementById('autoStart').checked = !!cfg.auto_start;
     document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
     document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
@@ -2557,7 +2572,7 @@ function activePingMode(forceMode) {
   if (forceMode) return forceMode;
   const sel = document.getElementById('pingMode');
   if (sel && sel.value) return sel.value;
-  return (appState && appState.config && appState.config.default_ping_mode) || 'tcp';
+  return (appState && appState.config && appState.config.default_ping_mode) || 'connect';
 }
 
 async function runPing(forceMode, nodeIds, label) {
@@ -3068,7 +3083,8 @@ function collectConfig() {
   cfg.conf_refresh_hours = Math.max(0, parseInt(document.getElementById('refreshHours').value || '0', 10) || 0);
   cfg.geo_refresh_hours = Math.max(0, parseInt(document.getElementById('geoRefreshHours').value || '0', 10) || 0);
   cfg.log_retention_days = Math.max(0, parseInt(document.getElementById('logRetentionDays').value || '0', 10) || 0);
-  cfg.default_ping_mode = document.getElementById('defaultPingMode').value || 'tcp';
+  cfg.default_ping_mode = document.getElementById('defaultPingMode').value || 'connect';
+  cfg.proxy_dns_servers = document.getElementById('proxyDnsServers').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.auto_connect = document.getElementById('autoConnect').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;

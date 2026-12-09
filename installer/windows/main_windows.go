@@ -508,7 +508,7 @@ func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool
 		doc["log_retention_days"] = 7
 	}
 	if _, ok := doc["default_ping_mode"]; !ok {
-		doc["default_ping_mode"] = "tcp"
+		doc["default_ping_mode"] = "connect"
 	}
 	if _, ok := doc["theme"]; !ok {
 		doc["theme"] = "light"
@@ -615,7 +615,7 @@ func applyRFPresets(cfgPath string) error {
 		doc["log_retention_days"] = 7
 	}
 	if _, ok := doc["default_ping_mode"]; !ok {
-		doc["default_ping_mode"] = "tcp"
+		doc["default_ping_mode"] = "connect"
 	}
 	if _, ok := doc["minimize_to_tray"]; !ok {
 		doc["minimize_to_tray"] = true
