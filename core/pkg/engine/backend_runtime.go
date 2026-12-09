@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"syscall"
@@ -17,11 +18,14 @@ import (
 	sjson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 
+	xrayproxyman "github.com/xtls/xray-core/app/proxyman"
 	xraylog "github.com/xtls/xray-core/common/log"
+	xraycserial "github.com/xtls/xray-core/common/serial"
 	xraycore "github.com/xtls/xray-core/core"
 	xrayserial "github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	xrayinternet "github.com/xtls/xray-core/transport/internet"
+	xraytls "github.com/xtls/xray-core/transport/internet/tls"
 )
 
 type xrayLogAdapter struct {
@@ -132,7 +136,7 @@ func (b *coreRuntimeBackend) StartXray(ctx context.Context, xrayConfigJSON []byt
 		b.xrayInst = nil
 	}
 
-	cfg, err := xrayserial.LoadJSONConfig(bytes.NewReader(xrayConfigJSON))
+	cfg, err := loadXrayConfig(xrayConfigJSON)
 	if err != nil {
 		return fmt.Errorf("xray load json config: %w", err)
 	}
@@ -161,6 +165,89 @@ func (b *coreRuntimeBackend) StopXray() error {
 	err := b.xrayInst.Close()
 	b.xrayInst = nil
 	return err
+}
+
+// loadXrayConfig parses the JSON Xray config into protobuf and applies allowInsecure
+// directly on the protobuf tls.Config when explicitly requested by the user or URI.
+// This preserves opt-in allowInsecure compatibility with Xray-core v26+, whose JSON
+// loader rejects allowInsecure after 2026-06-01 even though tls.Config.AllowInsecure
+// remains supported at runtime.
+func loadXrayConfig(xrayConfigJSON []byte) (*xraycore.Config, error) {
+	insecureTags := map[string]bool{}
+	rawToLoad := xrayConfigJSON
+
+	var doc map[string]any
+	if err := json.Unmarshal(xrayConfigJSON, &doc); err == nil {
+		modified := false
+		if outs, ok := doc["outbounds"].([]any); ok {
+			for _, item := range outs {
+				out, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				ss, ok := out["streamSettings"].(map[string]any)
+				if !ok {
+					continue
+				}
+				ts, ok := ss["tlsSettings"].(map[string]any)
+				if !ok {
+					continue
+				}
+				if allow, ok := ts["allowInsecure"].(bool); ok && allow {
+					tag, _ := out["tag"].(string)
+					insecureTags[tag] = true
+					ts["allowInsecure"] = false
+					modified = true
+				}
+			}
+		}
+		if modified {
+			if b, err := json.Marshal(doc); err == nil {
+				rawToLoad = b
+			}
+		}
+	}
+
+	cfg, err := xrayserial.LoadJSONConfig(bytes.NewReader(rawToLoad))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(insecureTags) > 0 {
+		for _, out := range cfg.Outbound {
+			if out == nil || !insecureTags[out.Tag] || out.SenderSettings == nil {
+				continue
+			}
+			rawSender, err := out.SenderSettings.GetInstance()
+			if err != nil {
+				continue
+			}
+			senderCfg, ok := rawSender.(*xrayproxyman.SenderConfig)
+			if !ok || senderCfg.StreamSettings == nil {
+				continue
+			}
+			updated := false
+			for i, sec := range senderCfg.StreamSettings.SecuritySettings {
+				if sec == nil {
+					continue
+				}
+				rawSec, err := sec.GetInstance()
+				if err != nil {
+					continue
+				}
+				if tlsCfg, ok := rawSec.(*xraytls.Config); ok {
+					tlsCfg.AllowInsecure = true
+					senderCfg.StreamSettings.SecuritySettings[i] = xraycserial.ToTypedMessage(tlsCfg)
+					updated = true
+				}
+			}
+			if updated {
+				out.SenderSettings = xraycserial.ToTypedMessage(senderCfg)
+			}
+		}
+	}
+
+	return cfg, nil
 }
 
 func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON []byte) error {

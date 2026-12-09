@@ -1835,15 +1835,11 @@ const desktopAppHTML = `<!doctype html>
           <div class="setting-row" style="align-items:flex-start;">
             <div style="flex:1; min-width:220px;">
               <div class="setting-label">DNS в режиме PROXY</div>
-              <div class="setting-desc">По одному серверу на строку (DoH/DoT/IP). В режиме CONFIG используются DNS из выбранного конфига; если очистить — вернутся серверы пресета</div>
             </div>
             <textarea id="proxyDnsServers" rows="3" style="width:320px; min-height:72px;" placeholder="https://dns.adguard-dns.com/dns-query&#10;https://9.9.9.9/dns-query"></textarea>
           </div>
           <div class="setting-row">
-            <div>
-              <div class="setting-label">Игнорировать ошибки TLS-сертификатов (allowInsecure)</div>
-              <div class="setting-desc">Для CDN/LTE-узлов с несовпадающим сертификатом. Отключает проверку TLS-сертификата и снижает защиту от перехвата (MITM), по умолчанию выключено</div>
-            </div>
+            <div class="setting-label">Игнорировать ошибки TLS-сертификатов (allowInsecure)</div>
             <label class="check-row"><input type="checkbox" id="allowInsecureTls" onchange="saveConfig()" /> <span>Включить</span></label>
           </div>
           <div class="setting-row">

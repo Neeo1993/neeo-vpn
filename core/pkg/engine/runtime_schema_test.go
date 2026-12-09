@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -11,8 +10,9 @@ import (
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
-	xrayserial "github.com/xtls/xray-core/infra/conf/serial"
+	xrayproxyman "github.com/xtls/xray-core/app/proxyman"
 	_ "github.com/xtls/xray-core/main/distro/all"
+	xraytls "github.com/xtls/xray-core/transport/internet/tls"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
@@ -86,10 +86,51 @@ FINAL,DIRECT
 				if err != nil {
 					t.Fatalf("marshal xray: %v", err)
 				}
-				if _, err := xrayserial.LoadJSONConfig(bytes.NewReader(xrBytes)); err != nil {
+				if _, err := loadXrayConfig(xrBytes); err != nil {
 					t.Fatalf("xray-core strict schema validation FAILED for %s: %v\nJSON:\n%s", name, err, string(xrBytes))
 				}
 			}
 		})
+	}
+}
+
+func TestLoadXrayConfig_AllowInsecureAppliesOnProtobuf(t *testing.T) {
+	node, err := subparser.ParseNodeURI(
+		`vless://00000000-0000-4000-8000-000000000001@cdn.example.org:443?security=tls&type=xhttp&sni=cdn.example.org&allowInsecure=1#CDN`,
+	)
+	if err != nil {
+		t.Fatalf("ParseNodeURI: %v", err)
+	}
+	plan, err := compiler.Compile(compiler.CompileInput{
+		ActiveNode:     node,
+		RoutingMode:    compiler.RoutingModeProxy,
+		XrayBridgePort: 18080,
+	})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	xrBytes, err := json.Marshal(plan.XrayConfig)
+	if err != nil {
+		t.Fatalf("marshal xray: %v", err)
+	}
+	cfg, err := loadXrayConfig(xrBytes)
+	if err != nil {
+		t.Fatalf("loadXrayConfig failed for allowInsecure=true: %v", err)
+	}
+	if len(cfg.Outbound) == 0 || cfg.Outbound[0].SenderSettings == nil {
+		t.Fatalf("expected compiled outbound with SenderSettings")
+	}
+	rawSender, err := cfg.Outbound[0].SenderSettings.GetInstance()
+	if err != nil {
+		t.Fatalf("SenderSettings.GetInstance: %v", err)
+	}
+	senderCfg := rawSender.(*xrayproxyman.SenderConfig)
+	rawSec, err := senderCfg.StreamSettings.SecuritySettings[0].GetInstance()
+	if err != nil {
+		t.Fatalf("SecuritySettings.GetInstance: %v", err)
+	}
+	tlsCfg := rawSec.(*xraytls.Config)
+	if !tlsCfg.AllowInsecure {
+		t.Fatalf("expected protobuf tls.Config.AllowInsecure == true")
 	}
 }
