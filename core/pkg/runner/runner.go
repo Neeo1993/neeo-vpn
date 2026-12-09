@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +24,12 @@ import (
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/pinger"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/ruleset"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
+)
+
+const (
+	maxRefreshHours = 8760 // 1 year cap prevents time.Duration overflow in time.NewTicker (M08)
+	maxLogRetention = 3650
+	manualSourceID  = "manual"
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
@@ -65,6 +74,7 @@ type UserConfig struct {
 	ManualNodeURIs       []string        `json:"manual_node_uris"`
 	ActiveNodeID         string          `json:"active_node_id"`
 	ActiveNodeName       string          `json:"active_node_name"`
+	ActiveNodeSourceID   string          `json:"active_node_source_id,omitempty"`
 	RoutingMode          string          `json:"routing_mode"` // "proxy" | "config" | "direct"
 	Configs              []ConfigProfile `json:"configs"`
 	ActiveConfigID       string          `json:"active_config_id"`
@@ -143,6 +153,13 @@ type Manager struct {
 	androidHooks     *AndroidHooks
 	prefetching      bool
 	httpClient       *http.Client
+	clashAPISecret   string
+	configCorrupt    bool
+}
+
+// ClashAPISecret returns the per-process random Bearer secret for sing-box's Clash API (M01).
+func (m *Manager) ClashAPISecret() string {
+	return m.clashAPISecret
 }
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
@@ -158,9 +175,10 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 	}
 
 	m := &Manager{
-		dataDir: dataDir,
-		orch:    orch,
-		cache:   ruleset.NewCacheManager(filepath.Join(dataDir, "rulesets")),
+		dataDir:        dataDir,
+		orch:           orch,
+		cache:          ruleset.NewCacheManager(filepath.Join(dataDir, "rulesets")),
+		clashAPISecret: GenerateSessionToken(),
 		cfg: UserConfig{
 			ClashAPIAddr:     "127.0.0.1:9090",
 			Theme:            "light",
@@ -180,7 +198,13 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 			CurrentVersion: AppVersion,
 		},
 	}
-	_ = m.loadConfig()
+	if err := m.loadConfig(); err != nil && !os.IsNotExist(err) {
+		m.configCorrupt = true
+		m.cfg.AutoConnect = false
+		corruptMsg := fmt.Sprintf("user_config.json повреждён (%v); автоподключение приостановлено", err)
+		m.lastWarnings = append(m.lastWarnings, corruptMsg)
+		m.orch.Logs().Ingest("WARN", "service", corruptMsg)
+	}
 	m.loadNodesCache()
 	m.mu.Lock()
 	m.syncSchedulersLocked()
@@ -411,12 +435,16 @@ func (m *Manager) configFilePath() string {
 }
 
 func (m *Manager) loadConfig() error {
-	data, err := os.ReadFile(m.configFilePath())
+	cfgPath := m.configFilePath()
+	data, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return err
 	}
 	var cfg UserConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		// M12: Preserve corrupted config file with restricted permissions and refuse silent reset.
+		corruptPath := cfgPath + ".corrupt"
+		_ = os.WriteFile(corruptPath, data, 0o600)
 		return err
 	}
 	// Preserve sensible defaults when upgrading older user_config.json without newer keys.
@@ -444,7 +472,7 @@ func (m *Manager) loadConfig() error {
 			cfg.LogRetentionDays = 7
 		}
 	}
-	if cfg.ClashAPIAddr == "" {
+	if cfg.ClashAPIAddr == "" || !isLoopbackHost(cfg.ClashAPIAddr) {
 		cfg.ClashAPIAddr = "127.0.0.1:9090"
 	}
 	if cfg.Theme == "" {
@@ -453,6 +481,21 @@ func (m *Manager) loadConfig() error {
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 	cfg.DebugMode = true
+	cfg.ConfRefreshHours = clampInt(cfg.ConfRefreshHours, 0, maxRefreshHours)
+	cfg.SubRefreshHours = clampInt(cfg.SubRefreshHours, 0, maxRefreshHours)
+	cfg.GeoRefreshHours = clampInt(cfg.GeoRefreshHours, 0, maxRefreshHours)
+	cfg.LogRetentionDays = clampInt(cfg.LogRetentionDays, 0, maxLogRetention)
+
+	// Sanitize profile IDs on load (M10).
+	for i := range cfg.Configs {
+		cleanID := sanitizeConfigID(cfg.Configs[i].ID)
+		if cleanID != cfg.Configs[i].ID {
+			if cfg.ActiveConfigID == cfg.Configs[i].ID {
+				cfg.ActiveConfigID = cleanID
+			}
+			cfg.Configs[i].ID = cleanID
+		}
+	}
 
 	// Seamless migration from legacy single ConfSource/ConfRawCache to multi-config list.
 	migrated := false
@@ -534,6 +577,13 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	m.mu.Lock()
 	if cfg.ClashAPIAddr == "" {
 		cfg.ClashAPIAddr = "127.0.0.1:9090"
+	} else if !isLoopbackHost(cfg.ClashAPIAddr) {
+		m.mu.Unlock()
+		return fmt.Errorf("clash_api_addr должен указывать на локальный loopback-адрес (127.0.0.1 или localhost)")
+	}
+	if cfg.KillSwitchEnabled && runtime.GOOS == "windows" {
+		m.mu.Unlock()
+		return fmt.Errorf("Kill Switch (WFP) на Windows временно отключён до реализации сетевых фильтров")
 	}
 	if cfg.Theme == "" {
 		cfg.Theme = "light"
@@ -541,17 +591,18 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
 	cfg.DebugMode = true
-	if cfg.ConfRefreshHours < 0 {
-		cfg.ConfRefreshHours = 0
-	}
-	if cfg.SubRefreshHours < 0 {
-		cfg.SubRefreshHours = 0
-	}
-	if cfg.GeoRefreshHours < 0 {
-		cfg.GeoRefreshHours = 0
-	}
-	if cfg.LogRetentionDays < 0 {
-		cfg.LogRetentionDays = 0
+	cfg.ConfRefreshHours = clampInt(cfg.ConfRefreshHours, 0, maxRefreshHours)
+	cfg.SubRefreshHours = clampInt(cfg.SubRefreshHours, 0, maxRefreshHours)
+	cfg.GeoRefreshHours = clampInt(cfg.GeoRefreshHours, 0, maxRefreshHours)
+	cfg.LogRetentionDays = clampInt(cfg.LogRetentionDays, 0, maxLogRetention)
+	for i := range cfg.Configs {
+		cleanID := sanitizeConfigID(cfg.Configs[i].ID)
+		if cleanID != cfg.Configs[i].ID {
+			if cfg.ActiveConfigID == cfg.Configs[i].ID {
+				cfg.ActiveConfigID = cleanID
+			}
+			cfg.Configs[i].ID = cleanID
+		}
 	}
 	if cfg.RoutingMode == "" {
 		cfg.RoutingMode = m.cfg.RoutingMode
@@ -570,6 +621,19 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 		cfg.ActiveNodeID = m.cfg.ActiveNodeID
 		if cfg.ActiveNodeName == "" {
 			cfg.ActiveNodeName = m.cfg.ActiveNodeName
+		}
+		if cfg.ActiveNodeSourceID == "" {
+			cfg.ActiveNodeSourceID = m.cfg.ActiveNodeSourceID
+		}
+	} else if cfg.ActiveNodeID != "" && cfg.ActiveNodeSourceID == "" {
+		for _, n := range m.nodes {
+			if n != nil && n.ID == cfg.ActiveNodeID {
+				cfg.ActiveNodeSourceID = n.SourceID
+				if cfg.ActiveNodeName == "" {
+					cfg.ActiveNodeName = n.Name
+				}
+				break
+			}
 		}
 	}
 	if cfg.CollapsedGroups == nil {
@@ -590,6 +654,7 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	themeChanged := cfg.Theme != m.cfg.Theme
 	cb := m.onThemeSync
 	m.cfg = cfg
+	m.configCorrupt = false
 	err := m.saveConfigLocked()
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
@@ -602,12 +667,15 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 }
 
 func (m *Manager) saveConfigLocked() error {
+	if m.configCorrupt {
+		return errors.New("user_config.json повреждён; перезапись заблокирована до явного сохранения настроек")
+	}
 	data, err := json.MarshalIndent(m.cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	tmp := m.configFilePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, m.configFilePath())
@@ -685,16 +753,20 @@ func (m *Manager) AddConfigProfile(ctx context.Context, name, source, raw string
 	if source != "" && strings.TrimSpace(raw) == "" {
 		fetched, err := fetchTextSource(ctx, source)
 		if err != nil {
-			return ConfigProfile{}, ConfInspection{}, fmt.Errorf("не удалось загрузить конфиг (%s): %w", source, err)
+			return ConfigProfile{}, ConfInspection{}, fmt.Errorf("не удалось загрузить конфиг (%s): %w", engine.RedactSecrets(source), err)
 		}
 		raw = fetched
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("loaded config %q from %s (%d bytes)", name, source, len(fetched)))
+		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("loaded config %q from %s (%d bytes)", name, engine.RedactSecrets(source), len(fetched)))
 	}
 	if strings.TrimSpace(raw) == "" {
 		raw = "[General]\nmtu = 1420\ndns-server = https://1.1.1.1/dns-query\nfallback-dns-server = 1.1.1.1\n\n[Rule]\nFINAL,DIRECT\n"
 	}
-	if _, err := confparser.Parse(raw, name); err != nil {
+	parsedConf, err := confparser.Parse(raw, name)
+	if err != nil {
 		return ConfigProfile{}, ConfInspection{}, fmt.Errorf("ошибка синтаксиса .conf: %w", err)
+	}
+	if len(parsedConf.Rules) == 0 && parsedConf.Final == nil {
+		return ConfigProfile{}, ConfInspection{}, errors.New("файл конфига не содержит ни одного правила или директивы FINAL")
 	}
 
 	prof := ConfigProfile{
@@ -710,7 +782,7 @@ func (m *Manager) AddConfigProfile(ctx context.Context, name, source, raw string
 	if m.cfg.ActiveConfigID == "" {
 		m.cfg.ActiveConfigID = prof.ID
 	}
-	err := m.saveConfigLocked()
+	err = m.saveConfigLocked()
 	m.mu.Unlock()
 	if err != nil {
 		return ConfigProfile{}, ConfInspection{}, err
@@ -820,10 +892,14 @@ func (m *Manager) RefreshConfigProfile(ctx context.Context, id string) (ConfInsp
 	if src := strings.TrimSpace(prof.Source); src != "" {
 		fetched, err := fetchTextSource(ctx, src)
 		if err != nil {
-			return m.InspectConfByID(prof.ID), fmt.Errorf("не удалось загрузить .conf (%s): %w", src, err)
+			return m.InspectConfByID(prof.ID), fmt.Errorf("не удалось загрузить .conf (%s): %w", engine.RedactSecrets(src), err)
 		}
-		if _, err := confparser.Parse(fetched, prof.Name); err != nil {
+		parsedConf, err := confparser.Parse(fetched, prof.Name)
+		if err != nil {
 			return m.InspectConfByID(prof.ID), fmt.Errorf("ошибка парсинга .conf: %w", err)
+		}
+		if len(parsedConf.Rules) == 0 && parsedConf.Final == nil {
+			return m.InspectConfByID(prof.ID), errors.New("обновлённый .conf не содержит правил или FINAL; предыдущая версия сохранена")
 		}
 		prof.RawCache = fetched
 		prof.LastUpdated = time.Now().Format("02.01.2006 15:04")
@@ -838,7 +914,7 @@ func (m *Manager) RefreshConfigProfile(ctx context.Context, id string) (ConfInsp
 		}
 		_ = m.saveConfigLocked()
 		m.mu.Unlock()
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("refreshed config %q from %s (%d bytes)", prof.Name, src, len(fetched)))
+		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("refreshed config %q from %s (%d bytes)", prof.Name, engine.RedactSecrets(src), len(fetched)))
 	}
 
 	warnings := m.refreshProfileRuleSets(*prof)
@@ -1113,8 +1189,18 @@ func (m *Manager) RefreshConfAndResources(ctx context.Context) (ConfInspection, 
 }
 
 // RefreshNodes downloads all configured SubscriptionURLs and parses ManualNodeURIs.
+// Per-subscription cached nodes are preserved on transient HTTP/network failures (H10).
 func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string, error) {
 	cfg := m.GetConfig()
+	prevNodes := m.Nodes()
+	prevBySource := map[string][]*subparser.Node{}
+	for _, n := range prevNodes {
+		if n == nil || n.SourceID == "" {
+			continue
+		}
+		prevBySource[n.SourceID] = append(prevBySource[n.SourceID], n)
+	}
+
 	var (
 		allNodes []*subparser.Node
 		warnings []string
@@ -1126,6 +1212,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		client = &http.Client{Timeout: 20 * time.Second}
 	}
 	type fetchedSub struct {
+		sourceID string
 		baseName string
 		nodes    []*subparser.Node
 	}
@@ -1138,30 +1225,49 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 			continue
 		}
 		subIndex++
+		srcID := subscriptionSourceID(subURL)
+		safeURL := engine.RedactSecrets(subURL)
+		preserveCached := func(reason string) {
+			warnings = append(warnings, reason)
+			if cached := prevBySource[srcID]; len(cached) > 0 {
+				baseName := cached[0].Group
+				if baseName == "" || baseName == LocalConnectionsGroup {
+					baseName = fmt.Sprintf("Подписка %d", subIndex)
+				}
+				baseTotals[baseName]++
+				fetched = append(fetched, fetchedSub{sourceID: srcID, baseName: baseName, nodes: cached})
+			}
+		}
+
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("subscription %s: %v", subURL, err))
+			preserveCached(fmt.Sprintf("subscription %s: %v", safeURL, err))
 			continue
 		}
 		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
 		resp, err := client.Do(req)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("fetch subscription %s: %v", subURL, err))
+			preserveCached(fmt.Sprintf("fetch subscription %s: %v", safeURL, err))
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		const maxSubBytes = 8 << 20
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes+1))
 		resp.Body.Close()
 		if readErr != nil {
-			warnings = append(warnings, fmt.Sprintf("read subscription %s: %v", subURL, readErr))
+			preserveCached(fmt.Sprintf("read subscription %s: %v", safeURL, readErr))
+			continue
+		}
+		if len(body) > maxSubBytes {
+			preserveCached(fmt.Sprintf("subscription %s exceeds size limit", safeURL))
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			warnings = append(warnings, fmt.Sprintf("subscription %s returned HTTP %d", subURL, resp.StatusCode))
+			preserveCached(fmt.Sprintf("subscription %s returned HTTP %d", safeURL, resp.StatusCode))
 			continue
 		}
 		sub, err := subparser.ParseSubscription(resp.Header, body)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("parse subscription %s: %v", subURL, err))
+			preserveCached(fmt.Sprintf("parse subscription %s: %v", safeURL, err))
 			continue
 		}
 		warnings = append(warnings, sub.Warnings...)
@@ -1170,7 +1276,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 			baseName = fmt.Sprintf("Подписка %d", subIndex)
 		}
 		baseTotals[baseName]++
-		fetched = append(fetched, fetchedSub{baseName: baseName, nodes: sub.Nodes})
+		fetched = append(fetched, fetchedSub{sourceID: srcID, baseName: baseName, nodes: sub.Nodes})
 	}
 
 	baseOrdinals := map[string]int{}
@@ -1183,6 +1289,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		for _, n := range item.nodes {
 			if !seenID[n.ID] {
 				seenID[n.ID] = true
+				n.SourceID = item.sourceID
 				if n.Protocol == subparser.ProtocolNaive {
 					n.Group = LocalConnectionsGroup
 				} else {
@@ -1205,20 +1312,29 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		}
 		if !seenID[node.ID] {
 			seenID[node.ID] = true
+			node.SourceID = manualSourceID
 			node.Group = LocalConnectionsGroup
 			allNodes = append(allNodes, node)
 		}
 	}
 
+	if len(allNodes) == 0 {
+		m.mu.Lock()
+		m.lastWarnings = warnings
+		m.mu.Unlock()
+		return nil, warnings, errors.New("нет доступных серверов (добавьте ссылку на подписку или ручной узел)")
+	}
+
 	m.mu.Lock()
 	m.nodes = allNodes
 	m.lastWarnings = warnings
-	// Keep the user's last selected node pinned even if subscription URI parameters changed its hash ID.
-	if len(allNodes) > 0 && (m.cfg.ActiveNodeID != "" || m.cfg.ActiveNodeName != "") {
-		if matched := selectNode(allNodes, m.cfg.ActiveNodeID, m.cfg.ActiveNodeName); matched != nil {
-			if matched.ID != m.cfg.ActiveNodeID || matched.Name != m.cfg.ActiveNodeName {
+	// Keep the user's last selected node pinned within the SAME source (H10).
+	if m.cfg.ActiveNodeID != "" || m.cfg.ActiveNodeName != "" {
+		if matched := selectNode(allNodes, m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID); matched != nil {
+			if matched.ID != m.cfg.ActiveNodeID || matched.Name != m.cfg.ActiveNodeName || matched.SourceID != m.cfg.ActiveNodeSourceID {
 				m.cfg.ActiveNodeID = matched.ID
 				m.cfg.ActiveNodeName = matched.Name
+				m.cfg.ActiveNodeSourceID = matched.SourceID
 				_ = m.saveConfigLocked()
 			}
 		}
@@ -1227,9 +1343,6 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	m.mu.Unlock()
 	m.notifyStatus()
 
-	if len(allNodes) == 0 {
-		return nil, warnings, errors.New("нет доступных серверов (добавьте ссылку на подписку или ручной узел)")
-	}
 	return allNodes, warnings, nil
 }
 
@@ -1247,15 +1360,16 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 		}
 	}
 
-	activeNode := selectNode(nodes, cfg.ActiveNodeID, cfg.ActiveNodeName)
+	activeNode := selectNode(nodes, cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
 	if activeNode == nil {
-		return m.orch.Status(), errors.New("не выбран активный сервер")
+		return m.orch.Status(), errors.New("выбранный сервер недоступен (обновите подписку или выберите другой сервер)")
 	}
-	// Persist the selected node so restarts and updates always restore the exact last inbound.
-	if activeNode.ID != cfg.ActiveNodeID || activeNode.Name != cfg.ActiveNodeName {
+	// Persist the selected node and its source so restarts and updates never silently switch operator (H10).
+	if activeNode.ID != cfg.ActiveNodeID || activeNode.Name != cfg.ActiveNodeName || activeNode.SourceID != cfg.ActiveNodeSourceID {
 		m.mu.Lock()
 		m.cfg.ActiveNodeID = activeNode.ID
 		m.cfg.ActiveNodeName = activeNode.Name
+		m.cfg.ActiveNodeSourceID = activeNode.SourceID
 		_ = m.saveConfigLocked()
 		m.mu.Unlock()
 	}
@@ -1303,6 +1417,12 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 // AutoConnectIfEnabled starts the VPN tunnel on app launch if auto_connect is enabled,
 // the tunnel is currently disconnected, and at least one server node is already available.
 func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	corrupt := m.configCorrupt
+	m.mu.Unlock()
+	if corrupt {
+		return false, nil
+	}
 	cfg := m.GetConfig()
 	if !cfg.AutoConnect {
 		return false, nil
@@ -1340,7 +1460,7 @@ func (m *Manager) syncSchedulersLocked() {
 			m.confRefreshStop = nil
 		}
 		m.confRefreshHours = m.cfg.ConfRefreshHours
-		if h := m.cfg.ConfRefreshHours; h > 0 {
+		if h := clampInt(m.cfg.ConfRefreshHours, 0, maxRefreshHours); h > 0 {
 			loopCtx, cancel := context.WithCancel(context.Background())
 			m.confRefreshStop = cancel
 			go func() {
@@ -1376,7 +1496,7 @@ func (m *Manager) syncSchedulersLocked() {
 			m.subRefreshStop = nil
 		}
 		m.subRefreshHours = m.cfg.SubRefreshHours
-		if h := m.cfg.SubRefreshHours; h > 0 {
+		if h := clampInt(m.cfg.SubRefreshHours, 0, maxRefreshHours); h > 0 {
 			loopCtx, cancel := context.WithCancel(context.Background())
 			m.subRefreshStop = cancel
 			go func() {
@@ -1406,7 +1526,7 @@ func (m *Manager) syncSchedulersLocked() {
 			m.geoRefreshStop = nil
 		}
 		m.geoRefreshHours = m.cfg.GeoRefreshHours
-		if h := m.cfg.GeoRefreshHours; h > 0 {
+		if h := clampInt(m.cfg.GeoRefreshHours, 0, maxRefreshHours); h > 0 {
 			loopCtx, cancel := context.WithCancel(context.Background())
 			m.geoRefreshStop = cancel
 			go func() {
@@ -1765,6 +1885,8 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		GeoIPRuleSetPaths: geoIPPaths,
 		ASNRuleSetPaths:   asnPaths,
 		ClashAPIAddr:      cfg.ClashAPIAddr,
+		ClashAPISecret:    m.clashAPISecret,
+		StrictRuleSets:    mode == compiler.RoutingModeConfig,
 		CacheFilePath:     filepath.Join(m.dataDir, "cache.db"),
 		DebugMode:         true,
 		AndroidMode:       isAndroid,
@@ -1776,51 +1898,112 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 	}, warnings, nil
 }
 
-func selectNode(nodes []*subparser.Node, id, name string) *subparser.Node {
+// selectNode resolves the active node while respecting SourceID boundaries (H10) so a transient
+// subscription outage never silently redirects traffic to a different operator.
+func selectNode(nodes []*subparser.Node, id, name, sourceID string) *subparser.Node {
 	if id != "" {
 		for _, n := range nodes {
-			if n.ID == id {
+			if n.ID == id && (sourceID == "" || n.SourceID == "" || n.SourceID == sourceID) {
 				return n
 			}
 		}
 	}
 	if name != "" {
+		var exactMatches []*subparser.Node
 		for _, n := range nodes {
+			if sourceID != "" && n.SourceID != "" && n.SourceID != sourceID {
+				continue
+			}
 			if strings.EqualFold(n.Name, name) {
-				return n
+				exactMatches = append(exactMatches, n)
 			}
 		}
-		for _, n := range nodes {
-			if strings.Contains(strings.ToLower(n.Name), strings.ToLower(name)) {
-				return n
+		if len(exactMatches) == 1 {
+			return exactMatches[0]
+		}
+		// Legacy fallback only when no sourceID was bound yet and name substring uniquely matches.
+		if sourceID == "" {
+			var subMatches []*subparser.Node
+			for _, n := range nodes {
+				if strings.Contains(strings.ToLower(n.Name), strings.ToLower(name)) {
+					subMatches = append(subMatches, n)
+				}
+			}
+			if len(subMatches) == 1 {
+				return subMatches[0]
 			}
 		}
+		return nil
 	}
-	if len(nodes) > 0 {
+	if id == "" && len(nodes) > 0 {
 		return nodes[0]
 	}
 	return nil
 }
 
 func fetchTextSource(ctx context.Context, src string) (string, error) {
-	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		client := &http.Client{Timeout: 20 * time.Second}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("HTTP %d", resp.StatusCode)
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		return string(b), err
+	if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
+		return "", errors.New("разрешены только HTTP/HTTPS URL; для локального файла загрузите его содержимое")
 	}
-	b, err := os.ReadFile(src)
-	return string(b), err
+	client := &http.Client{Timeout: 20 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	const maxTextBytes = 8 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTextBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxTextBytes {
+		return "", fmt.Errorf("ответ превышает лимит %d байт", maxTextBytes)
+	}
+	trimmed := strings.TrimSpace(string(b))
+	if trimmed == "" {
+		return "", errors.New("получен пустой ответ")
+	}
+	head := strings.ToLower(trimmed[:min(len(trimmed), 256)])
+	if strings.HasPrefix(head, "<!doctype html") || strings.HasPrefix(head, "<html") {
+		return "", errors.New("получена HTML-страница вместо конфигурации")
+	}
+	return string(b), nil
+}
+
+func clampInt(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func sanitizeConfigID(id string) string {
+	var b strings.Builder
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return fmt.Sprintf("cfg-%d", time.Now().UnixNano())
+	}
+	return out
+}
+
+func subscriptionSourceID(subURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(subURL)))
+	return "sub-" + hex.EncodeToString(sum[:6])
 }

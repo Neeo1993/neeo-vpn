@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -98,7 +99,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Handle <a href="/api/debug-report" download="neeo-vpn-debug.txt"> via native Android Share Sheet
+        // Remove any leftover debug report from previous sessions (H09)
+        try {
+            File(cacheDir, "neeo-vpn-debug.txt").delete()
+        } catch (_: Throwable) {}
+
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun getToken(): String = NeeoApp.instance.runtime.apiToken
+
+            @JavascriptInterface
+            fun shareDebugReport() {
+                val base = NeeoApp.instance.runtime.uiUrl
+                if (base.isNotEmpty()) {
+                    shareDebugReport("$base/api/debug-report")
+                }
+            }
+        }, "NeeoAuth")
+
+        // Handle fallback download requests via native Android Share Sheet
         webView.setDownloadListener { url, _, _, _, _ ->
             shareDebugReport(url)
         }
@@ -165,6 +184,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         NeeoApp.instance.runtime.registerPermissionRequester(null)
+        try {
+            File(cacheDir, "neeo-vpn-debug.txt").delete()
+        } catch (_: Throwable) {}
         webView.destroy()
         super.onDestroy()
     }
@@ -175,6 +197,10 @@ class MainActivity : AppCompatActivity() {
                 val conn = URL(downloadUrl).openConnection() as HttpURLConnection
                 conn.connectTimeout = 5000
                 conn.readTimeout = 10000
+                val token = NeeoApp.instance.runtime.apiToken
+                if (token.isNotEmpty()) {
+                    conn.setRequestProperty("X-Neeo-Token", token)
+                }
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
 

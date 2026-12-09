@@ -267,26 +267,29 @@ class NeeoVpnService : VpnService() {
             val includePkgs = spec.optJSONArray("include_packages")
             val excludePkgs = spec.optJSONArray("exclude_packages")
             if (includePkgs != null && includePkgs.length() > 0) {
-                var anyAdded = false
+                var addedCount = 0
+                val failedPkgs = mutableListOf<String>()
                 for (i in 0 until includePkgs.length()) {
                     val pkg = includePkgs.optString(i).trim()
                     if (pkg.isEmpty() || pkg == packageName) continue
                     try {
                         builder.addAllowedApplication(pkg)
-                        anyAdded = true
-                    } catch (_: Throwable) {
+                        addedCount++
+                    } catch (e: Throwable) {
+                        failedPkgs.add(pkg)
+                        Log.w(TAG, "include_packages: failed to allow $pkg: ${e.message}")
                     }
                 }
-                if (!anyAdded) {
-                    try {
-                        builder.addDisallowedApplication(packageName)
-                    } catch (_: Throwable) {
-                    }
+                if (addedCount == 0) {
+                    // M06: Fail closed — never silently fall back to routing ALL apps when allowlist mode was requested.
+                    Log.e(TAG, "include_packages: none of the requested packages could be added ($failedPkgs); aborting TUN setup")
+                    return -1
                 }
             } else {
                 try {
                     builder.addDisallowedApplication(packageName)
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    Log.w(TAG, "failed to exclude self package: ${e.message}")
                 }
                 if (excludePkgs != null) {
                     for (i in 0 until excludePkgs.length()) {
@@ -294,7 +297,8 @@ class NeeoVpnService : VpnService() {
                         if (pkg.isEmpty() || pkg == packageName) continue
                         try {
                             builder.addDisallowedApplication(pkg)
-                        } catch (_: Throwable) {
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "exclude_packages: failed to exclude $pkg: ${e.message}")
                         }
                     }
                 }

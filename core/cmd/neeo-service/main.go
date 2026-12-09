@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/engine"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/runner"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
@@ -33,7 +35,10 @@ func main() {
 
 	// User-supplied sources (intentionally empty by default — no hardcoded URLs)
 	subURL := flag.String("sub", "", "Subscription URL (Base64 URI list)")
+	subFile := flag.String("sub-file", "", "Read subscription URL from file or '-' for stdin (avoids shell history)")
 	nodeURI := flag.String("node-uri", "", "Single proxy node URI (vless://, hysteria2://, naive+https://, naive+quic://, ...)")
+	nodeURIFile := flag.String("node-uri-file", "", "Read single proxy node URI from file or '-' for stdin (avoids shell history)")
+	showSecrets := flag.Bool("show-secrets", false, "Do not redact credentials in --validate-conf output")
 	nodeName := flag.String("node", "", "Server name (or substring) to select from subscription")
 	confSource := flag.String("conf", "", "Shadowrocket/Surge .conf URL or local file path")
 	modulePath := flag.String("module", "", "Optional Additional Module (.sgmodule/.conf) path or URL (higher priority than --conf)")
@@ -42,8 +47,23 @@ func main() {
 	dataDir := flag.String("data-dir", "", "Directory for user_config.json and RULE-SET/MMDB cache (default: ./data next to exe)")
 	flag.Parse()
 
+	if *subFile != "" {
+		val, err := readSecretArg(*subFile)
+		if err != nil {
+			log.Fatalf("read --sub-file: %v", err)
+		}
+		*subURL = val
+	}
+	if *nodeURIFile != "" {
+		val, err := readSecretArg(*nodeURIFile)
+		if err != nil {
+			log.Fatalf("read --node-uri-file: %v", err)
+		}
+		*nodeURI = val
+	}
+
 	if *validateConf != "" {
-		if err := runDryCompile(*validateConf, *modulePath, *nodeURI); err != nil {
+		if err := runDryCompile(*validateConf, *modulePath, *nodeURI, *showSecrets); err != nil {
 			log.Fatalf("dry-run compile failed: %v", err)
 		}
 		return
@@ -183,7 +203,22 @@ func main() {
 	}
 }
 
-func runDryCompile(confPath, modPath, uri string) error {
+func readSecretArg(path string) (string, error) {
+	if path == "-" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64*1024))
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func runDryCompile(confPath, modPath, uri string, showSecrets bool) error {
 	rawConf, err := os.ReadFile(confPath)
 	if err != nil {
 		return fmt.Errorf("read conf: %w", err)
@@ -238,6 +273,10 @@ func runDryCompile(confPath, modPath, uri string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(out))
+	text := string(out)
+	if !showSecrets {
+		text = engine.RedactSecrets(text)
+	}
+	fmt.Println(text)
 	return nil
 }

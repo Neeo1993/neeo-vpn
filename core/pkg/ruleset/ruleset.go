@@ -278,14 +278,25 @@ func (c *CacheManager) fetchWithFallback(rawURL string, preferVPN bool) ([]byte,
 			lastErr = err
 			continue
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20)) // 32 MB safety limit
+		const maxFetchBytes = 32 << 20 // 32 MB safety limit
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
 		resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
 			continue
 		}
+		if len(data) > maxFetchBytes {
+			lastErr = fmt.Errorf("response exceeds %d bytes limit for %s", maxFetchBytes, rawURL)
+			continue
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			lastErr = fmt.Errorf("http %d for %s", resp.StatusCode, rawURL)
+			continue
+		}
+		trimmed := strings.TrimSpace(string(data[:min(len(data), 512)]))
+		lowerHead := strings.ToLower(trimmed)
+		if len(data) == 0 || strings.HasPrefix(lowerHead, "<!doctype html") || strings.HasPrefix(lowerHead, "<html") {
+			lastErr = fmt.Errorf("invalid or HTML response for %s", rawURL)
 			continue
 		}
 		return data, att.viaVPN, nil

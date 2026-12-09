@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -115,19 +117,16 @@ func (o *Orchestrator) Status() StatusSnapshot {
 	return o.status
 }
 
-// Start compiles and starts the tunnel (resolving server IPs before TUN starts to prevent routing loops).
+// Start compiles and starts the tunnel (resolving server IPs and validating the plan before
+// tearing down any active tunnel so compilation errors never drop an active connection — M11).
 func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enableKillSwitch bool) (StatusSnapshot, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.status.State == StateConnected {
-		if err := o.stopLocked(); err != nil {
-			return o.status, err
-		}
-	}
-
-	o.status.State = StateConnecting
-	o.status.LastError = ""
+	wasConnected := o.status.State == StateConnected
+	prevStatus := o.status
+	prevSingBox := o.lastSingBox
+	prevXrayJSON := o.lastXrayJSON
 
 	// Resolve server IPs before starting Wintun so route_exclude_address protects
 	// in-process Xray-core and Cronet sockets from looping back into the TUN.
@@ -143,37 +142,98 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 		}
 	}
 
-	if in.ActiveNode != nil && in.ActiveNode.RequiresXray && in.XrayBridgePort == 0 {
-		port, err := pickEphemeralLoopbackPort()
-		if err != nil {
-			return o.failLocked(fmt.Errorf("allocate xray bridge port: %w", err))
+	if in.ActiveNode != nil && in.ActiveNode.RequiresXray {
+		if in.XrayBridgePort == 0 {
+			port, err := pickEphemeralLoopbackPort()
+			if err != nil {
+				if wasConnected {
+					return o.status, fmt.Errorf("allocate xray bridge port: %w", err)
+				}
+				return o.failLocked(fmt.Errorf("allocate xray bridge port: %w", err))
+			}
+			in.XrayBridgePort = port
 		}
-		in.XrayBridgePort = port
+		// M02: Always authenticate the local loopback SOCKS5 bridge with fresh per-session credentials.
+		if in.XrayBridgeUser == "" && in.XrayBridgePass == "" {
+			in.XrayBridgeUser = randomBridgeToken(12)
+			in.XrayBridgePass = randomBridgeToken(24)
+		}
 	}
 
+	// Compile and marshal the full plan BEFORE stopping any active tunnel (M11).
 	plan, err := compiler.Compile(in)
 	if err != nil {
+		if wasConnected {
+			o.logBus.Ingest("WARN", "service", fmt.Sprintf("config compilation failed while connected (keeping active tunnel): %v", err))
+			return o.status, err
+		}
 		return o.failLocked(err)
+	}
+
+	var xrayJSON []byte
+	if plan.RequiresXray {
+		xrayJSON, err = json.MarshalIndent(plan.XrayConfig, "", "  ")
+		if err != nil {
+			if wasConnected {
+				return o.status, err
+			}
+			return o.failLocked(err)
+		}
+	}
+	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
+	if err != nil {
+		if wasConnected {
+			return o.status, err
+		}
+		return o.failLocked(err)
+	}
+
+	if wasConnected {
+		if err := o.stopLocked(); err != nil {
+			return o.status, err
+		}
+	}
+
+	o.status.State = StateConnecting
+	o.status.LastError = ""
+
+	rollbackLocked := func(startErr error) (StatusSnapshot, error) {
+		_ = o.backend.StopSingBox()
+		_ = o.backend.StopXray()
+		if wasConnected && prevSingBox != "" {
+			o.logBus.Ingest("WARN", "service", fmt.Sprintf("new tunnel failed (%v), attempting rollback to previous active tunnel", startErr))
+			rbOK := true
+			if prevXrayJSON != "" {
+				if rbErr := o.backend.StartXray(ctx, []byte(prevXrayJSON)); rbErr != nil {
+					rbOK = false
+				}
+			}
+			if rbOK {
+				if rbErr := o.backend.StartSingBox(ctx, []byte(prevSingBox)); rbErr != nil {
+					_ = o.backend.StopXray()
+					rbOK = false
+				}
+			}
+			if rbOK {
+				o.lastSingBox = prevSingBox
+				o.lastXrayJSON = prevXrayJSON
+				o.status = prevStatus
+				o.logBus.Ingest("INFO", "service", "rollback to previous active tunnel succeeded")
+				return o.status, startErr
+			}
+		}
+		return o.failLocked(startErr)
 	}
 
 	o.lastXrayJSON = ""
 	if plan.RequiresXray {
-		xrayJSON, err := json.MarshalIndent(plan.XrayConfig, "", "  ")
-		if err != nil {
-			return o.failLocked(err)
-		}
 		o.lastXrayJSON = string(xrayJSON)
 		o.logBus.Ingest("INFO", "xray", fmt.Sprintf("starting in-process Xray-core bridge for %s (%s)", in.ActiveNode.Name, in.ActiveNode.Transport.Type))
 		if err := o.backend.StartXray(ctx, xrayJSON); err != nil {
-			return o.failLocked(fmt.Errorf("start in-process xray: %w", err))
+			return rollbackLocked(fmt.Errorf("start in-process xray: %w", err))
 		}
 	}
 
-	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
-	if err != nil {
-		_ = o.backend.StopXray()
-		return o.failLocked(err)
-	}
 	o.lastSingBox = string(sbJSON)
 
 	if err := o.backend.StartSingBox(ctx, sbJSON); err != nil {
@@ -197,8 +257,7 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 			}
 		}
 		if err != nil {
-			_ = o.backend.StopXray()
-			return o.failLocked(fmt.Errorf("start sing-box: %w", err))
+			return rollbackLocked(fmt.Errorf("start sing-box: %w", err))
 		}
 	}
 
@@ -207,9 +266,7 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 			VPNServerHost:        in.ActiveNode.Server,
 			ExcludedProcessPaths: in.SplitTunnel.ProcessPaths,
 		}); err != nil {
-			_ = o.backend.StopSingBox()
-			_ = o.backend.StopXray()
-			return o.failLocked(fmt.Errorf("enable kill switch: %w", err))
+			return rollbackLocked(fmt.Errorf("enable kill switch: %w", err))
 		}
 	}
 
@@ -225,6 +282,14 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 	}
 	o.logBus.Ingest("INFO", "service", fmt.Sprintf("connected to %s (%s)", in.ActiveNode.Name, in.ActiveNode.Protocol))
 	return o.status, nil
+}
+
+func randomBridgeToken(numBytes int) string {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 // Stop tears down sing-box, optional in-process xray-core, and Kill Switch cleanly.

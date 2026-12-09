@@ -4,6 +4,7 @@ package winutil
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -11,9 +12,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// TerminateProcessesByName cleanly terminates all running processes matching exeName (case-insensitive)
-// using native Win32 Toolhelp32 APIs (zero taskkill.exe calls).
-func TerminateProcessesByName(exeName string) {
+var (
+	kernel32ProcDLL               = windows.NewLazySystemDLL("kernel32.dll")
+	procQueryFullProcessImageName = kernel32ProcDLL.NewProc("QueryFullProcessImageNameW")
+)
+
+// TerminateProcessesByPath cleanly terminates running processes whose full executable image path
+// matches expectedExePath (case-insensitive) using native Win32 Toolhelp32 + QueryFullProcessImageNameW.
+func TerminateProcessesByPath(expectedExePath string) {
+	cleanExpected := filepath.Clean(strings.TrimSpace(expectedExePath))
+	if cleanExpected == "" {
+		return
+	}
+	exeName := filepath.Base(cleanExpected)
+
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return
@@ -29,9 +41,22 @@ func TerminateProcessesByName(exeName string) {
 	for {
 		name := syscall.UTF16ToString(pe.ExeFile[:])
 		if pe.ProcessID != selfPID && strings.EqualFold(name, exeName) {
-			if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pe.ProcessID); err == nil {
-				_ = windows.TerminateProcess(h, 0)
-				_, _ = windows.WaitForSingleObject(h, 3000)
+			if h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pe.ProcessID); err == nil {
+				var buf [windows.MAX_PATH * 4]uint16
+				size := uint32(len(buf))
+				r1, _, _ := procQueryFullProcessImageName.Call(
+					uintptr(h),
+					0,
+					uintptr(unsafe.Pointer(&buf[0])),
+					uintptr(unsafe.Pointer(&size)),
+				)
+				if r1 != 0 && size > 0 {
+					actualPath := filepath.Clean(syscall.UTF16ToString(buf[:size]))
+					if strings.EqualFold(actualPath, cleanExpected) {
+						_ = windows.TerminateProcess(h, 0)
+						_, _ = windows.WaitForSingleObject(h, 3000)
+					}
+				}
 				_ = windows.CloseHandle(h)
 			}
 		}

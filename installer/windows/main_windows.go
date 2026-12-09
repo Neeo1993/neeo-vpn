@@ -5,7 +5,10 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,12 +18,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
 	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -133,12 +138,20 @@ func main() {
 	}
 
 	if silent {
-		if err := performInstall(targetDir, createShortcut, installPresets, false); err != nil {
+		validDir, err := validateInstallDir(targetDir)
+		if err != nil {
+			showMessageBox(0, "Neeo VPN", "Недопустимая папка установки:\n"+err.Error(), mbOK|mbIconError)
+			os.Exit(1)
+		}
+		if err := performInstall(validDir, createShortcut, installPresets, false); err != nil {
 			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		_ = applyPostInstallPrefs(targetDir, true, true)
-		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+targetDir, mbOK|mbIconInformation)
+		if err := applyPostInstallPrefs(validDir, true, true); err != nil {
+			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
+			os.Exit(1)
+		}
+		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+validDir, mbOK|mbIconInformation)
 		return
 	}
 
@@ -149,25 +162,67 @@ func main() {
 	}
 	defer ln.Close()
 
+	tokenBuf := make([]byte, 32)
+	if _, err := rand.Read(tokenBuf); err != nil {
+		showMessageBox(0, "Neeo VPN", "Ошибка генерации токена сеанса: "+err.Error(), mbOK|mbIconError)
+		return
+	}
+	sessionToken := hex.EncodeToString(tokenBuf)
+	expectedHost := ln.Addr().String()
+	expectedOrigin := "http://" + expectedHost
+
 	var ownerHWND syscall.Handle
 	var wv webview2.WebView
+	var stateMu sync.Mutex
+	var installedDir string
+	var installDone bool
+	var postInstallDone bool
+
+	guard := func(method string, next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != method {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+				return
+			}
+			if r.Host != expectedHost {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden host"})
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden origin"})
+				return
+			}
+			tok := r.Header.Get("X-Neeo-Token")
+			if len(tok) != len(sessionToken) || subtle.ConstantTimeCompare([]byte(tok), []byte(sessionToken)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				return
+			}
+			next(w, r)
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" || r.Host != expectedHost {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(installerHTML))
 	})
 	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(embeddedLogoMarkPNG)
 	})
-	mux.HandleFunc("/api/defaults", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/defaults", guard(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"default_dir": defaultInstallDir(),
 			"version":     appVersion,
 		})
-	})
-	mux.HandleFunc("/api/browse", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/browse", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		chosen := browseFolder(ownerHWND)
 		if chosen != "" {
 			if !strings.EqualFold(filepath.Base(chosen), "NeeoVPN") && !strings.EqualFold(filepath.Base(chosen), "Neeo VPN") {
@@ -175,49 +230,81 @@ func main() {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"path": chosen})
-	})
-	mux.HandleFunc("/api/install", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/install", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		if installDone {
+			stateMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "установка уже выполнена"})
+			return
+		}
+		stateMu.Unlock()
+
 		var req struct {
 			Dir      string `json:"dir"`
 			Shortcut bool   `json:"shortcut"`
 			Presets  bool   `json:"presets"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		dir := strings.TrimSpace(req.Dir)
-		if dir == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Укажите папку установки"})
+		validDir, err := validateInstallDir(req.Dir)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if err := performInstall(dir, req.Shortcut, req.Presets, false); err != nil {
+		if err := performInstall(validDir, req.Shortcut, req.Presets, false); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": dir})
-	})
-	mux.HandleFunc("/api/post-install", func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		installedDir = validDir
+		installDone = true
+		stateMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": validDir})
+	}))
+	mux.HandleFunc("/api/post-install", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		if !installDone || installedDir == "" {
+			stateMu.Unlock()
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "установка ещё не завершена"})
+			return
+		}
+		if postInstallDone {
+			stateMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "финальная настройка уже выполнена"})
+			return
+		}
+		trustedDir := installedDir
+		stateMu.Unlock()
+
 		var req struct {
-			Dir            string `json:"dir"`
-			AutoStart      bool   `json:"auto_start"`
-			MinimizeToTray bool   `json:"minimize_to_tray"`
+			AutoStart      bool `json:"auto_start"`
+			MinimizeToTray bool `json:"minimize_to_tray"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if strings.TrimSpace(req.Dir) != "" {
-			_ = applyPostInstallPrefs(strings.TrimSpace(req.Dir), req.AutoStart, req.MinimizeToTray)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
 		}
+		if err := applyPostInstallPrefs(trustedDir, req.AutoStart, req.MinimizeToTray); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		stateMu.Lock()
+		postInstallDone = true
+		stateMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		if wv != nil {
 			wv.Dispatch(func() { wv.Terminate() })
 		}
-	})
-	mux.HandleFunc("/api/close", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/close", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		if wv != nil {
 			wv.Dispatch(func() { wv.Terminate() })
 		}
-	})
+	}))
 
 	go func() {
 		_ = http.Serve(ln, mux)
@@ -241,7 +328,10 @@ func main() {
 			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
 			return
 		}
-		_ = applyPostInstallPrefs(target, true, true)
+		if err := applyPostInstallPrefs(target, true, true); err != nil {
+			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
+			return
+		}
 		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+target, mbOK|mbIconInformation)
 		return
 	}
@@ -257,15 +347,53 @@ func main() {
 		}
 	}
 
+	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
 	wv.SetSize(560, 370, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
 }
 
+func validateInstallDir(raw string) (string, error) {
+	dir := strings.TrimSpace(raw)
+	if dir == "" {
+		return "", fmt.Errorf("укажите папку установки")
+	}
+	if strings.HasPrefix(dir, `\\`) || strings.HasPrefix(dir, "//") {
+		return "", fmt.Errorf("сетевые пути (UNC) не поддерживаются")
+	}
+	if strings.Contains(dir, "..") {
+		return "", fmt.Errorf("недопустимый путь установки")
+	}
+	clean := filepath.Clean(dir)
+	if !filepath.IsAbs(clean) || len(clean) < 3 || clean[1] != ':' || (clean[2] != '\\' && clean[2] != '/') {
+		return "", fmt.Errorf("укажите локальный абсолютный путь (например, C:\\Program Files\\NeeoVPN)")
+	}
+	// Reject existing symlinks / junction points along the path hierarchy.
+	cur := clean
+	for {
+		p16, err := windows.UTF16PtrFromString(cur)
+		if err == nil {
+			if attrs, aErr := windows.GetFileAttributes(p16); aErr == nil {
+				if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+					return "", fmt.Errorf("путь установки содержит символическую ссылку или точку повторного анализа: %s", cur)
+				}
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return clean, nil
+}
+
 func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
-	// 1. Stop Windows Service and any running UI client via pure Win32 APIs (zero taskkill/sc)
-	_ = winutil.StopService()
-	winutil.TerminateProcessesByName("neeo-vpn.exe")
+	// 1. Stop Windows Service and any running UI client in targetDir via pure Win32 APIs (zero taskkill/sc)
+	if err := winutil.StopService(); err != nil {
+		return fmt.Errorf("остановка службы: %w", err)
+	}
+	winutil.TerminateProcessesByPath(filepath.Join(targetDir, "neeo-vpn.exe"))
 	time.Sleep(350 * time.Millisecond)
 
 	dataDir := filepath.Join(targetDir, "data")
@@ -405,8 +533,12 @@ func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool
 	_ = winutil.SetAutoStart(exePath, autoStart)
 
 	// Restart service cleanly so it reloads updated user_config.json immediately
-	_ = winutil.StopService()
-	_ = winutil.InstallAndStartService(exePath, dataDir)
+	if err := winutil.StopService(); err != nil {
+		return fmt.Errorf("перезапуск службы (stop): %w", err)
+	}
+	if err := winutil.InstallAndStartService(exePath, dataDir); err != nil {
+		return fmt.Errorf("перезапуск службы (start): %w", err)
+	}
 	return nil
 }
 
@@ -904,14 +1036,17 @@ const installerHTML = `<!doctype html>
 
 <script>
 let installedDir = '';
+function apiHeaders(extra) {
+  return Object.assign({ 'X-Neeo-Token': window.__NEEO_TOKEN__ || '' }, extra || {});
+}
 
-fetch('/api/defaults').then(r=>r.json()).then(d => {
+fetch('/api/defaults', { headers: apiHeaders() }).then(r=>r.json()).then(d => {
   document.getElementById('dirInput').value = d.default_dir || '';
   if (d.version) document.getElementById('verTag').textContent = 'v' + d.version;
 });
 
 async function doBrowse() {
-  const r = await fetch('/api/browse').then(x=>x.json());
+  const r = await fetch('/api/browse', { method: 'POST', headers: apiHeaders() }).then(x=>x.json());
   if (r.path) document.getElementById('dirInput').value = r.path;
 }
 
@@ -934,7 +1069,7 @@ async function doInstall() {
   try {
     const res = await fetch('/api/install', {
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers: apiHeaders({'Content-Type':'application/json'}),
       body: JSON.stringify({ dir, shortcut, presets })
     });
     const data = await res.json();
@@ -959,22 +1094,26 @@ async function doFinishAndClose() {
   const btn = document.getElementById('finishBtn');
   btn.disabled = true;
   try {
-    await fetch('/api/post-install', {
+    const res = await fetch('/api/post-install', {
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers: apiHeaders({'Content-Type':'application/json'}),
       body: JSON.stringify({
-        dir: installedDir,
         auto_start: document.getElementById('chkPostAutoStart').checked,
         minimize_to_tray: document.getElementById('chkPostTray').checked
       })
     });
-  } catch (_) {
-    await fetch('/api/close');
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Ошибка финальной настройки');
+    }
+  } catch (e) {
+    btn.disabled = false;
+    await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
   }
 }
 
 async function doClose() {
-  await fetch('/api/close');
+  await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
 }
 </script>
 </body>

@@ -3,7 +3,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -82,41 +86,95 @@ func main() {
 	}
 	defer ln.Close()
 
+	tokenBuf := make([]byte, 32)
+	if _, err := rand.Read(tokenBuf); err != nil {
+		runFallbackDialog(installDir, exePath)
+		return
+	}
+	sessionToken := hex.EncodeToString(tokenBuf)
+	expectedHost := ln.Addr().String()
+	expectedOrigin := "http://" + expectedHost
+
 	var ownerHWND syscall.Handle
 	var wv webview2.WebView
+	var stateMu sync.Mutex
+	var uninstallDone bool
+
+	guard := func(method string, next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != method {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+				return
+			}
+			if r.Host != expectedHost {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden host"})
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden origin"})
+				return
+			}
+			tok := r.Header.Get("X-Neeo-Token")
+			if len(tok) != len(sessionToken) || subtle.ConstantTimeCompare([]byte(tok), []byte(sessionToken)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				return
+			}
+			next(w, r)
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" || r.Host != expectedHost {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(uninstallerHTML))
 	})
 	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(embeddedLogoMarkPNG)
 	})
-	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/info", guard(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"dir":     installDir,
 			"version": appVersion,
 		})
-	})
-	mux.HandleFunc("/api/uninstall", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/uninstall", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		if uninstallDone {
+			stateMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "удаление уже выполнено"})
+			return
+		}
+		stateMu.Unlock()
+
 		var req struct {
 			RemoveData bool `json:"remove_data"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "некорректный запрос: " + err.Error()})
+			return
+		}
 		if err := performUninstall(installDir, exePath, req.RemoveData); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		stateMu.Lock()
+		uninstallDone = true
+		stateMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("/api/close", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/api/close", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		if wv != nil {
 			wv.Dispatch(func() { wv.Terminate() })
 		}
-	})
+	}))
 
 	go func() {
 		_ = http.Serve(ln, mux)
@@ -150,6 +208,7 @@ func main() {
 		}
 	}
 
+	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
 	wv.SetSize(520, 330, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
@@ -168,9 +227,11 @@ func runFallbackDialog(installDir, exePath string) {
 }
 
 func performUninstall(installDir, selfExe string, removeData bool) error {
-	// 1. Stop and uninstall NeeoVPNService + terminate UI via pure Win32 APIs (zero sc/taskkill/schtasks)
-	_ = winutil.UninstallService()
-	winutil.TerminateProcessesByName("neeo-vpn.exe")
+	// 1. Stop and uninstall NeeoVPNService + terminate UI in installDir via pure Win32 APIs (zero sc/taskkill/schtasks)
+	if err := winutil.UninstallService(); err != nil {
+		return fmt.Errorf("удаление службы: %w", err)
+	}
+	winutil.TerminateProcessesByPath(filepath.Join(installDir, "neeo-vpn.exe"))
 	time.Sleep(400 * time.Millisecond)
 
 	// 2. Remove HKCU\...\Run autostart and Apps & Features registry entries via Win32 Registry API
@@ -352,7 +413,10 @@ const uninstallerHTML = `<!doctype html>
   </div>
 </div>
 <script>
-fetch('/api/info').then(r=>r.json()).then(d => {
+function apiHeaders(extra) {
+  return Object.assign({ 'X-Neeo-Token': window.__NEEO_TOKEN__ || '' }, extra || {});
+}
+fetch('/api/info', { headers: apiHeaders() }).then(r=>r.json()).then(d => {
   document.getElementById('dirPath').textContent = d.dir || '';
 });
 async function doUninstall() {
@@ -365,7 +429,7 @@ async function doUninstall() {
   try {
     const res = await fetch('/api/uninstall', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: apiHeaders({'Content-Type': 'application/json'}),
       body: JSON.stringify({ remove_data: removeData })
     });
     const data = await res.json();
@@ -381,7 +445,7 @@ async function doUninstall() {
   }
 }
 async function doClose() {
-  await fetch('/api/close');
+  await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
 }
 </script>
 </body>

@@ -57,10 +57,13 @@ func ExtractCountriesFromMMDB(mmdbPath string, countryCodes []string, outDir str
 	wanted := make(map[string]bool, len(countryCodes))
 	buckets := make(map[string][]string, len(countryCodes))
 	for _, cc := range countryCodes {
-		norm := strings.ToUpper(strings.TrimSpace(cc))
-		if norm != "" {
+		norm, ok := sanitizeCountryCode(cc)
+		if ok {
 			wanted[norm] = true
 		}
+	}
+	if len(wanted) == 0 {
+		return map[string]string{}, nil
 	}
 
 	db, err := maxminddb.Open(mmdbPath)
@@ -88,6 +91,10 @@ func ExtractCountriesFromMMDB(mmdbPath string, countryCodes []string, outDir str
 		return nil, fmt.Errorf("iterate mmdb networks: %w", err)
 	}
 
+	absOutDir, err := filepath.Abs(outDir)
+	if err != nil {
+		return nil, err
+	}
 	result := make(map[string]string, len(wanted))
 	for cc := range wanted {
 		cidrs := buckets[cc]
@@ -99,7 +106,10 @@ func ExtractCountriesFromMMDB(mmdbPath string, countryCodes []string, outDir str
 		if err != nil {
 			return nil, err
 		}
-		target := filepath.Join(outDir, "geoip_"+strings.ToLower(cc)+".json")
+		target, err := safeJoinFilename(absOutDir, "geoip_"+strings.ToLower(cc)+".json")
+		if err != nil {
+			return nil, err
+		}
 		if err := atomicWriteFile(target, encoded, 0o644); err != nil {
 			return nil, err
 		}
@@ -125,10 +135,13 @@ func ExtractASNsFromMMDB(mmdbPath string, asns []string, outDir string) (map[str
 	wanted := make(map[string]bool, len(asns))
 	buckets := make(map[string][]string, len(asns))
 	for _, raw := range asns {
-		norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(raw)), "AS")
-		if norm != "" {
+		norm, ok := sanitizeASN(raw)
+		if ok {
 			wanted[norm] = true
 		}
+	}
+	if len(wanted) == 0 {
+		return map[string]string{}, nil
 	}
 
 	db, err := maxminddb.Open(mmdbPath)
@@ -156,6 +169,10 @@ func ExtractASNsFromMMDB(mmdbPath string, asns []string, outDir string) (map[str
 		return nil, fmt.Errorf("iterate asn mmdb networks: %w", err)
 	}
 
+	absOutDir, err := filepath.Abs(outDir)
+	if err != nil {
+		return nil, err
+	}
 	result := make(map[string]string, len(wanted))
 	for asn := range wanted {
 		cidrs := buckets[asn]
@@ -167,11 +184,56 @@ func ExtractASNsFromMMDB(mmdbPath string, asns []string, outDir string) (map[str
 		if err != nil {
 			return nil, err
 		}
-		target := filepath.Join(outDir, "asn_"+asn+".json")
+		target, err := safeJoinFilename(absOutDir, "asn_"+asn+".json")
+		if err != nil {
+			return nil, err
+		}
 		if err := atomicWriteFile(target, encoded, 0o644); err != nil {
 			return nil, err
 		}
 		result[asn] = target
 	}
 	return result, nil
+}
+
+// sanitizeCountryCode validates GEOIP country codes (strictly 2 ASCII letters or known safe aliases)
+// to prevent path traversal when constructing cache filenames (H08).
+func sanitizeCountryCode(raw string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "PRIVATE" || s == "LAN" {
+		return s, true
+	}
+	if len(s) != 2 {
+		return "", false
+	}
+	if s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
+		return "", false
+	}
+	return s, true
+}
+
+// sanitizeASN validates IP-ASN values (strictly numeric after optional "AS" prefix) to prevent path traversal (H08).
+func sanitizeASN(raw string) (string, bool) {
+	s := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(raw)), "AS")
+	if len(s) == 0 || len(s) > 10 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func safeJoinFilename(absOutDir, filename string) (string, error) {
+	if strings.ContainsAny(filename, `/\`) || strings.Contains(filename, "..") || filepath.Base(filename) != filename {
+		return "", fmt.Errorf("invalid cache filename: %q", filename)
+	}
+	target := filepath.Join(absOutDir, filename)
+	rel, err := filepath.Rel(absOutDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("cache path escapes output directory: %q", target)
+	}
+	return target, nil
 }

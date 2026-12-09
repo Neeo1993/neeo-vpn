@@ -32,19 +32,29 @@ func StopService() error {
 	defer s.Close()
 
 	st, err := s.Query()
-	if err != nil || st.State == svc.Stopped {
+	if err != nil {
+		return fmt.Errorf("запрос состояния службы %s: %w", ServiceName, err)
+	}
+	if st.State == svc.Stopped {
 		return nil
 	}
-	_, _ = s.Control(svc.Stop)
+	if _, err := s.Control(svc.Stop); err != nil {
+		return fmt.Errorf("остановка службы %s: %w", ServiceName, err)
+	}
+	lastState := st.State
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()
-		if err != nil || st.State == svc.Stopped {
+		if err != nil {
+			return fmt.Errorf("ожидание остановки службы %s: %w", ServiceName, err)
+		}
+		lastState = st.State
+		if st.State == svc.Stopped {
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return nil
+	return fmt.Errorf("таймаут остановки службы %s (последнее состояние: %d)", ServiceName, lastState)
 }
 
 // InstallAndStartService creates or updates NeeoVPNService via native Win32 SCM APIs
@@ -74,12 +84,22 @@ func InstallAndStartService(exePath, dataDir string) error {
 		// Ensure stopped before updating binary path
 		if st, qErr := s.Query(); qErr == nil && st.State != svc.Stopped {
 			_, _ = s.Control(svc.Stop)
+			stopped := false
+			lastState := st.State
 			deadline := time.Now().Add(8 * time.Second)
 			for time.Now().Before(deadline) {
-				if st, qErr := s.Query(); qErr != nil || st.State == svc.Stopped {
-					break
+				if st, qErr := s.Query(); qErr == nil {
+					lastState = st.State
+					if st.State == svc.Stopped {
+						stopped = true
+						break
+					}
 				}
 				time.Sleep(200 * time.Millisecond)
+			}
+			if !stopped {
+				s.Close()
+				return fmt.Errorf("не удалось остановить существующую службу %s перед обновлением (состояние: %d)", ServiceName, lastState)
 			}
 		}
 		if curCfg, cErr := s.Config(); cErr == nil {
@@ -110,15 +130,19 @@ func InstallAndStartService(exePath, dataDir string) error {
 		return fmt.Errorf("запуск службы %s: %w", ServiceName, err)
 	}
 
+	var lastState svc.State
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()
-		if err == nil && st.State == svc.Running {
-			return nil
+		if err == nil {
+			lastState = st.State
+			if st.State == svc.Running {
+				return nil
+			}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return nil
+	return fmt.Errorf("служба %s не перешла в состояние Running за 10 с (состояние: %d)", ServiceName, lastState)
 }
 
 // UninstallService stops and deletes NeeoVPNService via Win32 SCM APIs.

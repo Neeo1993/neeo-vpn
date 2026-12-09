@@ -2,12 +2,14 @@
 
 package killswitch
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 // windowsWFPController implements OS-level Kill Switch via Windows Filtering Platform (WFP).
-// Production implementation registers filters inside a dynamic WFP session
-// (FWPM_SESSION_FLAG_DYNAMIC) so Windows automatically tears down all block rules
-// if neeo-service crashes or exits unexpectedly.
+// Until WFP filters are implemented and verified, Enable returns an explicit error instead
+// of reporting false protection (H05).
 type windowsWFPController struct {
 	mu      sync.Mutex
 	enabled bool
@@ -21,12 +23,8 @@ func NewController() Controller {
 func (w *windowsWFPController) Enable(policy Policy) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// TODO(stage-3): Open dynamic WFP engine handle (FwpmEngineOpen0),
-	// add sublayer, permit loopback/LAN/DHCP/VPNServerHost/NeeoTUN/ExcludedProcessPaths,
-	// and block all remaining outbound traffic.
-	w.policy = policy
-	w.enabled = true
-	return nil
+	w.enabled = false
+	return errors.New("Windows Kill Switch (WFP) отключён: сетевые фильтры не реализованы")
 }
 
 func (w *windowsWFPController) Disable() error {

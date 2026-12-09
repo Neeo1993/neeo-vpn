@@ -2,8 +2,12 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -19,23 +23,106 @@ import (
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte
 
-// ServeWebUI listens on addr and serves the desktop/local UI API.
+// ServeOptions configures authentication and origin/host checks for the local UI HTTP server.
+type ServeOptions struct {
+	AuthToken    string
+	ExpectedHost string
+}
+
+// GenerateSessionToken returns a cryptographically random 256-bit hex session token.
+func GenerateSessionToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func isLoopbackHost(hostPort string) bool {
+	host := hostPort
+	if h, _, err := net.SplitHostPort(hostPort); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func apiAuthMiddleware(next http.Handler, opts ServeOptions) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isAPI := strings.HasPrefix(r.URL.Path, "/api/")
+		if isAPI {
+			w.Header().Set("Cache-Control", "no-store")
+			r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		}
+		if opts.AuthToken == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if opts.ExpectedHost != "" && r.Host != opts.ExpectedHost && !isLoopbackHost(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden host"})
+			return
+		}
+		if isAPI {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				expectedOrigin := "http://" + r.Host
+				if origin != expectedOrigin {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
+					return
+				}
+			}
+			tok := r.Header.Get("X-Neeo-Token")
+			if len(tok) != len(opts.AuthToken) || subtle.ConstantTimeCompare([]byte(tok), []byte(opts.AuthToken)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			if r.Method == http.MethodPost && (r.ContentLength > 0 || len(r.TransferEncoding) > 0) {
+				ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+				if !strings.HasPrefix(ct, "application/json") {
+					writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "expected application/json"})
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ServeWebUI listens on a loopback addr and serves the desktop/local UI API with a random session token.
 func ServeWebUI(ctx context.Context, mgr *Manager, addr string, openBrowser bool) error {
+	if !isLoopbackHost(addr) {
+		return fmt.Errorf("refusing to bind UI API to non-loopback address %q", addr)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
+	token := GenerateSessionToken()
+	actualAddr := ln.Addr().String()
 	if openBrowser {
 		go func() {
 			time.Sleep(350 * time.Millisecond)
-			tryOpenBrowser("http://" + addr)
+			tryOpenBrowser("http://" + actualAddr + "/?token=" + token)
 		}()
+	} else {
+		log.Printf("[neeo] UI URL: http://%s/?token=%s", actualAddr, token)
 	}
-	return ServeOnListener(ctx, mgr, ln)
+	return ServeOnListenerWithOptions(ctx, mgr, ln, ServeOptions{
+		AuthToken:    token,
+		ExpectedHost: actualAddr,
+	})
 }
 
-// ServeOnListener attaches the Neeo VPN local HTTP API to an existing loopback listener.
+// ServeOnListener attaches the Neeo VPN local HTTP API to an existing listener (e.g. Named Pipe).
 func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
+	return ServeOnListenerWithOptions(ctx, mgr, ln, ServeOptions{})
+}
+
+// ServeOnListenerWithOptions attaches the Neeo VPN local HTTP API with optional token/host enforcement.
+func ServeOnListenerWithOptions(ctx context.Context, mgr *Manager, ln net.Listener, opts ServeOptions) error {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -278,12 +365,20 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 
 	mux.HandleFunc("/api/connections", func(w http.ResponseWriter, r *http.Request) {
 		cfg := mgr.GetConfig()
-		if cfg.ClashAPIAddr == "" {
+		if cfg.ClashAPIAddr == "" || !isLoopbackHost(cfg.ClashAPIAddr) {
 			writeJSON(w, http.StatusOK, map[string]any{"connections": []any{}, "downloadTotal": 0, "uploadTotal": 0})
 			return
 		}
 		client := &http.Client{Timeout: 1500 * time.Millisecond}
-		resp, err := client.Get("http://" + cfg.ClashAPIAddr + "/connections")
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://"+cfg.ClashAPIAddr+"/connections", nil)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"connections": []any{}, "downloadTotal": 0, "uploadTotal": 0})
+			return
+		}
+		if secret := mgr.ClashAPISecret(); secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"connections": []any{}, "downloadTotal": 0, "uploadTotal": 0})
 			return
@@ -444,7 +539,7 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 	})
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           apiAuthMiddleware(mux, opts),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -1749,9 +1844,9 @@ const desktopAppHTML = `<!doctype html>
             </div>
             <textarea id="splitProcs" rows="4" style="width:320px; min-height:84px;" placeholder="steam.exe&#10;discord.exe&#10;qbittorrent.exe"></textarea>
           </div>
-          <div class="setting-row" id="killSwitchDesktopRow">
-            <div class="setting-label">Kill Switch (экспериментально)</div>
-            <label class="check-row"><input type="checkbox" id="killSwitch" /> <span>Включить</span></label>
+          <div class="setting-row" id="killSwitchDesktopRow" style="display:none;">
+            <div class="setting-label">Kill Switch</div>
+            <label class="check-row"><input type="checkbox" id="killSwitch" disabled /> <span>Временно отключено</span></label>
           </div>
         </div>
 
@@ -1768,7 +1863,7 @@ const desktopAppHTML = `<!doctype html>
             <div class="setting-label">Отчёт для диагностики</div>
             <div class="row">
               <button class="btn sec sm" onclick="copyDebugReport()">Скопировать</button>
-              <a class="btn sec sm" href="/api/debug-report" download="neeo-vpn-debug.txt">Скачать файл</a>
+              <button class="btn sec sm" onclick="downloadDebugReport()">Скачать файл</button>
             </div>
           </div>
         </div>
@@ -1871,10 +1966,40 @@ let dnsFilter = 'ALL';
 let paused = false;
 let busyConnecting = false;
 
+let _sessionToken = '';
+function getApiToken() {
+  if (_sessionToken) return _sessionToken;
+  if (typeof window.__NEEO_TOKEN__ === 'string' && window.__NEEO_TOKEN__) {
+    _sessionToken = window.__NEEO_TOKEN__;
+    return _sessionToken;
+  }
+  if (window.NeeoAuth && typeof window.NeeoAuth.getToken === 'function') {
+    const t = window.NeeoAuth.getToken();
+    if (t) { _sessionToken = t; return _sessionToken; }
+  }
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlTok = params.get('token');
+    if (urlTok) {
+      _sessionToken = urlTok;
+      window.history.replaceState(null, '', window.location.pathname || '/');
+      return _sessionToken;
+    }
+  } catch (_) {}
+  return '';
+}
+
+function apiHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const tok = getApiToken();
+  if (tok) h['X-Neeo-Token'] = tok;
+  return h;
+}
+
 async function api(path, method='GET', body=null) {
   const res = await fetch(path, {
     method,
-    headers: body ? {'Content-Type':'application/json'} : {},
+    headers: apiHeaders(body ? {'Content-Type':'application/json'} : {}),
     body: body ? JSON.stringify(body) : null
   });
   const data = await res.json();
@@ -2524,6 +2649,20 @@ function renderConfigsList(cfg) {
   const list = cfg.configs || [];
   const activeId = cfg.active_config_id || '';
   const el = document.getElementById('configsList');
+  if (!el._delegated) {
+    el._delegated = true;
+    el.addEventListener('click', (ev) => {
+      const target = ev.target.closest('[data-cfg-action]');
+      if (!target || !el.contains(target)) return;
+      const action = target.getAttribute('data-cfg-action');
+      const id = target.getAttribute('data-cfg-id') || '';
+      if (!id) return;
+      if (action === 'select') selectConfigProfile(id);
+      else if (action === 'detail') openConfigDetail(id, 'configs');
+      else if (action === 'refresh') refreshConfigProfile(id);
+      else if (action === 'delete') deleteConfigProfile(id);
+    });
+  }
   if (!list.length) {
     el.innerHTML = '<div class="empty">Нет сохранённых конфигов. Нажмите «Добавить конфиг», чтобы загрузить .conf по ссылке или создать свой.</div>';
     return;
@@ -2531,9 +2670,10 @@ function renderConfigsList(cfg) {
   el.innerHTML = list.map(c => {
     const isAct = c.id === activeId;
     const crCount = (c.custom_rules || []).length;
+    const safeId = esc(c.id);
     return '<div class="list-row ' + (isAct ? 'selected' : '') + '">'
-      + '<span class="radio-dot ' + (isAct ? 'on' : '') + '" style="cursor:pointer;" onclick="selectConfigProfile(\'' + esc(c.id) + '\')"></span>'
-      + '<div class="list-main" style="cursor:pointer;" onclick="selectConfigProfile(\'' + esc(c.id) + '\')">'
+      + '<span class="radio-dot ' + (isAct ? 'on' : '') + '" style="cursor:pointer;" data-cfg-action="select" data-cfg-id="' + safeId + '"></span>'
+      + '<div class="list-main" style="cursor:pointer;" data-cfg-action="select" data-cfg-id="' + safeId + '">'
       + '<div class="list-title">'
       + '<span>' + esc(c.name) + '</span>'
       + (isAct ? '<span class="tag proxy">Активный</span>' : '')
@@ -2542,9 +2682,9 @@ function renderConfigsList(cfg) {
       + '<div class="list-meta">' + esc(c.source || 'Локальный конфиг') + (c.last_updated ? (' · обновлён ' + esc(c.last_updated)) : '') + '</div>'
       + '</div>'
       + '<div class="row">'
-      + '<button class="btn sec sm" onclick="openConfigDetail(\'' + esc(c.id) + '\', \'configs\')">Настроить</button>'
-      + (c.source ? '<button class="btn ghost sm icon-only" title="Обновить из URL" aria-label="Обновить" onclick="refreshConfigProfile(\'' + esc(c.id) + '\')"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>' : '')
-      + '<button class="btn ghost sm icon-only" title="Удалить конфиг" aria-label="Удалить" onclick="deleteConfigProfile(\'' + esc(c.id) + '\')"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
+      + '<button class="btn sec sm" data-cfg-action="detail" data-cfg-id="' + safeId + '">Настроить</button>'
+      + (c.source ? '<button class="btn ghost sm icon-only" title="Обновить из URL" aria-label="Обновить" data-cfg-action="refresh" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>' : '')
+      + '<button class="btn ghost sm icon-only" title="Удалить конфиг" aria-label="Удалить" data-cfg-action="delete" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
       + '</div></div>';
   }).join('');
 }
@@ -2986,11 +3126,32 @@ async function toggleVPN() {
 
 async function copyDebugReport() {
   try {
-    const res = await fetch('/api/debug-report');
+    const res = await fetch('/api/debug-report', { headers: apiHeaders() });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const txt = await res.text();
     await navigator.clipboard.writeText(txt);
     toast('Отчёт скопирован');
   } catch (e) { toast('Не удалось скопировать: ' + e.message); }
+}
+
+async function downloadDebugReport() {
+  try {
+    if (window.NeeoAuth && typeof window.NeeoAuth.shareDebugReport === 'function') {
+      window.NeeoAuth.shareDebugReport();
+      return;
+    }
+    const res = await fetch('/api/debug-report', { headers: apiHeaders() });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'neeo-vpn-debug.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { toast('Не удалось скачать отчёт: ' + e.message); }
 }
 
 /* ---------- UNIFIED LOGS ---------- */

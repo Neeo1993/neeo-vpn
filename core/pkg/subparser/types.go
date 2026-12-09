@@ -74,6 +74,7 @@ type WireGuardConfig struct {
 // Node is the canonical internal representation of a proxy server.
 type Node struct {
 	ID           string           `json:"id"`
+	SourceID     string           `json:"source_id,omitempty"`
 	Name         string           `json:"name"`
 	Group        string           `json:"group,omitempty"`
 	Protocol     Protocol         `json:"protocol"`

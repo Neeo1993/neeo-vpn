@@ -48,7 +48,11 @@ type CompileInput struct {
 	GeoIPRuleSetPaths map[string]string // uppercase ISO country code (e.g. "RU") -> local rule-set path
 	ASNRuleSetPaths   map[string]string // numeric ASN (e.g. "13335") -> local rule-set path
 	XrayBridgePort    uint16            // local ephemeral port used only when ActiveNode.RequiresXray == true
-	ClashAPIAddr      string            // e.g. "127.0.0.1:9090" for live connections/stats telemetry
+	XrayBridgeUser    string            // per-session random SOCKS5 username for Xray bridge (M02)
+	XrayBridgePass    string            // per-session random SOCKS5 password for Xray bridge (M02)
+	ClashAPIAddr      string            // e.g. "127.0.0.1:9090" for live connections/stats telemetry (loopback only)
+	ClashAPISecret    string            // per-session random Bearer secret for Clash API (M01)
+	StrictRuleSets    bool              // if true, fail compilation when required RULE-SET/GeoIP/ASN are missing (H07)
 	CacheFilePath     string            // writable path for sing-box cache.db (critical on Android where cwd is read-only "/")
 	TunInterfaceName  string            // e.g. "NeeoTUN"
 	DebugMode         bool              // enables debug log level in both sing-box and xray-core
@@ -69,6 +73,24 @@ type CompiledPlan struct {
 func Compile(in CompileInput) (*CompiledPlan, error) {
 	if in.ActiveNode == nil {
 		return nil, fmt.Errorf("active proxy node is required")
+	}
+	if in.SplitTunnel.Mode == SplitTunnelInclude {
+		hasAny := false
+		for _, p := range in.SplitTunnel.ProcessNames {
+			if strings.TrimSpace(p) != "" {
+				hasAny = true
+				break
+			}
+		}
+		for _, p := range in.SplitTunnel.ProcessPaths {
+			if strings.TrimSpace(p) != "" {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			return nil, fmt.Errorf("раздельное туннелирование (режим «Только выбранные») требует указать хотя бы одно приложение")
+		}
 	}
 	if in.Merged == nil {
 		in.Merged = &confparser.MergedConfig{}
@@ -128,7 +150,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		if bridgePort == 0 {
 			bridgePort = 18080
 		}
-		xrayCfg, err := buildXrayConfig(in.ActiveNode, bridgePort, in.ServerIPs, in.DebugMode)
+		xrayCfg, err := buildXrayConfig(in.ActiveNode, bridgePort, in.XrayBridgeUser, in.XrayBridgePass, in.ServerIPs, in.DebugMode)
 		if err != nil {
 			return nil, fmt.Errorf("build xray config: %w", err)
 		}
@@ -140,6 +162,10 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 			"server_port": bridgePort,
 			"version":     "5",
 		}
+		if in.XrayBridgeUser != "" || in.XrayBridgePass != "" {
+			proxyOutbound["username"] = in.XrayBridgeUser
+			proxyOutbound["password"] = in.XrayBridgePass
+		}
 	} else {
 		var err error
 		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode)
@@ -148,7 +174,10 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		}
 	}
 
-	routeConfig, routeWarnings, dnsRuleSpecs := buildSingBoxRoute(in, serverCIDRs)
+	routeConfig, routeWarnings, dnsRuleSpecs, routeErr := buildSingBoxRoute(in, serverCIDRs)
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	plan.Warnings = append(plan.Warnings, routeWarnings...)
 
 	dnsConfig := buildSingBoxDNS(in, dnsRuleSpecs)
@@ -179,9 +208,16 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 
 	experimental := map[string]any{}
 	if in.ClashAPIAddr != "" {
-		experimental["clash_api"] = map[string]any{
+		if !isLoopbackAddr(in.ClashAPIAddr) {
+			return nil, fmt.Errorf("clash_api_addr must be a loopback address, got %q", in.ClashAPIAddr)
+		}
+		clashCfg := map[string]any{
 			"external_controller": in.ClashAPIAddr,
 		}
+		if in.ClashAPISecret != "" {
+			clashCfg["secret"] = in.ClashAPISecret
+		}
+		experimental["clash_api"] = clashCfg
 	}
 	if in.CacheFilePath != "" {
 		experimental["cache_file"] = map[string]any{
@@ -478,7 +514,7 @@ func parseTypedDNSServer(tag, raw, domainResolver, detour string) map[string]any
 	return nil
 }
 
-func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, []string, []dnsRuleSpec) {
+func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, []string, []dnsRuleSpec, error) {
 	var (
 		rules    []any
 		ruleSets []any
@@ -602,6 +638,9 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 			tag := ruleset.CacheKey(r.Value)
 			localPath := in.RuleSetPaths[r.Value]
 			if localPath == "" {
+				if in.StrictRuleSets && (r.Policy == confparser.PolicyPROXY || r.Policy == confparser.PolicyREJECT) {
+					return nil, nil, nil, fmt.Errorf("обязательный RULE-SET не загружен в кэш: %s (переключитесь в режим PROXY для загрузки или повторите обновление)", r.Value)
+				}
 				warnings = append(warnings, fmt.Sprintf("rule-set not cached yet: %s", r.Value))
 				continue
 			}
@@ -623,6 +662,9 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 			tag := "geoip-" + strings.ToLower(cc)
 			localPath := in.GeoIPRuleSetPaths[cc]
 			if localPath == "" {
+				if in.StrictRuleSets && (r.Policy == confparser.PolicyPROXY || r.Policy == confparser.PolicyREJECT) {
+					return nil, nil, nil, fmt.Errorf("база GeoIP для %s не подготовлена (обновите базы GeoIP или переключитесь в режим PROXY)", cc)
+				}
 				warnings = append(warnings, fmt.Sprintf("GeoIP MMDB rule-set for %s not prepared yet", cc))
 				continue
 			}
@@ -641,6 +683,9 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 			tag := "asn-" + asn
 			localPath := in.ASNRuleSetPaths[asn]
 			if localPath == "" {
+				if in.StrictRuleSets && (r.Policy == confparser.PolicyPROXY || r.Policy == confparser.PolicyREJECT) {
+					return nil, nil, nil, fmt.Errorf("база GeoIP ASN для AS%s не подготовлена (обновите базы GeoIP или переключитесь в режим PROXY)", asn)
+				}
 				warnings = append(warnings, fmt.Sprintf("GeoIP ASN rule-set for AS%s not prepared yet", asn))
 				continue
 			}
@@ -663,8 +708,17 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 	}
 
 	finalOutbound := "direct"
-	if in.Merged.Final.Policy == confparser.PolicyPROXY {
+	switch in.Merged.Final.Policy {
+	case confparser.PolicyPROXY:
 		finalOutbound = "proxy"
+	case confparser.PolicyDIRECT, "":
+		finalOutbound = "direct"
+	case confparser.PolicyREJECT:
+		// H06: Explicitly block unmatched traffic instead of falling back to direct.
+		rules = append(rules, map[string]any{"action": "reject"})
+		finalOutbound = "direct"
+	default:
+		return nil, nil, nil, fmt.Errorf("неподдерживаемая итоговая политика FINAL: %q", in.Merged.Final.Policy)
 	}
 
 	defaultResolver := "dns-bootstrap"
@@ -683,7 +737,24 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 	if len(ruleSets) > 0 {
 		route["rule_set"] = ruleSets
 	}
-	return route, warnings, dnsSpecs
+	return route, warnings, dnsSpecs, nil
+}
+
+func isLoopbackAddr(addr string) bool {
+	s := strings.TrimSpace(addr)
+	if s == "" {
+		return false
+	}
+	host := s
+	if idx := strings.LastIndex(s, ":"); idx > 0 && !strings.HasSuffix(s, "]") {
+		host = s[:idx]
+	}
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 func policyToSingBox(p confparser.Policy) (action string, outbound string) {
@@ -897,7 +968,7 @@ func buildSingBoxTransport(tr subparser.TransportConfig) map[string]any {
 }
 
 // buildXrayConfig builds a minimal in-process Xray-core configuration for VLESS+XHTTP+ECH.
-func buildXrayConfig(n *subparser.Node, socksPort uint16, serverIPs []string, debugMode bool) (map[string]any, error) {
+func buildXrayConfig(n *subparser.Node, socksPort uint16, socksUser, socksPass string, serverIPs []string, debugMode bool) (map[string]any, error) {
 	if n.Protocol != subparser.ProtocolVLESS {
 		return nil, fmt.Errorf("xray bridge currently supports VLESS, got %s", n.Protocol)
 	}
@@ -995,6 +1066,19 @@ func buildXrayConfig(n *subparser.Node, socksPort uint16, serverIPs []string, de
 	xrayLogLevel := "warning"
 	_ = debugMode
 
+	socksSettings := map[string]any{
+		"udp": true,
+	}
+	if socksUser != "" || socksPass != "" {
+		socksSettings["auth"] = "password"
+		socksSettings["accounts"] = []any{
+			map[string]any{
+				"user": socksUser,
+				"pass": socksPass,
+			},
+		}
+	}
+
 	return map[string]any{
 		"log": map[string]any{
 			"access":   "none",
@@ -1006,9 +1090,7 @@ func buildXrayConfig(n *subparser.Node, socksPort uint16, serverIPs []string, de
 				"listen":   "127.0.0.1",
 				"port":     socksPort,
 				"protocol": "socks",
-				"settings": map[string]any{
-					"udp": true,
-				},
+				"settings": socksSettings,
 			},
 		},
 		"outbounds": []any{

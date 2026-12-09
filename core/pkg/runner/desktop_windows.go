@@ -339,6 +339,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		return fmt.Errorf("listen local ui api: %w", err)
 	}
 	addr := ln.Addr().String()
+	sessionToken := GenerateSessionToken()
 
 	srvCtx, cancelSrv := context.WithCancel(ctx)
 	defer cancelSrv()
@@ -354,7 +355,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		pipeB.Refresh()
 		backend = pipeB
 		go func() {
-			_ = serveServiceUIProxy(srvCtx, ln, pipeB, func(theme string) {
+			_ = serveServiceUIProxy(srvCtx, ln, pipeB, sessionToken, func(theme string) {
 				if onThemeChange != nil {
 					onThemeChange(theme)
 				}
@@ -367,7 +368,10 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	} else {
 		backend = &localBackend{mgr: mgr}
 		go func() {
-			_ = ServeOnListener(srvCtx, mgr, ln)
+			_ = ServeOnListenerWithOptions(srvCtx, mgr, ln, ServeOptions{
+				AuthToken:    sessionToken,
+				ExpectedHost: addr,
+			})
 		}()
 	}
 
@@ -386,7 +390,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		},
 	})
 	if w == nil {
-		tryOpenBrowser("http://" + addr)
+		tryOpenBrowser("http://" + addr + "/?token=" + sessionToken)
 		<-ctx.Done()
 		_ = backend.StopVPN()
 		return nil
@@ -487,6 +491,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	}
 	updateTray()
 
+	w.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
 	w.SetSize(1160, 760, webview2.HintNone)
 	w.SetSize(920, 620, webview2.HintMin)
 	w.Navigate("http://" + addr)
@@ -521,7 +526,7 @@ func userWebViewDataDir(mgr *Manager) string {
 // serveServiceUIProxy serves the embedded Web UI locally on 127.0.0.1:0 and forwards all /api/*
 // calls over the protected Named Pipe to NeeoVPNService, handling user-session actions
 // (/api/open-url and HKCU autostart) locally in the user's interactive session.
-func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBackend, onTheme func(string), onExit func()) error {
+func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBackend, sessionToken string, onTheme func(string), onExit func()) error {
 	targetURL, _ := url.Parse("http://neeo-service")
 	proxy := httputil.NewSingleHostReverseProxy(targetURL)
 	proxy.Transport = &http.Transport{
@@ -634,7 +639,10 @@ func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBacken
 	mux.Handle("/api/", proxy)
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler: apiAuthMiddleware(mux, ServeOptions{
+			AuthToken:    sessionToken,
+			ExpectedHost: ln.Addr().String(),
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

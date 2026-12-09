@@ -242,7 +242,7 @@ func ParseNodeURI(rawURI string) (*Node, error) {
 	case "tuic":
 		node, err = parseTUIC(rawURI)
 	case "wireguard", "wg":
-		node, err = parseWireGuard(rawURI)
+		return nil, fmt.Errorf("протокол WireGuard пока не поддерживается ядром")
 	default:
 		return nil, fmt.Errorf("unsupported protocol scheme: %s", scheme)
 	}

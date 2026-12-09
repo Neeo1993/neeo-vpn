@@ -418,46 +418,64 @@ func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) s
 	sb.WriteString(fmt.Sprintf("State: %s | Node: %s | Conf: %s | XrayBridge: %v\n",
 		st.State, st.ActiveNodeName, st.ActiveConfName, st.XrayBridgeActive))
 	if st.LastError != "" {
-		sb.WriteString("LastError: " + st.LastError + "\n")
+		sb.WriteString("LastError: " + RedactSecrets(st.LastError) + "\n")
 	}
 
 	if sbJSON != "" {
 		sb.WriteString("\n--- COMPILED SING-BOX CONFIG (SECRETS MASKED) ---\n")
-		sb.WriteString(maskSecrets(sbJSON) + "\n")
+		sb.WriteString(RedactSecrets(sbJSON) + "\n")
 	}
 	if xrayJSON != "" {
 		sb.WriteString("\n--- COMPILED XRAY-CORE CONFIG (SECRETS MASKED) ---\n")
-		sb.WriteString(maskSecrets(xrayJSON) + "\n")
+		sb.WriteString(RedactSecrets(xrayJSON) + "\n")
 	}
 
 	if len(b.xray) > 0 {
 		sb.WriteString(fmt.Sprintf("\n--- XRAY-CORE LOGS (%d) ---\n", len(b.xray)))
 		for _, e := range b.xray {
-			sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, e.Message))
+			sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, RedactSecrets(e.Message)))
 		}
 	}
 
 	sb.WriteString(fmt.Sprintf("\n--- SYSTEM & CORE LOGS (%d) ---\n", len(b.system)))
 	for _, e := range b.system {
-		sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, e.Message))
+		sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, RedactSecrets(e.Message)))
 	}
 
 	sb.WriteString(fmt.Sprintf("\n--- PROXY ROUTE LOGS (%d) ---\n", len(b.proxy)))
 	for _, e := range b.proxy {
 		sb.WriteString(fmt.Sprintf("[%s] %-5s %-6s %-3s %-10s %s (%s) %s\n",
-			e.Time, e.Level, e.Route, e.Protocol, e.Outbound, e.Target, e.Latency, e.Detail))
+			e.Time, e.Level, e.Route, e.Protocol, e.Outbound, RedactSecrets(e.Target), e.Latency, RedactSecrets(e.Detail)))
 	}
 
 	sb.WriteString(fmt.Sprintf("\n--- DNS LOGS (%d) ---\n", len(b.dns)))
 	for _, e := range b.dns {
 		sb.WriteString(fmt.Sprintf("[%s] %-8s %-6s %s -> %s (%s) %s\n",
-			e.Time, e.Status, e.QType, e.Domain, e.Answer, e.Latency, e.Detail))
+			e.Time, e.Status, e.QType, e.Domain, e.Answer, e.Latency, RedactSecrets(e.Detail)))
 	}
 	return sb.String()
 }
 
-var secretFieldRegex = regexp.MustCompile(`("(?:uuid|password|id|private_key|pre_shared_key)"\s*:\s*")([^"]+)(")`)
+var (
+	secretFieldRegex = regexp.MustCompile(`(?i)("(?:uuid|password|pass|id|private_key|pre_shared_key|secret|token|authorization|username|user|raw_uri|ech_config_list)"\s*:\s*")([^"]+)(")`)
+	proxyURIRegex    = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic|naive\+https|naive\+quic|wireguard|wg)://[^\s"'<>]+`)
+	urlCredsRegex    = regexp.MustCompile(`(?i)(https?://)([^/\s@"'<>]+)@`)
+	urlQueryRegex    = regexp.MustCompile(`(?i)(https?://[^\s?"'<>]+)\?[^\s"'<>]+`)
+	bearerRegex      = regexp.MustCompile(`(?i)\b(Bearer\s+|X-Neeo-Token:\s*)([^\s"'<>]+)`)
+	uuidRegex        = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+)
+
+// RedactSecrets strips credentials, tokens, proxy URIs, URL query strings, and UUIDs from logs and exports (H09, L03).
+func RedactSecrets(s string) string {
+	s = secretFieldRegex.ReplaceAllString(s, `${1}***REDACTED***${3}`)
+	s = proxyURIRegex.ReplaceAllString(s, `***REDACTED_URI***`)
+	s = urlCredsRegex.ReplaceAllString(s, `${1}***@`)
+	s = urlQueryRegex.ReplaceAllString(s, `${1}?***REDACTED***`)
+	s = bearerRegex.ReplaceAllString(s, `${1}***REDACTED***`)
+	s = uuidRegex.ReplaceAllString(s, `***REDACTED_UUID***`)
+	return s
+}
 
 func maskSecrets(s string) string {
-	return secretFieldRegex.ReplaceAllString(s, `${1}***REDACTED***${3}`)
+	return RedactSecrets(s)
 }

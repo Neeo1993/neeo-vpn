@@ -40,6 +40,9 @@ func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrenc
 	if concurrency <= 0 {
 		concurrency = 6
 	}
+	if concurrency > 32 {
+		concurrency = 32
+	}
 	if mode == "" {
 		mode = ModeTCP
 	}
@@ -88,12 +91,19 @@ func preResolveHosts(ctx context.Context, nodes []*subparser.Node) map[string]st
 		}
 	}
 	out := make(map[string]string, len(unique))
+	sem := make(chan struct{}, 16)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for host := range unique {
 		wg.Add(1)
 		go func(h string) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
 			ip := resolveHostIP(ctx, h)
 			mu.Lock()
 			out[h] = ip

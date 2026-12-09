@@ -156,16 +156,20 @@ func goStartCore(cDataDir *C.char) *C.char {
 		return C.CString("ERROR:listen ui: " + err.Error())
 	}
 
+	apiToken := runner.GenerateSessionToken()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		_ = runner.ServeOnListener(ctx, mgr, ln)
+		_ = runner.ServeOnListenerWithOptions(ctx, mgr, ln, runner.ServeOptions{
+			AuthToken:    apiToken,
+			ExpectedHost: ln.Addr().String(),
+		})
 	}()
 
 	coreMgr = mgr
 	corePlat = plat
 	coreCancel = cancel
 	coreUIURL = fmt.Sprintf("http://%s", ln.Addr().String())
-	return C.CString(coreUIURL)
+	return C.CString(coreUIURL + "|" + apiToken)
 }
 
 //export goStartVpn

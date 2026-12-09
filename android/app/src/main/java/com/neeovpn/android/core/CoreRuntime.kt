@@ -40,6 +40,10 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         private set
 
     @Volatile
+    var apiToken: String = ""
+        private set
+
+    @Volatile
     var lastState: String = "disconnected"
         private set
 
@@ -87,6 +91,9 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                     requestMethod = "POST"
                     connectTimeout = 5000
                     readTimeout = 20000
+                    if (apiToken.isNotEmpty()) {
+                        setRequestProperty("X-Neeo-Token", apiToken)
+                    }
                 }
                 conn.responseCode
                 conn.disconnect()
@@ -106,7 +113,9 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             if (res.startsWith("ERROR:")) {
                 throw IllegalStateException(res.removePrefix("ERROR:"))
             }
-            uiUrl = res
+            val parts = res.split("|", limit = 2)
+            uiUrl = parts[0]
+            apiToken = if (parts.size > 1) parts[1] else ""
             return uiUrl
         }
     }
