@@ -2317,6 +2317,24 @@ function getNodeGroupName(n) {
   return g || 'Подписка';
 }
 
+function nodePingSortRank(node) {
+  const p = node && pingResults[node.id];
+  if (!p || typeof p.delay_ms !== 'number') return { bucket: 1, delay: 0 };
+  if (p.delay_ms < 0) return { bucket: 2, delay: 0 };
+  return { bucket: 0, delay: p.delay_ms };
+}
+
+function sortNodesByPing(nodes) {
+  return nodes
+    .map((node, idx) => ({ node, idx, rank: nodePingSortRank(node) }))
+    .sort((a, b) => {
+      if (a.rank.bucket !== b.rank.bucket) return a.rank.bucket - b.rank.bucket;
+      if (a.rank.bucket === 0 && a.rank.delay !== b.rank.delay) return a.rank.delay - b.rank.delay;
+      return a.idx - b.idx;
+    })
+    .map(item => item.node);
+}
+
 function buildNodeGroups(nodes) {
   const map = new Map();
   for (const n of (nodes || [])) {
@@ -2329,7 +2347,7 @@ function buildNodeGroups(nodes) {
   const regular = names.filter(g => g !== LOCAL_CONNECTIONS_GROUP);
   const ordered = [...regular];
   if (map.has(LOCAL_CONNECTIONS_GROUP)) ordered.push(LOCAL_CONNECTIONS_GROUP);
-  return ordered.map(name => ({ name, nodes: map.get(name) }));
+  return ordered.map(name => ({ name, nodes: sortNodesByPing(map.get(name)) }));
 }
 
 function toggleNodeGroup(groupIdx) {
