@@ -36,8 +36,8 @@ android {
         applicationId = "com.neeovpn.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 701
-        versionName = "0.7.1"
+        versionCode = 705
+        versionName = "0.7.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

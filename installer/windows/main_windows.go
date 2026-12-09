@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	appVersion    = "0.7.1"
+	appVersion    = "0.7.5"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 
@@ -848,7 +848,7 @@ const installerHTML = `<!doctype html>
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
       <h1>Установка Neeo VPN</h1>
-      <span class="ver" id="verTag">v0.7.1</span>
+      <span class="ver" id="verTag">v0.7.5</span>
     </div>
   </div>
 
