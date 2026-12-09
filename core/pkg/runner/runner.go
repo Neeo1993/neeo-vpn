@@ -625,7 +625,7 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 		if cfg.ActiveNodeSourceID == "" {
 			cfg.ActiveNodeSourceID = m.cfg.ActiveNodeSourceID
 		}
-	} else if cfg.ActiveNodeID != "" && cfg.ActiveNodeSourceID == "" {
+	} else if cfg.ActiveNodeID != "" {
 		for _, n := range m.nodes {
 			if n != nil && n.ID == cfg.ActiveNodeID {
 				cfg.ActiveNodeSourceID = n.SourceID

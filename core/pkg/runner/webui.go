@@ -2022,6 +2022,9 @@ function applyTheme(mode) {
     effective = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
   document.documentElement.setAttribute('data-theme', effective);
+  if (window.NeeoAuth && typeof window.NeeoAuth.setTheme === 'function') {
+    try { window.NeeoAuth.setTheme(effective); } catch (_) {}
+  }
 }
 
 async function onThemeChanged() {
@@ -2613,6 +2616,7 @@ async function selectNode(id, fallbackName) {
   const name = (found && found.name) || fallbackName || '';
   appState.config.active_node_id = id;
   appState.config.active_node_name = name;
+  appState.config.active_node_source_id = (found && found.source_id) || '';
   await api('/api/config', 'POST', collectConfig());
   renderNodes(appState.nodes || [], id);
   updateStatusUI(appState.status || {}, appState.config, appState.nodes || []);

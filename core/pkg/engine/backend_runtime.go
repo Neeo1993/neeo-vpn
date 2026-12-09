@@ -51,7 +51,7 @@ type logBusPlatformWriter struct {
 }
 
 func (w *logBusPlatformWriter) WriteMessage(level sblog.Level, message string) {
-	if w.bus == nil {
+	if w.bus == nil || level > sblog.LevelInfo {
 		return
 	}
 	lvl := "INFO"
@@ -60,8 +60,6 @@ func (w *logBusPlatformWriter) WriteMessage(level sblog.Level, message string) {
 		lvl = "ERROR"
 	case sblog.LevelWarn:
 		lvl = "WARN"
-	case sblog.LevelDebug, sblog.LevelTrace:
-		lvl = "DEBUG"
 	}
 	w.bus.Ingest(lvl, "sing-box", message)
 }

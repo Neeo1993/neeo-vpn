@@ -168,7 +168,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		}
 	} else {
 		var err error
-		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode)
+		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode, in.ServerIPs)
 		if err != nil {
 			return nil, fmt.Errorf("build sing-box outbound: %w", err)
 		}
@@ -775,13 +775,28 @@ func formatForPath(p string) string {
 	return "source"
 }
 
-func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
+func preferredDialServer(server string, serverIPs []string) string {
+	for _, raw := range serverIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.Is4() {
+			return addr.String()
+		}
+	}
+	for _, raw := range serverIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
+			return addr.String()
+		}
+	}
+	return server
+}
+
+func buildSingBoxOutbound(n *subparser.Node, serverIPs []string) (map[string]any, error) {
+	dialServer := preferredDialServer(n.Server, serverIPs)
 	switch n.Protocol {
 	case subparser.ProtocolVLESS:
 		out := map[string]any{
 			"type":        "vless",
 			"tag":         "proxy",
-			"server":      n.Server,
+			"server":      dialServer,
 			"server_port": n.Port,
 			"uuid":        n.UUID,
 		}
@@ -801,7 +816,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 		out := map[string]any{
 			"type":        "hysteria2",
 			"tag":         "proxy",
-			"server":      n.Server,
+			"server":      dialServer,
 			"server_port": n.Port,
 			"password":    n.Password,
 			"tls":         buildSingBoxTLS(n.TLS, n.Server, false),
@@ -859,7 +874,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 		out := map[string]any{
 			"type":        "trojan",
 			"tag":         "proxy",
-			"server":      n.Server,
+			"server":      dialServer,
 			"server_port": n.Port,
 			"password":    n.Password,
 			"tls":         buildSingBoxTLS(n.TLS, n.Server, true),
@@ -873,7 +888,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 		out := map[string]any{
 			"type":        "vmess",
 			"tag":         "proxy",
-			"server":      n.Server,
+			"server":      dialServer,
 			"server_port": n.Port,
 			"uuid":        n.UUID,
 			"security":    n.Method,
@@ -891,7 +906,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 		return map[string]any{
 			"type":        "shadowsocks",
 			"tag":         "proxy",
-			"server":      n.Server,
+			"server":      dialServer,
 			"server_port": n.Port,
 			"method":      n.Method,
 			"password":    n.Password,
@@ -901,7 +916,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 		return map[string]any{
 			"type":               "tuic",
 			"tag":                "proxy",
-			"server":             n.Server,
+			"server":             dialServer,
 			"server_port":        n.Port,
 			"uuid":               n.UUID,
 			"password":           n.Password,

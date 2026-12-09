@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import com.neeovpn.android.NeeoApp
 import com.neeovpn.android.service.NeeoVpnService
 import java.io.File
@@ -115,6 +117,13 @@ class MainActivity : AppCompatActivity() {
                     shareDebugReport("$base/api/debug-report")
                 }
             }
+
+            @JavascriptInterface
+            fun setTheme(theme: String) {
+                runOnUiThread {
+                    applySystemBarsTheme(theme == "dark")
+                }
+            }
         }, "NeeoAuth")
 
         // Handle fallback download requests via native Android Share Sheet
@@ -159,6 +168,17 @@ class MainActivity : AppCompatActivity() {
                 maybePromptBatteryOptimizationOnce()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarsTheme(isDark: Boolean) {
+        val statusBg = if (isDark) Color.parseColor("#0F0F10") else Color.parseColor("#FAFAFA")
+        val navBg = if (isDark) Color.parseColor("#141415") else Color.parseColor("#FFFFFF")
+        window.statusBarColor = statusBg
+        window.navigationBarColor = navBg
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
     }
 
     private fun maybePromptBatteryOptimizationOnce() {
