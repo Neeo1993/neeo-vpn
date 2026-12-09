@@ -86,6 +86,7 @@ type UserConfig struct {
 	LogRetentionDays     int             `json:"log_retention_days"`
 	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "connect" (default), "tcp", "icmp"
 	ProxyDNSServers      []string        `json:"proxy_dns_servers,omitempty"` // DNS servers used in global PROXY mode
+	AllowInsecureTLS     bool            `json:"allow_insecure_tls"`          // optional user opt-in to skip TLS cert verification globally (default false)
 	AutoStart            bool            `json:"auto_start"`
 	AutoConnect          bool            `json:"auto_connect"`
 	MinimizeToTray       bool            `json:"minimize_to_tray"`
@@ -1723,10 +1724,11 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 	if mode == compiler.RoutingModeProxy || mode == compiler.RoutingModeDirect {
 		return compiler.CompileInput{
 			ActiveNode:      activeNode,
-			RoutingMode:     mode,
-			Merged:          &confparser.MergedConfig{BaseName: string(mode)},
-			ProxyDNSServers: cfg.ProxyDNSServers,
-			ClashAPIAddr:    cfg.ClashAPIAddr,
+			RoutingMode:      mode,
+			Merged:           &confparser.MergedConfig{BaseName: string(mode)},
+			ProxyDNSServers:  cfg.ProxyDNSServers,
+			AllowInsecureTLS: cfg.AllowInsecureTLS,
+			ClashAPIAddr:     cfg.ClashAPIAddr,
 			CacheFilePath:   filepath.Join(m.dataDir, "cache.db"),
 			DebugMode:       true,
 			AndroidMode:     isAndroid,
@@ -1903,6 +1905,7 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		ActiveNode:        activeNode,
 		RoutingMode:       mode,
 		Merged:            merged,
+		AllowInsecureTLS:  cfg.AllowInsecureTLS,
 		RuleSetPaths:      ruleSetPaths,
 		GeoIPRuleSetPaths: geoIPPaths,
 		ASNRuleSetPaths:   asnPaths,

@@ -1840,6 +1840,13 @@ const desktopAppHTML = `<!doctype html>
             <textarea id="proxyDnsServers" rows="3" style="width:320px; min-height:72px;" placeholder="https://dns.adguard-dns.com/dns-query&#10;https://9.9.9.9/dns-query"></textarea>
           </div>
           <div class="setting-row">
+            <div>
+              <div class="setting-label">Игнорировать ошибки TLS-сертификатов (allowInsecure)</div>
+              <div class="setting-desc">Для CDN/LTE-узлов с несовпадающим сертификатом. Отключает проверку TLS-сертификата и снижает защиту от перехвата (MITM), по умолчанию выключено</div>
+            </div>
+            <label class="check-row"><input type="checkbox" id="allowInsecureTls" onchange="saveConfig()" /> <span>Включить</span></label>
+          </div>
+          <div class="setting-row">
             <div class="setting-label" id="splitTitle">Split Tunneling по процессам</div>
             <select id="splitMode" style="width:240px;">
               <option value="disabled">Отключено</option>
@@ -2112,6 +2119,7 @@ async function loadState(fillInputs=true) {
       ? cfg.proxy_dns_servers
       : ['https://dns.adguard-dns.com/dns-query', 'https://9.9.9.9/dns-query'];
     document.getElementById('proxyDnsServers').value = proxyDns.join('\n');
+    document.getElementById('allowInsecureTls').checked = !!cfg.allow_insecure_tls;
     document.getElementById('autoStart').checked = !!cfg.auto_start;
     document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
     document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
@@ -3085,6 +3093,7 @@ function collectConfig() {
   cfg.log_retention_days = Math.max(0, parseInt(document.getElementById('logRetentionDays').value || '0', 10) || 0);
   cfg.default_ping_mode = document.getElementById('defaultPingMode').value || 'connect';
   cfg.proxy_dns_servers = document.getElementById('proxyDnsServers').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  cfg.allow_insecure_tls = document.getElementById('allowInsecureTls').checked;
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.auto_connect = document.getElementById('autoConnect').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;

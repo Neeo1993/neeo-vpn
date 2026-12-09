@@ -298,6 +298,14 @@ func isTruthy(v string) bool {
 	}
 }
 
+func isQueryInsecure(q url.Values) bool {
+	return isTruthy(q.Get("allowInsecure")) ||
+		isTruthy(q.Get("allow_insecure")) ||
+		isTruthy(q.Get("insecure")) ||
+		isTruthy(q.Get("skip-cert-verify")) ||
+		isTruthy(q.Get("skip_cert_verify"))
+}
+
 func parseVLESS(rawURI string) (*Node, error) {
 	u, err := url.Parse(rawURI)
 	if err != nil {
@@ -343,9 +351,11 @@ func parseVLESS(rawURI string) (*Node, error) {
 			Security:      security,
 			ServerName:    firstNonEmpty(q.Get("sni"), q.Get("peer")),
 			ALPN:          splitCSV(q.Get("alpn")),
-			Fingerprint:   strings.TrimSpace(q.Get("fp")),
-			Insecure:      isTruthy(q.Get("allowInsecure")) || isTruthy(q.Get("insecure")),
-			ECHConfigList: strings.ReplaceAll(strings.TrimSpace(q.Get("ech")), " ", "+"),
+			Fingerprint:          strings.TrimSpace(q.Get("fp")),
+			Insecure:             isQueryInsecure(q),
+			PinnedCertSHA256:     firstNonEmpty(q.Get("pcs"), q.Get("pinnedPeerCertSha256"), q.Get("pinnedPeerCertificateChainSha256")),
+			VerifyPeerCertByName: firstNonEmpty(q.Get("vcn"), q.Get("verifyPeerCertByName")),
+			ECHConfigList:        strings.ReplaceAll(strings.TrimSpace(q.Get("ech")), " ", "+"),
 			PublicKey:     strings.TrimSpace(q.Get("pbk")),
 			ShortID:       strings.TrimSpace(q.Get("sid")),
 			SpiderX:       strings.TrimSpace(q.Get("spx")),
@@ -421,7 +431,7 @@ func parseHysteria2(rawURI string) (*Node, error) {
 			ServerName:  firstNonEmpty(q.Get("sni"), q.Get("peer"), u.Hostname()),
 			ALPN:        splitCSV(q.Get("alpn")),
 			Fingerprint: strings.TrimSpace(q.Get("fp")),
-			Insecure:    isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")),
+			Insecure:    isQueryInsecure(q),
 		},
 		Transport: TransportConfig{Type: "quic"},
 		Hysteria2: &Hysteria2Config{
@@ -486,7 +496,7 @@ func parseNaive(rawURI string, scheme string) (*Node, error) {
 			Enabled:    true,
 			Security:   "tls",
 			ServerName: firstNonEmpty(q.Get("sni"), q.Get("host"), u.Hostname()),
-			Insecure:   isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")),
+			Insecure:   isQueryInsecure(q),
 		},
 		Transport: TransportConfig{Type: network},
 		Naive: &NaiveConfig{
@@ -528,7 +538,7 @@ func parseTrojan(rawURI string) (*Node, error) {
 			ServerName:  firstNonEmpty(q.Get("sni"), q.Get("peer"), u.Hostname()),
 			ALPN:        splitCSV(q.Get("alpn")),
 			Fingerprint: strings.TrimSpace(q.Get("fp")),
-			Insecure:    isTruthy(q.Get("allowInsecure")) || isTruthy(q.Get("insecure")),
+			Insecure:    isQueryInsecure(q),
 		},
 		Transport: TransportConfig{
 			Type:        transportType,
@@ -691,7 +701,7 @@ func parseTUIC(rawURI string) (*Node, error) {
 			Security:   "tls",
 			ServerName: firstNonEmpty(q.Get("sni"), u.Hostname()),
 			ALPN:       splitCSV(q.Get("alpn")),
-			Insecure:   isTruthy(q.Get("allow_insecure")) || isTruthy(q.Get("insecure")),
+			Insecure:   isQueryInsecure(q),
 		},
 		Transport: TransportConfig{Type: "quic"},
 	}, nil

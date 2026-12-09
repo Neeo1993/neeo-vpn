@@ -16,13 +16,15 @@ const (
 
 // TLSConfig holds TLS, uTLS, REALITY, and ECH parameters.
 type TLSConfig struct {
-	Enabled       bool     `json:"enabled"`
-	Security      string   `json:"security,omitempty"` // tls, reality, none
-	ServerName    string   `json:"server_name,omitempty"`
-	ALPN          []string `json:"alpn,omitempty"`
-	Fingerprint   string   `json:"fingerprint,omitempty"`
-	Insecure      bool     `json:"insecure,omitempty"`
-	ECHConfigList string   `json:"ech_config_list,omitempty"`
+	Enabled              bool     `json:"enabled"`
+	Security             string   `json:"security,omitempty"` // tls, reality, none
+	ServerName           string   `json:"server_name,omitempty"`
+	ALPN                 []string `json:"alpn,omitempty"`
+	Fingerprint          string   `json:"fingerprint,omitempty"`
+	Insecure             bool     `json:"insecure,omitempty"`
+	PinnedCertSHA256     string   `json:"pinned_cert_sha256,omitempty"`
+	VerifyPeerCertByName string   `json:"verify_peer_cert_by_name,omitempty"`
+	ECHConfigList        string   `json:"ech_config_list,omitempty"`
 
 	// REALITY-specific
 	PublicKey string `json:"public_key,omitempty"`

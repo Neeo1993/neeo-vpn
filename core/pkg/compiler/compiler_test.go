@@ -267,3 +267,54 @@ func TestCompile_ProxyModeUsesPresetAndCustomDNSAndNoIPCaching(t *testing.T) {
 		t.Fatalf("expected custom ProxyDNSServers dns.google, got %#v", customServers)
 	}
 }
+
+func TestCompile_ExtraTLSParamsAndGlobalAllowInsecure(t *testing.T) {
+	// 1. URI with vcn + pcs + allow_insecure should pass through to Xray tlsSettings.
+	xhttpNode, err := subparser.ParseNodeURI(
+		`vless://00000000-0000-4000-8000-000000000001@cdn.example.org:443?security=tls&type=xhttp&sni=cdn.example.org&vcn=*.yccdn.cloud.yandex.net&pcs=deadbeef&allow_insecure=1#CDN`,
+	)
+	if err != nil {
+		t.Fatalf("ParseNodeURI xhttp failed: %v", err)
+	}
+	if !xhttpNode.TLS.Insecure || xhttpNode.TLS.VerifyPeerCertByName != "*.yccdn.cloud.yandex.net" || xhttpNode.TLS.PinnedCertSHA256 != "deadbeef" {
+		t.Fatalf("unexpected parsed TLS fields: %#v", xhttpNode.TLS)
+	}
+	plan, err := Compile(CompileInput{
+		ActiveNode:  xhttpNode,
+		RoutingMode: RoutingModeProxy,
+	})
+	if err != nil {
+		t.Fatalf("Compile xhttp failed: %v", err)
+	}
+	outbounds := plan.XrayConfig["outbounds"].([]any)
+	tlsCfg := outbounds[0].(map[string]any)["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)
+	if tlsCfg["allowInsecure"] != true {
+		t.Fatalf("expected allowInsecure=true from allow_insecure=1, got %v", tlsCfg["allowInsecure"])
+	}
+	if tlsCfg["verifyPeerCertByName"] != "*.yccdn.cloud.yandex.net" {
+		t.Fatalf("expected verifyPeerCertByName, got %v", tlsCfg["verifyPeerCertByName"])
+	}
+	if tlsCfg["pinnedPeerCertSha256"] != "deadbeef" {
+		t.Fatalf("expected pinnedPeerCertSha256, got %v", tlsCfg["pinnedPeerCertSha256"])
+	}
+
+	// 2. Global AllowInsecureTLS opt-in should apply to both Xray and sing-box outbounds when URI has allowInsecure=false.
+	strictNode, err := subparser.ParseNodeURI(
+		`vless://00000000-0000-4000-8000-000000000001@cdn.example.org:443?security=tls&type=tcp&sni=cdn.example.org#Strict`,
+	)
+	if err != nil {
+		t.Fatalf("ParseNodeURI strict failed: %v", err)
+	}
+	planOptIn, err := Compile(CompileInput{
+		ActiveNode:       strictNode,
+		RoutingMode:      RoutingModeProxy,
+		AllowInsecureTLS: true,
+	})
+	if err != nil {
+		t.Fatalf("Compile opt-in failed: %v", err)
+	}
+	sbTLS := planOptIn.SingBoxConfig["outbounds"].([]any)[0].(map[string]any)["tls"].(map[string]any)
+	if sbTLS["insecure"] != true {
+		t.Fatalf("expected sing-box tls.insecure=true when AllowInsecureTLS=true, got %#v", sbTLS)
+	}
+}

@@ -51,6 +51,7 @@ type CompileInput struct {
 	RoutingMode       RoutingMode
 	Merged            *confparser.MergedConfig
 	ProxyDNSServers   []string // custom DNS servers used in global PROXY mode (falls back to DefaultProxyDNSServers)
+	AllowInsecureTLS  bool     // optional user opt-in to skip TLS cert verification globally (default false)
 	SplitTunnel       SplitTunnelConfig
 	RuleSetPaths      map[string]string // remote URL -> local JSON/.srs file path
 	GeoIPRuleSetPaths map[string]string // uppercase ISO country code (e.g. "RU") -> local rule-set path
@@ -168,7 +169,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		if bridgePort == 0 {
 			bridgePort = 18080
 		}
-		xrayCfg, err := buildXrayConfig(in.ActiveNode, bridgePort, in.XrayBridgeUser, in.XrayBridgePass, in.ServerIPs, in.DebugMode)
+		xrayCfg, err := buildXrayConfig(in.ActiveNode, bridgePort, in.XrayBridgeUser, in.XrayBridgePass, in.ServerIPs, in.DebugMode, in.AllowInsecureTLS)
 		if err != nil {
 			return nil, fmt.Errorf("build xray config: %w", err)
 		}
@@ -186,7 +187,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		}
 	} else {
 		var err error
-		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode)
+		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode, in.AllowInsecureTLS)
 		if err != nil {
 			return nil, fmt.Errorf("build sing-box outbound: %w", err)
 		}
@@ -799,7 +800,7 @@ func formatForPath(p string) string {
 	return "source"
 }
 
-func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
+func buildSingBoxOutbound(n *subparser.Node, allowInsecureGlobal bool) (map[string]any, error) {
 	switch n.Protocol {
 	case subparser.ProtocolVLESS:
 		out := map[string]any{
@@ -813,7 +814,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			out["flow"] = n.Flow
 		}
 		if n.TLS.Enabled {
-			out["tls"] = buildSingBoxTLS(n.TLS, n.Server, true)
+			out["tls"] = buildSingBoxTLS(n.TLS, n.Server, true, allowInsecureGlobal)
 		}
 		if tr := buildSingBoxTransport(n.Transport); tr != nil {
 			out["transport"] = tr
@@ -828,7 +829,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			"server":      n.Server,
 			"server_port": n.Port,
 			"password":    n.Password,
-			"tls":         buildSingBoxTLS(n.TLS, n.Server, false),
+			"tls":         buildSingBoxTLS(n.TLS, n.Server, false, allowInsecureGlobal),
 		}
 		if n.Hysteria2 != nil {
 			if n.Hysteria2.UpMbps > 0 {
@@ -856,7 +857,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			"enabled":     true,
 			"server_name": n.TLS.ServerName,
 		}
-		if n.TLS.Insecure {
+		if n.TLS.Insecure || allowInsecureGlobal {
 			tlsCfg["insecure"] = true
 		}
 		out := map[string]any{
@@ -886,7 +887,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			"server":      n.Server,
 			"server_port": n.Port,
 			"password":    n.Password,
-			"tls":         buildSingBoxTLS(n.TLS, n.Server, true),
+			"tls":         buildSingBoxTLS(n.TLS, n.Server, true, allowInsecureGlobal),
 		}
 		if tr := buildSingBoxTransport(n.Transport); tr != nil {
 			out["transport"] = tr
@@ -904,7 +905,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			"alter_id":    n.AlterID,
 		}
 		if n.TLS.Enabled {
-			out["tls"] = buildSingBoxTLS(n.TLS, n.Server, true)
+			out["tls"] = buildSingBoxTLS(n.TLS, n.Server, true, allowInsecureGlobal)
 		}
 		if tr := buildSingBoxTransport(n.Transport); tr != nil {
 			out["transport"] = tr
@@ -931,7 +932,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 			"password":           n.Password,
 			"congestion_control": n.Congestion,
 			"udp_relay_mode":     n.UDPRelay,
-			"tls":                buildSingBoxTLS(n.TLS, n.Server, false),
+			"tls":                buildSingBoxTLS(n.TLS, n.Server, false, allowInsecureGlobal),
 		}, nil
 
 	default:
@@ -939,7 +940,7 @@ func buildSingBoxOutbound(n *subparser.Node) (map[string]any, error) {
 	}
 }
 
-func buildSingBoxTLS(t subparser.TLSConfig, fallbackServer string, allowUTLS bool) map[string]any {
+func buildSingBoxTLS(t subparser.TLSConfig, fallbackServer string, allowUTLS bool, allowInsecureGlobal bool) map[string]any {
 	sni := t.ServerName
 	if sni == "" {
 		sni = fallbackServer
@@ -951,7 +952,7 @@ func buildSingBoxTLS(t subparser.TLSConfig, fallbackServer string, allowUTLS boo
 	if len(t.ALPN) > 0 {
 		tlsObj["alpn"] = t.ALPN
 	}
-	if t.Insecure {
+	if t.Insecure || allowInsecureGlobal {
 		tlsObj["insecure"] = true
 	}
 	if allowUTLS && t.Fingerprint != "" {
@@ -992,7 +993,7 @@ func buildSingBoxTransport(tr subparser.TransportConfig) map[string]any {
 }
 
 // buildXrayConfig builds a minimal in-process Xray-core configuration for VLESS+XHTTP+ECH.
-func buildXrayConfig(n *subparser.Node, socksPort uint16, socksUser, socksPass string, serverIPs []string, debugMode bool) (map[string]any, error) {
+func buildXrayConfig(n *subparser.Node, socksPort uint16, socksUser, socksPass string, serverIPs []string, debugMode bool, allowInsecureGlobal bool) (map[string]any, error) {
 	if n.Protocol != subparser.ProtocolVLESS {
 		return nil, fmt.Errorf("xray bridge currently supports VLESS, got %s", n.Protocol)
 	}
@@ -1062,10 +1063,16 @@ func buildXrayConfig(n *subparser.Node, socksPort uint16, socksUser, socksPass s
 	if n.TLS.Security == "tls" {
 		tlsSettings := map[string]any{
 			"serverName":    sni,
-			"allowInsecure": n.TLS.Insecure,
+			"allowInsecure": n.TLS.Insecure || allowInsecureGlobal,
 		}
 		if len(n.TLS.ALPN) > 0 {
 			tlsSettings["alpn"] = n.TLS.ALPN
+		}
+		if n.TLS.PinnedCertSHA256 != "" {
+			tlsSettings["pinnedPeerCertSha256"] = n.TLS.PinnedCertSHA256
+		}
+		if n.TLS.VerifyPeerCertByName != "" {
+			tlsSettings["verifyPeerCertByName"] = n.TLS.VerifyPeerCertByName
 		}
 		fp := normalizeXrayFingerprint(n.TLS.Fingerprint, n.TLS.ECHConfigList != "")
 		if fp != "" {
