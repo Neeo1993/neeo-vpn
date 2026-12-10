@@ -42,11 +42,13 @@ FINAL,DIRECT
 	merged := confparser.Merge(base, nil)
 
 	uris := map[string]string{
-		"VLESS_XHTTP_ECH": `vless://00000000-0000-4000-8000-000000000001@nl.example.space:47841?alpn=h2%2Chttp%2F1.1&ech=QUdEK0RRQmNBQUFn&encryption=none&extra=%7B%22mode%22%3A%22packet-up%22%2C%22xPaddingBytes%22%3A%22100-1000%22%7D&fp=edge&mode=packet-up&path=%2Fnvapp%2Fapp.exe&security=tls&sni=nl.example.space&type=xhttp#VLESS`,
-		"HYSTERIA2":       `hysteria2://testpassword123@nl.example.space:35487?alpn=h3&fp=edge&security=tls&sni=nl.example.space#HYSTERIA`,
-		"VLESS_VISION":    `vless://00000000-0000-4000-8000-000000000001@nl.example.space:15546?alpn=h2%2Chttp%2F1.1&encryption=none&flow=xtls-rprx-vision&fp=edge&security=tls&sni=nl.example.space&type=tcp#VLESS%20TCP`,
-		"NAIVE_H2":        `naive+https://alice:secret@naive.example.space:443?sni=naive.example.space#NaiveH2`,
-		"NAIVE_QUIC":      `naive+quic://alice:secret@naive.example.space:443?sni=naive.example.space#NaiveQUIC`,
+		"VLESS_XHTTP_ECH":       `vless://00000000-0000-4000-8000-000000000001@nl.example.space:47841?alpn=h2%2Chttp%2F1.1&ech=QUdEK0RRQmNBQUFn&encryption=none&extra=%7B%22mode%22%3A%22packet-up%22%2C%22xPaddingBytes%22%3A%22100-1000%22%7D&fp=edge&mode=packet-up&path=%2Fnvapp%2Fapp.exe&security=tls&sni=nl.example.space&type=xhttp#VLESS`,
+		"VLESS_TCP_REALITY_FM":  `vless://00000000-0000-4000-8000-000000000001@nl.example.space:443?encryption=none&flow=xtls-rprx-vision&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%2C%22settings%22%3A%7B%22length%22%3A%2210-20%22%2C%22packets%22%3A%22tlshello%22%2C%22interval%22%3A%2210-20%22%7D%7D%5D%7D&fp=firefox&pbk=uR0Y9XXnLCHMDvBV99JPvY1l-ftxzjZ8iRLc04SKyw4&security=reality&sni=nl.example.space&type=tcp#VLESS_FM`,
+		"VLESS_XHTTP_TLS_FM":    `vless://00000000-0000-4000-8000-000000000001@nl.example.space:443?alpn=h2%2Chttp%2F1.1&encryption=none&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%2C%22settings%22%3A%7B%22length%22%3A%2210-20%22%2C%22packets%22%3A%22tlshello%22%2C%22interval%22%3A%2210-20%22%7D%7D%5D%7D&fp=edge&host=nl.example.space&mode=packet-up&path=%2Fapi%2Fv1%2Fsync%2F&security=tls&sni=nl.example.space&type=xhttp#XHTTP_FM`,
+		"HYSTERIA2":             `hysteria2://testpassword123@nl.example.space:35487?alpn=h3&fp=edge&security=tls&sni=nl.example.space#HYSTERIA`,
+		"VLESS_VISION":          `vless://00000000-0000-4000-8000-000000000001@nl.example.space:15546?alpn=h2%2Chttp%2F1.1&encryption=none&flow=xtls-rprx-vision&fp=edge&security=tls&sni=nl.example.space&type=tcp#VLESS%20TCP`,
+		"NAIVE_H2":              `naive+https://alice:secret@naive.example.space:443?sni=naive.example.space#NaiveH2`,
+		"NAIVE_QUIC":            `naive+quic://alice:secret@naive.example.space:443?sni=naive.example.space#NaiveQUIC`,
 	}
 
 	ctx := include.Context(context.Background())

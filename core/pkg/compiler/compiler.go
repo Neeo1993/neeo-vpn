@@ -1018,47 +1018,75 @@ func buildXrayConfig(n *subparser.Node, socksPort uint16, socksUser, socksPass s
 		httpHost = sni
 	}
 
-	xhttp := map[string]any{
-		"path": n.Transport.Path,
-		"host": httpHost,
-	}
-	if n.Transport.Mode != "" {
-		xhttp["mode"] = n.Transport.Mode
-	}
-	if len(n.Transport.Extra) > 0 || n.Transport.XPaddingBytes != "" {
-		extra := map[string]any{}
-		for k, v := range n.Transport.Extra {
-			extra[k] = v
-		}
-		if n.Transport.XPaddingBytes != "" {
-			if _, ok := extra["xPaddingBytes"]; !ok {
-				extra["xPaddingBytes"] = n.Transport.XPaddingBytes
-			}
-		}
-		if _, hasXmux := extra["xmux"]; !hasXmux {
-			// Multiplex concurrent streams over 1-2 HTTP/2 connections instead of Xray's
-			// default maxConcurrency=1 (which opens dozens of simultaneous TCP+TLS handshakes).
-			extra["xmux"] = map[string]any{
-				"maxConcurrency":   "16-32",
-				"hMaxRequestTimes": "600-900",
-				"hMaxReusableSecs": "1800-3000",
-			}
-		}
-		xhttp["extra"] = extra
-	} else {
-		xhttp["extra"] = map[string]any{
-			"xmux": map[string]any{
-				"maxConcurrency":   "16-32",
-				"hMaxRequestTimes": "600-900",
-				"hMaxReusableSecs": "1800-3000",
-			},
-		}
+	trType := strings.ToLower(strings.TrimSpace(n.Transport.Type))
+	if trType == "" || trType == "tcp" {
+		trType = "raw"
 	}
 
 	streamSettings := map[string]any{
-		"network":       "xhttp",
-		"security":      n.TLS.Security,
-		"xhttpSettings": xhttp,
+		"network":  trType,
+		"security": n.TLS.Security,
+	}
+
+	switch trType {
+	case "xhttp":
+		xhttp := map[string]any{
+			"path": n.Transport.Path,
+			"host": httpHost,
+		}
+		if n.Transport.Mode != "" {
+			xhttp["mode"] = n.Transport.Mode
+		}
+		if len(n.Transport.Extra) > 0 || n.Transport.XPaddingBytes != "" {
+			extra := map[string]any{}
+			for k, v := range n.Transport.Extra {
+				extra[k] = v
+			}
+			if n.Transport.XPaddingBytes != "" {
+				if _, ok := extra["xPaddingBytes"]; !ok {
+					extra["xPaddingBytes"] = n.Transport.XPaddingBytes
+				}
+			}
+			if _, hasXmux := extra["xmux"]; !hasXmux {
+				// Multiplex concurrent streams over 1-2 HTTP/2 connections instead of Xray's
+				// default maxConcurrency=1 (which opens dozens of simultaneous TCP+TLS handshakes).
+				extra["xmux"] = map[string]any{
+					"maxConcurrency":   "16-32",
+					"hMaxRequestTimes": "600-900",
+					"hMaxReusableSecs": "1800-3000",
+				}
+			}
+			xhttp["extra"] = extra
+		} else {
+			xhttp["extra"] = map[string]any{
+				"xmux": map[string]any{
+					"maxConcurrency":   "16-32",
+					"hMaxRequestTimes": "600-900",
+					"hMaxReusableSecs": "1800-3000",
+				},
+			}
+		}
+		streamSettings["xhttpSettings"] = xhttp
+	case "ws":
+		ws := map[string]any{"path": n.Transport.Path}
+		if n.Transport.Host != "" {
+			ws["host"] = n.Transport.Host
+		}
+		streamSettings["wsSettings"] = ws
+	case "grpc":
+		streamSettings["grpcSettings"] = map[string]any{
+			"serviceName": n.Transport.ServiceName,
+		}
+	case "httpupgrade":
+		hu := map[string]any{"path": n.Transport.Path}
+		if n.Transport.Host != "" {
+			hu["host"] = n.Transport.Host
+		}
+		streamSettings["httpupgradeSettings"] = hu
+	}
+
+	if len(n.Transport.FinalMask) > 0 {
+		streamSettings["finalmask"] = n.Transport.FinalMask
 	}
 
 	if n.TLS.Security == "tls" {

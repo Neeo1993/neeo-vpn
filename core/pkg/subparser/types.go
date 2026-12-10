@@ -41,6 +41,7 @@ type TransportConfig struct {
 	Mode          string         `json:"mode,omitempty"` // XHTTP: auto, packet-up, stream-up, stream-one
 	XPaddingBytes string         `json:"x_padding_bytes,omitempty"`
 	Extra         map[string]any `json:"extra,omitempty"`
+	FinalMask     map[string]any `json:"final_mask,omitempty"` // Xray finalmask (e.g. fm={"tcp":[{"type":"fragment",...}]})
 }
 
 // NaiveConfig holds NaiveProxy-specific options.

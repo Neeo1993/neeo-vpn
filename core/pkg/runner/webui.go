@@ -2540,7 +2540,7 @@ function renderNodes(nodes, activeId) {
     const rowsHtml = grp.nodes.map(n => {
       const active = n.id === activeId;
       const protoTag = n.requires_xray
-        ? '<span class="tag proxy">VLESS XHTTP</span>'
+        ? '<span class="tag proxy">' + (n.transport?.type === 'xhttp' ? 'VLESS XHTTP' : 'VLESS XRAY') + '</span>'
         : '<span class="tag">' + esc(n.protocol.toUpperCase()) + '</span>';
       const idAttr = esc(n.id);
       const busy = !!pingPending[n.id];

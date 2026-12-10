@@ -388,8 +388,17 @@ func parseVLESS(rawURI string) (*Node, error) {
 		}
 	}
 
-	// XHTTP/SplitHTTP and non-standard VLESS encryption require the embedded Xray-core bridge.
-	if transportType == "xhttp" || (encryption != "" && encryption != "none") {
+	// Parse Xray finalmask JSON if present (e.g. fm={"tcp":[{"type":"fragment","settings":{"length":"10-20","packets":"tlshello","interval":"10-20"}}]}).
+	if fmRaw := firstNonEmpty(q.Get("fm"), q.Get("finalmask")); fmRaw != "" {
+		var fm map[string]any
+		if err := json.Unmarshal([]byte(fmRaw), &fm); err == nil && len(fm) > 0 {
+			node.Transport.FinalMask = fm
+		}
+	}
+
+	// XHTTP/SplitHTTP, Xray finalmask (TLS-Hello fragmentation / masks), and non-standard VLESS encryption
+	// require the embedded Xray-core bridge.
+	if transportType == "xhttp" || len(node.Transport.FinalMask) > 0 || (encryption != "" && encryption != "none") {
 		node.RequiresXray = true
 	}
 
