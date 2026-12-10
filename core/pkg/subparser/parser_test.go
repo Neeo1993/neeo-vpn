@@ -74,3 +74,75 @@ func TestParseSubscription_RealWorldFormats(t *testing.T) {
 		t.Errorf("unexpected Naive QUIC node: %+v", n4)
 	}
 }
+
+func TestParseSubscription_XrayJSONArray(t *testing.T) {
+	payload := `[
+		{
+			"remarks": "Auto Balancer",
+			"outbounds": [
+				{"tag": "proxy-1", "protocol": "vless", "settings": {"vnext": [{"address": "a.example.org", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]}},
+				{"tag": "proxy-2", "protocol": "vless", "settings": {"vnext": [{"address": "b.example.org", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]}},
+				{"tag": "proxy-3", "protocol": "vless", "settings": {"vnext": [{"address": "c.example.org", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]}},
+				{"tag": "direct", "protocol": "freedom"}
+			]
+		},
+		{
+			"remarks": "Netherlands Reality",
+			"outbounds": [
+				{
+					"tag": "proxy",
+					"protocol": "vless",
+					"settings": {"vnext": [{"address": "nl.example.org", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001", "flow": "xtls-rprx-vision", "encryption": "none"}]}]},
+					"streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"serverName": "example.com", "publicKey": "pub123", "shortId": "ab", "fingerprint": "firefox"}}
+				},
+				{"tag": "direct", "protocol": "freedom"}
+			]
+		},
+		{
+			"remarks": "Whitelist WS",
+			"outbounds": [
+				{
+					"tag": "proxy-decoy-1",
+					"protocol": "vless",
+					"settings": {"vnext": [{"address": "decoy.example.org", "port": 8443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]}
+				},
+				{
+					"tag": "proxy-wl-1",
+					"protocol": "vless",
+					"settings": {"vnext": [{"address": "203.0.113.5", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001", "encryption": "none"}]}]},
+					"streamSettings": {
+						"network": "ws",
+						"security": "tls",
+						"tlsSettings": {"serverName": "203.0.113.5", "fingerprint": "firefox", "alpn": ["http/1.1"], "verifyPeerCertByName": "cdn.example.xyz"},
+						"wsSettings": {"path": "/ws", "host": "203.0.113.5"},
+						"finalmask": {"tcp": [{"type": "fragment", "settings": {"length": "10-20", "packets": "tlshello"}}]}
+					}
+				}
+			]
+		},
+		{
+			"remarks": "Italy SS",
+			"outbounds": [
+				{"tag": "proxy", "protocol": "shadowsocks", "settings": {"servers": [{"address": "it.example.org", "port": 2030, "method": "2022-blake3-aes-128-gcm", "password": "secret"}]}}
+			]
+		}
+	]`
+
+	sub, err := ParseSubscription(nil, []byte(payload))
+	if err != nil {
+		t.Fatalf("ParseSubscription JSON failed: %v", err)
+	}
+	if len(sub.Nodes) != 3 {
+		t.Fatalf("expected 3 nodes (balancer skipped), got %d", len(sub.Nodes))
+	}
+
+	if sub.Nodes[0].Name != "Netherlands Reality" || sub.Nodes[0].Protocol != ProtocolVLESS || sub.Nodes[0].TLS.Security != "reality" || sub.Nodes[0].RequiresXray {
+		t.Fatalf("unexpected node 0: %+v", sub.Nodes[0])
+	}
+	if sub.Nodes[1].Name != "Whitelist WS" || sub.Nodes[1].Server != "203.0.113.5" || !sub.Nodes[1].RequiresXray || sub.Nodes[1].TLS.VerifyPeerCertByName != "cdn.example.xyz" || len(sub.Nodes[1].Transport.FinalMask) == 0 {
+		t.Fatalf("expected proxy-wl-1 chosen over decoy with vcn+fm+RequiresXray, got: %+v", sub.Nodes[1])
+	}
+	if sub.Nodes[2].Name != "Italy SS" || sub.Nodes[2].Protocol != ProtocolShadowsocks || sub.Nodes[2].Port != 2030 {
+		t.Fatalf("unexpected SS node: %+v", sub.Nodes[2])
+	}
+}

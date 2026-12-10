@@ -14,11 +14,18 @@ import (
 )
 
 // ParseSubscription parses both HTTP headers (optional) and body payload
-// (Base64-encoded URI list or plain URI lines).
+// (Base64-encoded URI list, plain URI lines, or JSON Xray-core subscription array/object).
 func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) {
 	sub := &Subscription{}
 	if headers != nil {
 		parseHeaders(headers, sub)
+	}
+
+	if handled, err := tryParseXrayJSONSubscription(body, sub); handled {
+		if err != nil {
+			return nil, err
+		}
+		return sub, nil
 	}
 
 	lines := decodePayloadLines(body)
@@ -396,9 +403,13 @@ func parseVLESS(rawURI string) (*Node, error) {
 		}
 	}
 
-	// XHTTP/SplitHTTP, Xray finalmask (TLS-Hello fragmentation / masks), and non-standard VLESS encryption
-	// require the embedded Xray-core bridge.
-	if transportType == "xhttp" || len(node.Transport.FinalMask) > 0 || (encryption != "" && encryption != "none") {
+	// XHTTP/SplitHTTP, Xray finalmask (TLS-Hello fragmentation / masks), Xray-specific TLS cert
+	// verification (vcn/pcs), and non-standard VLESS encryption require the embedded Xray-core bridge.
+	if transportType == "xhttp" ||
+		len(node.Transport.FinalMask) > 0 ||
+		node.TLS.PinnedCertSHA256 != "" ||
+		node.TLS.VerifyPeerCertByName != "" ||
+		(encryption != "" && encryption != "none") {
 		node.RequiresXray = true
 	}
 
