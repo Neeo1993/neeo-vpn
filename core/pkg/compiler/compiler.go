@@ -114,6 +114,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		if gen.MTU < 576 {
 			gen.MTU = 1420
 		}
+		gen.DNSCache = true
 		if in.RoutingMode == RoutingModeProxy {
 			var customProxyDNS []string
 			for _, s := range in.ProxyDNSServers {

@@ -128,20 +128,6 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 	prevSingBox := o.lastSingBox
 	prevXrayJSON := o.lastXrayJSON
 
-	// Resolve server IPs before starting Wintun so route_exclude_address protects
-	// in-process Xray-core and Cronet sockets from looping back into the TUN.
-	if in.ActiveNode != nil && in.ActiveNode.Server != "" && len(in.ServerIPs) == 0 {
-		resolveCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		ips, err := net.DefaultResolver.LookupIPAddr(resolveCtx, in.ActiveNode.Server)
-		cancel()
-		if err == nil {
-			for _, ip := range ips {
-				in.ServerIPs = append(in.ServerIPs, ip.IP.String())
-			}
-			o.logBus.Ingest("INFO", "service", fmt.Sprintf("resolved VPN server %s -> %v (excluded from TUN)", in.ActiveNode.Server, in.ServerIPs))
-		}
-	}
-
 	if in.ActiveNode != nil && in.ActiveNode.RequiresXray {
 		if in.XrayBridgePort == 0 {
 			port, err := pickEphemeralLoopbackPort()
@@ -160,29 +146,10 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 		}
 	}
 
-	// Compile and marshal the full plan BEFORE stopping any active tunnel (M11).
-	plan, err := compiler.Compile(in)
-	if err != nil {
+	// Validate compilation BEFORE stopping any active tunnel so config errors never drop a working VPN (M11).
+	if _, err := compiler.Compile(in); err != nil {
 		if wasConnected {
 			o.logBus.Ingest("WARN", "service", fmt.Sprintf("config compilation failed while connected (keeping active tunnel): %v", err))
-			return o.status, err
-		}
-		return o.failLocked(err)
-	}
-
-	var xrayJSON []byte
-	if plan.RequiresXray {
-		xrayJSON, err = json.MarshalIndent(plan.XrayConfig, "", "  ")
-		if err != nil {
-			if wasConnected {
-				return o.status, err
-			}
-			return o.failLocked(err)
-		}
-	}
-	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
-	if err != nil {
-		if wasConnected {
 			return o.status, err
 		}
 		return o.failLocked(err)
@@ -192,6 +159,37 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 		if err := o.stopLocked(); err != nil {
 			return o.status, err
 		}
+	}
+
+	// Resolve server IPs on the physical network (after stopping any previous TUN) so
+	// route_exclude_address and Xray dialAddr never stall against a broken/old TUN.
+	if in.ActiveNode != nil && in.ActiveNode.Server != "" && len(in.ServerIPs) == 0 {
+		resolveCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		ips, err := net.DefaultResolver.LookupIPAddr(resolveCtx, in.ActiveNode.Server)
+		cancel()
+		if err == nil {
+			for _, ip := range ips {
+				in.ServerIPs = append(in.ServerIPs, ip.IP.String())
+			}
+			o.logBus.Ingest("INFO", "service", fmt.Sprintf("resolved VPN server %s -> %v (excluded from TUN)", in.ActiveNode.Server, in.ServerIPs))
+		}
+	}
+
+	plan, err := compiler.Compile(in)
+	if err != nil {
+		return o.failLocked(err)
+	}
+
+	var xrayJSON []byte
+	if plan.RequiresXray {
+		xrayJSON, err = json.MarshalIndent(plan.XrayConfig, "", "  ")
+		if err != nil {
+			return o.failLocked(err)
+		}
+	}
+	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
+	if err != nil {
+		return o.failLocked(err)
 	}
 
 	o.status.State = StateConnecting
