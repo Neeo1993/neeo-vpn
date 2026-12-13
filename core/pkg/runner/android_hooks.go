@@ -11,8 +11,8 @@ import (
 const (
 	presetConfRuNetURL    = "https://codeberg.org/Neeo/RU-NET/raw/branch/main/RU-NET_Conf.conf"
 	presetConfRuAllVPNURL = "https://codeberg.org/Neeo/RU-NET/raw/branch/main/RU-NET_Conf_allVPN.conf"
-	presetCountryMMDBURL  = "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/Country.mmdb"
-	presetASNMMDBURL      = "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/Country-asn.mmdb"
+	presetCountryMMDBURL  = "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb"
+	presetASNMMDBURL      = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/GeoLite2-ASN.mmdb"
 )
 
 // AndroidAppInfo describes an installed Android application for per-app Split Tunneling.
@@ -108,16 +108,26 @@ func (m *Manager) RequestAndroidBatteryUnrestricted() bool {
 	return true
 }
 
+func effectiveRoutingMode(st engine.StatusSnapshot, cfg UserConfig) string {
+	if st.State == engine.StateConnected && st.RoutingMode != "" {
+		return st.RoutingMode
+	}
+	return strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+}
+
 // ActiveRouteLabel returns the human-readable routing label for tray/notification widgets:
 // "PROXY", "DIRECT", or the active config profile name when in CONFIG mode.
 func ActiveRouteLabel(st engine.StatusSnapshot, cfg UserConfig) string {
-	mode := strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+	mode := effectiveRoutingMode(st, cfg)
 	switch mode {
 	case "proxy":
 		return "PROXY"
 	case "direct":
 		return "DIRECT"
 	default:
+		if st.State == engine.StateConnected && st.ActiveConfName != "" {
+			return st.ActiveConfName
+		}
 		for _, c := range cfg.Configs {
 			if c.ID == cfg.ActiveConfigID && strings.TrimSpace(c.Name) != "" {
 				return strings.TrimSpace(c.Name)

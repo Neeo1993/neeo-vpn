@@ -66,6 +66,44 @@ func TestAPIAuthMiddleware_EnforcesTokenHostOriginAndContentType(t *testing.T) {
 	}
 }
 
+func TestAndroidUIOriginAndDocument(t *testing.T) {
+	const host = "127.0.0.1:19870"
+	const token = "test-session-secret"
+	h := apiAuthMiddleware(uiPage(true), ServeOptions{AuthToken: token, ExpectedHost: host, ExactHost: true})
+	for _, tt := range []struct {
+		url  string
+		want int
+	}{
+		{"http://" + host + "/", http.StatusOK},
+		{"http://127.0.0.1:19871/", http.StatusForbidden},
+		{"http://localhost:19870/", http.StatusForbidden},
+		{"http://" + host + "/?token=other", http.StatusNotFound},
+		{"http://" + host + "/other", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.url, nil))
+		if w.Code != tt.want {
+			t.Errorf("%s returned %d, want %d", tt.url, w.Code, tt.want)
+		}
+		if w.Code != http.StatusOK {
+			continue
+		}
+		for _, directive := range []string{"frame-src 'none'", "frame-ancestors 'none'", "connect-src 'self'", "base-uri 'none'"} {
+			if !strings.Contains(w.Header().Get("Content-Security-Policy"), directive) {
+				t.Errorf("missing Android CSP directive %s", directive)
+			}
+		}
+		if !strings.Contains(w.Body.String(), "<html data-android ") || strings.Contains(w.Body.String(), token) {
+			t.Error("expected Android page without a session token")
+		}
+	}
+	w := httptest.NewRecorder()
+	uiPage(false).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?token=browser", nil))
+	if w.Code != http.StatusOK || w.Body.String() != desktopAppHTML {
+		t.Fatal("desktop browser bootstrap changed")
+	}
+}
+
 func TestAddConfigProfile_RejectsLocalFilePathAndHTML(t *testing.T) {
 	tmp := t.TempDir()
 	secretFile := filepath.Join(tmp, "secret.txt")

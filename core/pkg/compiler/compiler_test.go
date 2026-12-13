@@ -2,11 +2,56 @@ package compiler
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
+
+func TestCompileDestinationPorts(t *testing.T) {
+	node, err := subparser.ParseNodeURI("vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=tls&type=tcp#demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := confparser.Parse("[Rule]\nDST-PORT,3724,DIRECT\nDST-PORT,1119,DIRECT\nDST-PORT,6012,DIRECT\nFINAL,PROXY", "base")
+	mod, _ := confparser.Parse("[Rule]\nDST-PORT,1119,REJECT\nDST-PORT,443,PROXY", "module:ports")
+	merged := confparser.Merge(base, []*confparser.Module{{Name: "ports", Enabled: true, Config: mod}})
+	want := []map[string]any{
+		{"port": uint16(1119), "action": "reject"},
+		{"port": uint16(443), "outbound": "proxy"},
+		{"port": uint16(3724), "outbound": "direct"},
+		{"port": uint16(1119), "outbound": "direct"},
+		{"port": uint16(6012), "outbound": "direct"},
+	}
+	for _, android := range []bool{false, true} {
+		for _, mode := range []RoutingMode{RoutingModeConfig, RoutingModeProxy, RoutingModeDirect} {
+			plan, err := Compile(CompileInput{ActiveNode: node, Merged: merged, AndroidMode: android, RoutingMode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			route := plan.SingBoxConfig["route"].(map[string]any)
+			var ports []map[string]any
+			for _, raw := range route["rules"].([]any) {
+				rule := raw.(map[string]any)
+				if _, ok := rule["port"]; ok {
+					ports = append(ports, rule)
+				}
+			}
+			if mode == RoutingModeConfig {
+				if len(plan.Warnings) != 0 || !reflect.DeepEqual(ports, want) || route["final"] != "proxy" {
+					t.Errorf("android=%v: port rules=%v, warnings=%v, final=%v", android, ports, plan.Warnings, route["final"])
+				}
+			} else if len(ports) != 0 {
+				t.Errorf("android=%v: unexpected .conf rules in %s: %v", android, mode, ports)
+			}
+		}
+	}
+	merged.Rules[0].Value = "65536"
+	if _, err := Compile(CompileInput{ActiveNode: node, Merged: merged}); err == nil {
+		t.Fatal("invalid port must not become an unconditional route")
+	}
+}
 
 func TestCompile_VLESSXHTTPWithXrayBridgeAndModule(t *testing.T) {
 	node, err := subparser.ParseNodeURI(

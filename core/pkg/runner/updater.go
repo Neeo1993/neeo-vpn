@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/release"
 )
 
 const (
@@ -33,6 +36,7 @@ func isAllowedExternalURL(u string) bool {
 
 // UpdateInfo describes the latest release check state exposed to the UI.
 type UpdateInfo struct {
+	file           release.File
 	Checking       bool   `json:"checking"`
 	Applying       bool   `json:"applying"`
 	Available      bool   `json:"available"`
@@ -46,8 +50,6 @@ type UpdateInfo struct {
 
 type githubReleaseResp struct {
 	TagName string `json:"tag_name"`
-	Name    string `json:"name"`
-	HTMLURL string `json:"html_url"`
 	Assets  []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
@@ -87,10 +89,10 @@ func (m *Manager) GetUpdateInfo() UpdateInfo {
 	return info
 }
 
-// CheckForUpdates queries GitHub's latest release API and updates cached UpdateInfo.
+// CheckForUpdates only offers a package authenticated by an embedded key.
 func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
 	m.mu.Lock()
-	if m.updateInfo.Applying {
+	if m.updateInfo.Applying || m.updateInfo.Checking {
 		info := m.updateInfo
 		m.mu.Unlock()
 		return info
@@ -99,234 +101,210 @@ func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
 	m.updateInfo.CurrentVersion = AppVersion
 	m.updateInfo.Error = ""
 	m.mu.Unlock()
-
 	info := fetchLatestRelease(ctx, nil, ReleasesLatestAPIURL, AppVersion)
 	info.CheckedAt = time.Now().Format("02.01.2006 15:04")
-
 	m.mu.Lock()
 	m.updateInfo = info
 	m.mu.Unlock()
-
 	if info.Error != "" {
-		m.orch.Logs().Ingest("WARN", "updater", "update check failed: "+info.Error)
-	} else if info.Available {
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("update available: v%s (current v%s)", info.LatestVersion, info.CurrentVersion))
+		m.orch.Logs().Ingest("WARN", "updater", info.Error)
 	}
 	return info
 }
 
-// ApplyUpdate downloads the latest neeo-vpn-setup.exe release asset, stops the VPN tunnel,
-// launches silent in-place update (--update-dir), and terminates the current app so the installer
-// replaces binaries and relaunches the new version automatically.
 func (m *Manager) ApplyUpdate(ctx context.Context) error {
-	info := m.GetUpdateInfo()
-	if info.Applying {
-		return errors.New("обновление уже выполняется")
+	return m.applyUpdate(ctx, nil)
+}
+
+func (m *Manager) applyUpdate(ctx context.Context, client *http.Client) (err error) {
+	m.mu.Lock()
+	if m.updateInfo.Applying || m.updateInfo.Checking {
+		m.mu.Unlock()
+		return errors.New("проверка или установка обновления уже выполняется")
 	}
-	if !info.Available || info.DownloadURL == "" {
-		info = m.CheckForUpdates(ctx)
+	info := m.updateInfo
+	hooks, exit := m.androidHooks, m.onAppExit
+	m.updateInfo.Applying = true
+	m.mu.Unlock()
+	handedOff := false
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.updateInfo = info
+		m.updateInfo.Applying = handedOff && hooks == nil
+		if err != nil {
+			m.updateInfo.Error = err.Error()
+		}
+	}()
+	if !info.Available || info.Error != "" {
+		info = fetchLatestRelease(ctx, client, ReleasesLatestAPIURL, AppVersion)
 	}
 	if info.Error != "" {
 		return errors.New(info.Error)
 	}
-	if !info.Available {
-		return errors.New("установлена последняя версия")
+	if !info.Available || !isNewerVersion(info.LatestVersion, AppVersion) {
+		return errors.New("нет более новой версии")
 	}
-	if info.DownloadURL == "" {
-		return errors.New("в релизе не найден файл установщика")
-	}
-
-	m.mu.Lock()
-	m.updateInfo.Applying = true
-	m.updateInfo.Error = ""
-	exitCB := m.onAppExit
-	m.mu.Unlock()
-
-	clearApplying := func(errMsg string) {
-		m.mu.Lock()
-		m.updateInfo.Applying = false
-		m.updateInfo.Error = errMsg
-		m.mu.Unlock()
+	if (hooks == nil && info.file.Name != release.WindowsName) || (hooks != nil && info.file.Name != release.AndroidName) {
+		return errors.New("пакет не соответствует платформе")
 	}
 
-	safeVer := strings.Map(func(r rune) rune {
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' {
-			return r
+	var dir string
+	if hooks != nil {
+		if hooks.InstallAPK == nil {
+			return errors.New("установщик APK недоступен")
 		}
-		return '_'
-	}, info.LatestVersion)
-	if safeVer == "" {
-		safeVer = "latest"
+		dir, err = os.MkdirTemp(m.dataDir, "update-")
+	} else {
+		dir, err = windowsUpdateDir()
 	}
-
-	// On Android, download the APK asset (if present) and hand off to the Android package installer.
-	if m.IsAndroid() {
-		m.mu.Lock()
-		hooks := m.androidHooks
-		m.mu.Unlock()
-		if !strings.HasSuffix(strings.ToLower(info.DownloadURL), ".apk") {
-			clearApplying("")
-			if info.ReleaseURL != "" {
-				m.OpenExternalURL(info.ReleaseURL)
-			}
-			return errors.New("в этом релизе нет APK-файла — открыта страница релиза")
-		}
-		apkPath := filepath.Join(m.dataDir, fmt.Sprintf("neeo-vpn-update-%s.apk", safeVer))
-		if err := downloadAPKBinary(ctx, nil, info.DownloadURL, apkPath); err != nil {
-			clearApplying(err.Error())
-			return err
-		}
-		clearApplying("")
-		if hooks != nil && hooks.InstallAPK != nil {
-			return hooks.InstallAPK(apkPath)
-		}
-		return errors.New("установщик APK недоступен")
-	}
-
-	dstPath := filepath.Join(os.TempDir(), fmt.Sprintf("neeo-vpn-update-%s.exe", safeVer))
-	m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("downloading update v%s from %s", info.LatestVersion, info.DownloadURL))
-
-	if err := downloadInstallerBinary(ctx, nil, info.DownloadURL, dstPath); err != nil {
-		clearApplying(err.Error())
-		return err
-	}
-
-	exePath, err := os.Executable()
 	if err != nil {
-		clearApplying(err.Error())
-		return fmt.Errorf("не удалось определить путь приложения: %w", err)
-	}
-	installDir := filepath.Dir(exePath)
-
-	// Stop active VPN cleanly before handing off to the updater
-	_, _ = m.Stop()
-
-	if err := launchSelfUpdateInstaller(dstPath, installDir); err != nil {
-		clearApplying(err.Error())
 		return err
 	}
-
-	m.orch.Logs().Ingest("INFO", "updater", "installer launched in update mode; restarting application")
-	if exitCB != nil {
-		go func() {
-			time.Sleep(350 * time.Millisecond)
-			exitCB()
-		}()
+	defer func() {
+		if !handedOff {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	path := filepath.Join(dir, info.file.Name)
+	if err = downloadVerified(ctx, client, info.DownloadURL, path, info.file); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if hooks != nil {
+		err = hooks.InstallAPK(path)
+		handedOff = err == nil
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// The installer stops the service. Only stop a live client after a successful
+	// handoff, so a failed launch (including cancelled UAC) leaves the VPN running.
+	if err = launchVerified(path, filepath.Dir(exe), info.file); err != nil {
+		return err
+	}
+	handedOff = true
+	_, _ = m.Stop()
+	if exit != nil {
+		time.AfterFunc(350*time.Millisecond, exit)
 	}
 	return nil
 }
 
-func downloadInstallerBinary(ctx context.Context, client *http.Client, urlStr, dstPath string) error {
-	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, urlStr, nil)
-	if err != nil {
-		return err
+func updateResponse(ctx context.Context, client *http.Client, addr string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+	if err != nil || req.URL.Scheme != "https" || req.URL.Host != "github.com" || req.URL.User != nil {
+		return nil, errors.New("недопустимый адрес обновления")
 	}
 	req.Header.Set("User-Agent", "NeeoVPN/"+AppVersion)
-
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+	req.Header.Set("Accept-Encoding", "identity")
+	var hc http.Client
+	if client != nil {
+		hc = *client
 	}
-	resp, err := client.Do(req)
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		h := r.URL.Hostname()
+		if len(via) > 5 || r.URL.Scheme != "https" || r.URL.User != nil || r.URL.Port() != "" || !(h == "github.com" || strings.HasSuffix(h, ".githubusercontent.com")) {
+			return errors.New("недопустимое перенаправление")
+		}
+		return nil
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("ошибка загрузки обновления: %w", err)
+		return nil, errors.New("ошибка загрузки обновления с GitHub")
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ошибка загрузки обновления: HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "" {
+		resp.Body.Close()
+		return nil, fmt.Errorf("неполный ответ сервера обновлений (HTTP %d)", resp.StatusCode)
 	}
-
-	tmpPath := dstPath + ".part"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 250<<20))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("прервана загрузка обновления: %w", copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return closeErr
-	}
-	if n < 1<<20 {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("скачанный файл слишком мал (%d байт)", n)
-	}
-	// Verify Windows PE header ("MZ")
-	hdr := make([]byte, 2)
-	if rf, err := os.Open(tmpPath); err == nil {
-		_, _ = io.ReadFull(rf, hdr)
-		_ = rf.Close()
-	}
-	if hdr[0] != 'M' || hdr[1] != 'Z' {
-		_ = os.Remove(tmpPath)
-		return errors.New("скачанный файл не является корректным установщиком Windows")
-	}
-	return os.Rename(tmpPath, dstPath)
+	return resp, nil
 }
 
-func downloadAPKBinary(ctx context.Context, client *http.Client, urlStr, dstPath string) error {
-	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+func downloadVerified(ctx context.Context, client *http.Client, addr, path string, file release.File) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, urlStr, nil)
+	resp, err := updateResponse(ctx, client, addr)
 	if err != nil {
 		return err
-	}
-	req.Header.Set("User-Agent", "NeeoVPN/"+AppVersion)
-
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("ошибка загрузки APK: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ошибка загрузки APK: HTTP %d", resp.StatusCode)
+	if resp.ContentLength > 0 && resp.ContentLength != file.Size {
+		return errors.New("неверный размер обновления")
 	}
-
-	tmpPath := dstPath + ".part"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 250<<20))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("прервана загрузка APK: %w", copyErr)
+	_, err = file.Inspect(resp.Body, f)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
-	if closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return closeErr
+	if err != nil {
+		_ = os.Remove(path)
 	}
-	if n < 1<<20 {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("скачанный APK слишком мал (%d байт)", n)
+	return err
+}
+
+func signedAsset(ctx context.Context, client *http.Client, rel githubReleaseResp, version, platform, arch string, keys []ed25519.PublicKey) (release.File, string, error) {
+	var empty release.File
+	base := ReleasesPageURL + "/download/" + rel.TagName + "/"
+	asset := func(name string) (string, error) {
+		var addr string
+		for _, a := range rel.Assets {
+			if a.Name != name {
+				continue
+			}
+			if addr != "" || a.BrowserDownloadURL != base+name {
+				return "", errors.New("неоднозначный файл релиза: " + name)
+			}
+			addr = a.BrowserDownloadURL
+		}
+		if addr == "" {
+			return "", errors.New("в релизе отсутствует " + name)
+		}
+		return addr, nil
 	}
-	// Verify ZIP/APK header ("PK")
-	hdr := make([]byte, 2)
-	if rf, err := os.Open(tmpPath); err == nil {
-		_, _ = io.ReadFull(rf, hdr)
-		_ = rf.Close()
+	read := func(name string, limit int64) ([]byte, error) {
+		addr, err := asset(name)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := updateResponse(ctx, client, addr)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		return io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	}
-	if hdr[0] != 'P' || hdr[1] != 'K' {
-		_ = os.Remove(tmpPath)
-		return errors.New("скачанный файл не является корректным APK")
+	raw, err := read(release.ManifestName, release.MaxManifest)
+	if err != nil {
+		return empty, "", err
 	}
-	return os.Rename(tmpPath, dstPath)
+	sig, err := read(release.SignatureName, release.MaxSignature)
+	if err != nil {
+		return empty, "", err
+	}
+	manifest, err := release.Verify(raw, sig, version, keys)
+	if err != nil {
+		return empty, "", err
+	}
+	for _, f := range manifest.Files {
+		if f.Platform == platform && f.Arch == arch {
+			url, err := asset(f.Name)
+			return f, url, err
+		}
+	}
+	return empty, "", errors.New("нет пакета для этой платформы")
 }
 
 func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, currentVer string) UpdateInfo {
+	return checkRelease(ctx, client, apiURL, currentVer, runtime.GOOS, runtime.GOARCH, release.TrustedKeys())
+}
+func checkRelease(ctx context.Context, client *http.Client, apiURL, currentVer, platform, arch string, keys []ed25519.PublicKey) UpdateInfo {
 	info := UpdateInfo{
 		CurrentVersion: normalizeVersionString(currentVer),
 		ReleaseURL:     ReleasesPageURL,
@@ -357,51 +335,39 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, curren
 		info.LatestVersion = info.CurrentVersion
 		return info
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "" {
 		info.Error = fmt.Sprintf("GitHub API вернул HTTP %d", resp.StatusCode)
 		return info
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
 	if err != nil {
 		info.Error = err.Error()
 		return info
 	}
 
 	var rel githubReleaseResp
-	if err := json.Unmarshal(body, &rel); err != nil {
+	if err := json.Unmarshal(body, &rel); err != nil || len(body) > 2<<20 {
 		info.Error = "ошибка ответа GitHub API: " + err.Error()
 		return info
 	}
 
 	latest := normalizeVersionString(rel.TagName)
-	if latest == "" {
-		latest = normalizeVersionString(rel.Name)
+	if !release.ValidVersion(latest) || rel.TagName != "v"+latest && rel.TagName != latest {
+		info.Error = "неверный тег версии обновления"
+		return info
 	}
 	info.LatestVersion = latest
-	if rel.HTMLURL != "" {
-		info.ReleaseURL = rel.HTMLURL
+	if !isNewerVersion(latest, info.CurrentVersion) {
+		return info
 	}
-
-	for _, a := range rel.Assets {
-		low := strings.ToLower(a.Name)
-		if runtime.GOOS == "android" {
-			if strings.HasSuffix(low, ".apk") {
-				info.DownloadURL = a.BrowserDownloadURL
-				break
-			}
-			continue
-		}
-		if strings.Contains(low, "setup") && strings.HasSuffix(low, ".exe") {
-			info.DownloadURL = a.BrowserDownloadURL
-			break
-		}
-		if info.DownloadURL == "" && strings.HasSuffix(low, ".exe") {
-			info.DownloadURL = a.BrowserDownloadURL
-		}
+	info.ReleaseURL = ReleasesPageURL + "/tag/" + rel.TagName
+	info.file, info.DownloadURL, err = signedAsset(reqCtx, client, rel, latest, platform, arch, keys)
+	if err != nil {
+		info.Error = "Обновление не подтверждено. " + err.Error()
+		return info
 	}
-
-	info.Available = isNewerVersion(latest, info.CurrentVersion)
+	info.Available = true
 	return info
 }
 

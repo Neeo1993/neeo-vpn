@@ -1,6 +1,7 @@
 package ruleset
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,11 +38,13 @@ type Stats struct {
 	DomainKeywords int
 	IPCIDRs        int
 	Skipped        int
+	ASNs           []string
+	FirstSkipped   int
 }
 
 // Total returns total valid entries.
 func (s Stats) Total() int {
-	return s.Domains + s.DomainSuffixes + s.DomainKeywords + s.IPCIDRs
+	return s.Domains + s.DomainSuffixes + s.DomainKeywords + s.IPCIDRs + len(s.ASNs)
 }
 
 // ParseRuleSet converts heterogeneous remote lists into a sing-box rule-set:
@@ -54,17 +58,21 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 	raw = strings.ReplaceAll(raw, "\r", "\n")
 
 	var (
-		rule          SingBoxHeadlessRule
-		stats         Stats
-		seenDomain    = map[string]bool{}
-		seenSuffix    = map[string]bool{}
-		seenKeyword   = map[string]bool{}
-		seenIPCIDR    = map[string]bool{}
+		rule        SingBoxHeadlessRule
+		stats       Stats
+		seenDomain  = map[string]bool{}
+		seenSuffix  = map[string]bool{}
+		seenKeyword = map[string]bool{}
+		seenIPCIDR  = map[string]bool{}
 	)
 
 	addDomain := func(v string) {
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == "" || seenDomain[v] {
+		if v == "" || strings.ContainsAny(v, " \t/<>:") {
+			stats.Skipped++
+			return
+		}
+		if seenDomain[v] {
 			return
 		}
 		seenDomain[v] = true
@@ -73,7 +81,11 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 	}
 	addSuffix := func(v string) {
 		v = strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v), "*."), "."))
-		if v == "" || seenSuffix[v] {
+		if v == "" || strings.ContainsAny(v, " \t/<>:") {
+			stats.Skipped++
+			return
+		}
+		if seenSuffix[v] {
 			return
 		}
 		seenSuffix[v] = true
@@ -116,7 +128,10 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 		stats.Skipped++
 	}
 
-	for _, line := range strings.Split(raw, "\n") {
+	for index, line := range strings.Split(raw, "\n") {
+		if stats.Skipped == 0 {
+			stats.FirstSkipped = index + 1
+		}
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "//") {
 			continue
@@ -144,6 +159,10 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 				continue
 			}
 			val := strings.TrimSpace(parts[1])
+			if val == "" || strings.ContainsAny(val, "<>\t\x00") {
+				stats.Skipped++
+				continue
+			}
 			switch kind {
 			case "DOMAIN":
 				addDomain(val)
@@ -151,6 +170,13 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 				addSuffix(val)
 			case "DOMAIN-KEYWORD", "HOST-KEYWORD":
 				addKeyword(val)
+			case "IP-ASN":
+				num, err := strconv.ParseUint(strings.TrimPrefix(strings.ToUpper(val), "AS"), 10, 32)
+				if err != nil || num == 0 {
+					stats.Skipped++
+					continue
+				}
+				stats.ASNs = append(stats.ASNs, strconv.FormatUint(num, 10))
 			case "IP-CIDR", "IP-CIDR6":
 				addCIDR(val)
 			default:
@@ -183,15 +209,18 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 		stats.Skipped++
 	}
 
+	if stats.Skipped == 0 {
+		stats.FirstSkipped = 0
+	}
 	rs := &SingBoxRuleSet{Version: 3}
-	if stats.Total() > 0 {
+	if stats.Total() > len(stats.ASNs) {
 		rs.Rules = []SingBoxHeadlessRule{rule}
 	}
 	return rs, stats
 }
 
 func looksLikeDomain(s string) bool {
-	if strings.ContainsAny(s, " \t/:@") || !strings.Contains(s, ".") {
+	if strings.ContainsAny(s, " \t/:@<>\x00") || !strings.Contains(s, ".") {
 		return false
 	}
 	return true
@@ -205,6 +234,7 @@ func CacheKey(rawURL string) string {
 
 // CacheManager manages atomic disk caching of converted rule-sets with direct/VPN fallback.
 type CacheManager struct {
+	Context      context.Context
 	Dir          string
 	DirectClient *http.Client
 	ProxyClient  *http.Client // Optional HTTP client routed through active VPN tunnel
@@ -236,11 +266,14 @@ func (c *CacheManager) Refresh(rawURL string, preferVPN bool) (path string, stat
 	}
 
 	rs, stats := ParseRuleSet(string(body))
+	if stats.Skipped > 0 {
+		return "", stats, usedVPN, fmt.Errorf("строка %d не поддерживается, пропущено записей %d", stats.FirstSkipped, stats.Skipped)
+	}
 	if stats.Total() == 0 {
-		return "", stats, usedVPN, fmt.Errorf("rule-set %s produced 0 valid rules", rawURL)
+		return "", stats, usedVPN, fmt.Errorf("список не содержит правил")
 	}
 
-	encoded, err := json.MarshalIndent(rs, "", "  ")
+	encoded, err := json.Marshal(rs)
 	if err != nil {
 		return "", stats, usedVPN, err
 	}
@@ -273,7 +306,15 @@ func (c *CacheManager) fetchWithFallback(rawURL string, preferVPN bool) ([]byte,
 		if att.client == nil {
 			continue
 		}
-		resp, err := att.client.Get(rawURL)
+		ctx := c.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		resp, err := att.client.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -286,22 +327,22 @@ func (c *CacheManager) fetchWithFallback(rawURL string, preferVPN bool) ([]byte,
 			continue
 		}
 		if len(data) > maxFetchBytes {
-			lastErr = fmt.Errorf("response exceeds %d bytes limit for %s", maxFetchBytes, rawURL)
+			lastErr = fmt.Errorf("превышен лимит в %d байт", maxFetchBytes)
 			continue
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("http %d for %s", resp.StatusCode, rawURL)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Range") != "" {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			continue
 		}
 		trimmed := strings.TrimSpace(string(data[:min(len(data), 512)]))
 		lowerHead := strings.ToLower(trimmed)
 		if len(data) == 0 || strings.HasPrefix(lowerHead, "<!doctype html") || strings.HasPrefix(lowerHead, "<html") {
-			lastErr = fmt.Errorf("invalid or HTML response for %s", rawURL)
+			lastErr = fmt.Errorf("получен пустой ответ или HTML вместо файла")
 			continue
 		}
 		return data, att.viaVPN, nil
 	}
-	return nil, false, fmt.Errorf("failed fetching %s: %w", rawURL, lastErr)
+	return nil, false, fmt.Errorf("ошибка загрузки: %w", lastErr)
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {

@@ -90,21 +90,20 @@ func collectActiveUserSessions() []uint32 {
 		add(uint32(active))
 	}
 
-	var pInfo uintptr
+	var pInfo *wtsSessionInfoW
 	var count uint32
-	r1, _, _ := procWTSEnumerateSessionsW.Call(0, 0, 1, uintptr(unsafe.Pointer(&pInfo)), uintptr(unsafe.Pointer(&count)))
-	if r1 != 0 && pInfo != 0 {
-		defer procWTSFreeMemory.Call(pInfo)
-		itemSize := unsafe.Sizeof(wtsSessionInfoW{})
-		for i := uint32(0); i < count; i++ {
-			info := (*wtsSessionInfoW)(unsafe.Pointer(pInfo + uintptr(i)*itemSize))
-			if info.State == wtsActive {
-				add(info.SessionID)
-			}
-		}
-		for i := uint32(0); i < count; i++ {
-			info := (*wtsSessionInfoW)(unsafe.Pointer(pInfo + uintptr(i)*itemSize))
-			if info.State == wtsConnected {
+	ok, _, _ := procWTSEnumerateSessionsW.Call(0, 0, 1, uintptr(unsafe.Pointer(&pInfo)), uintptr(unsafe.Pointer(&count)))
+	if ok == 0 || pInfo == nil {
+		return out
+	}
+	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(pInfo)))
+	if count == 0 || count > 65536 {
+		return out
+	}
+	sessions := unsafe.Slice(pInfo, int(count))
+	for _, state := range []uint32{wtsActive, wtsConnected} {
+		for _, info := range sessions {
+			if info.State == state {
 				add(info.SessionID)
 			}
 		}

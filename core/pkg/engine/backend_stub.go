@@ -7,6 +7,8 @@ import (
 	"errors"
 )
 
+func ValidateOptions(map[string]any) error { return nil }
+
 type stubBackend struct{}
 
 func NewDefaultBackend() RuntimeBackend {

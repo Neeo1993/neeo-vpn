@@ -24,11 +24,11 @@ import (
 )
 
 var (
-	coreMu     sync.Mutex
-	coreMgr    *runner.Manager
-	corePlat   *androidPlatform
-	coreCancel context.CancelFunc
-	coreUIURL  string
+	coreMu        sync.Mutex
+	coreMgr       *runner.Manager
+	corePlat      *androidPlatform
+	coreCancel    context.CancelFunc
+	coreUISession string
 )
 
 //export goStartCore
@@ -38,8 +38,8 @@ func goStartCore(cDataDir *C.char) *C.char {
 	coreMu.Lock()
 	defer coreMu.Unlock()
 
-	if coreMgr != nil && coreUIURL != "" {
-		return C.CString(coreUIURL)
+	if coreMgr != nil && coreUISession != "" {
+		return C.CString(coreUISession)
 	}
 
 	// Ensure working directory is writable app storage (Android default cwd "/" is read-only).
@@ -130,7 +130,7 @@ func goStartCore(cDataDir *C.char) *C.char {
 		if nodeName == "" {
 			nodeName = strings.TrimSpace(cfg.ActiveNodeName)
 		}
-		if nodeName == "" {
+		if nodeName == "" && !cfg.NodeSelectionRequired && cfg.ActiveNodeID == "" {
 			if nodes := mgr.Nodes(); len(nodes) > 0 && nodes[0] != nil {
 				nodeName = strings.TrimSpace(nodes[0].Name)
 			}
@@ -168,8 +168,8 @@ func goStartCore(cDataDir *C.char) *C.char {
 	coreMgr = mgr
 	corePlat = plat
 	coreCancel = cancel
-	coreUIURL = fmt.Sprintf("http://%s", ln.Addr().String())
-	return C.CString(coreUIURL + "|" + apiToken)
+	coreUISession = fmt.Sprintf("http://%s|%s", ln.Addr().String(), apiToken)
+	return C.CString(coreUISession)
 }
 
 //export goStartVpn
@@ -234,7 +234,7 @@ func goShutdown() {
 	coreMgr = nil
 	corePlat = nil
 	coreCancel = nil
-	coreUIURL = ""
+	coreUISession = ""
 	coreMu.Unlock()
 
 	if mgr != nil {

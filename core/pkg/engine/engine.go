@@ -29,15 +29,18 @@ const (
 
 // StatusSnapshot is a read-only view of the current engine status.
 type StatusSnapshot struct {
-	State            State     `json:"state"`
-	ActiveNodeID     string    `json:"active_node_id,omitempty"`
-	ActiveNodeName   string    `json:"active_node_name,omitempty"`
-	ActiveConfName   string    `json:"active_conf_name,omitempty"`
-	ActiveModules    []string  `json:"active_modules,omitempty"`
-	XrayBridgeActive bool      `json:"xray_bridge_active"`
-	KillSwitchActive bool      `json:"kill_switch_active"`
-	ConnectedSince   time.Time `json:"connected_since,omitempty"`
-	LastError        string    `json:"last_error,omitempty"`
+	State              State     `json:"state"`
+	ActiveNodeID       string    `json:"active_node_id,omitempty"`
+	ActiveNodeSourceID string    `json:"active_node_source_id,omitempty"`
+	RoutingMode        string    `json:"routing_mode,omitempty"`
+	ActiveConfigID     string    `json:"active_config_id,omitempty"`
+	ActiveNodeName     string    `json:"active_node_name,omitempty"`
+	ActiveConfName     string    `json:"active_conf_name,omitempty"`
+	ActiveModules      []string  `json:"active_modules,omitempty"`
+	XrayBridgeActive   bool      `json:"xray_bridge_active"`
+	KillSwitchActive   bool      `json:"kill_switch_active"`
+	ConnectedSince     time.Time `json:"connected_since,omitempty"`
+	LastError          string    `json:"last_error,omitempty"`
 }
 
 // RuntimeBackend abstracts the concrete sing-box / xray-core instances so the
@@ -59,6 +62,7 @@ type Orchestrator struct {
 	status       StatusSnapshot
 	lastSingBox  string
 	lastXrayJSON string
+	lastPolicy   killswitch.Policy
 }
 
 // NewOrchestrator creates a new libcore Orchestrator.
@@ -117,12 +121,21 @@ func (o *Orchestrator) Status() StatusSnapshot {
 	return o.status
 }
 
-// Start compiles and starts the tunnel (resolving server IPs and validating the plan before
-// tearing down any active tunnel so compilation errors never drop an active connection — M11).
+// Start validates the plan before stopping any active tunnel.
 func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enableKillSwitch bool) (StatusSnapshot, error) {
+	return o.StartWithCommit(ctx, in, enableKillSwitch, nil)
+}
+
+// StartWithCommit publishes the selection only after the backend has started.
+// commit runs under the engine lock and must not call back into the orchestrator.
+// If persistence fails, restore the previous tunnel just as for a failed start.
+func (o *Orchestrator) StartWithCommit(ctx context.Context, in compiler.CompileInput, enableKillSwitch bool, commit func() error) (StatusSnapshot, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	if in.RoutingMode == "" {
+		in.RoutingMode = compiler.RoutingModeConfig
+	}
 	wasConnected := o.status.State == StateConnected
 	prevStatus := o.status
 	prevSingBox := o.lastSingBox
@@ -175,66 +188,71 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 		}
 	}
 
+	rollbackLocked := func(startErr error) (StatusSnapshot, error) {
+		_ = o.backend.StopSingBox()
+		_ = o.backend.StopXray()
+		if o.killSwitch.IsEnabled() {
+			_ = o.killSwitch.Disable()
+		}
+		if !wasConnected || prevSingBox == "" {
+			return o.failLocked(startErr)
+		}
+		o.logBus.Ingest("WARN", "service", "new tunnel failed, restoring previous tunnel")
+		// A cancelled refresh/request must not cancel the restored tunnel.
+		restoreCtx := context.WithoutCancel(ctx)
+		var restoreErr error
+		if prevXrayJSON != "" {
+			restoreErr = o.backend.StartXray(restoreCtx, []byte(prevXrayJSON))
+		}
+		if restoreErr == nil {
+			restoreErr = o.backend.StartSingBox(restoreCtx, []byte(prevSingBox))
+		}
+		if restoreErr == nil && prevStatus.KillSwitchActive {
+			restoreErr = o.killSwitch.Enable(o.lastPolicy)
+		}
+		if restoreErr != nil {
+			_ = o.backend.StopSingBox()
+			_ = o.backend.StopXray()
+			return o.failLocked(fmt.Errorf("VPN отключён. Не удалось восстановить предыдущее подключение (%v). Ошибка переключения: %w", restoreErr, startErr))
+		}
+		o.lastSingBox, o.lastXrayJSON = prevSingBox, prevXrayJSON
+		o.status = prevStatus
+		o.logBus.Ingest("INFO", "service", "rollback to previous active tunnel succeeded")
+		return o.status, fmt.Errorf("Предыдущее подключение восстановлено. Ошибка переключения: %w", startErr)
+	}
+
 	plan, err := compiler.Compile(in)
 	if err != nil {
-		return o.failLocked(err)
+		return rollbackLocked(err)
 	}
 
 	var xrayJSON []byte
 	if plan.RequiresXray {
 		xrayJSON, err = json.MarshalIndent(plan.XrayConfig, "", "  ")
 		if err != nil {
-			return o.failLocked(err)
+			return rollbackLocked(err)
 		}
 	}
 	sbJSON, err := json.MarshalIndent(plan.SingBoxConfig, "", "  ")
 	if err != nil {
-		return o.failLocked(err)
+		return rollbackLocked(err)
 	}
 
 	o.status.State = StateConnecting
 	o.status.LastError = ""
 
-	rollbackLocked := func(startErr error) (StatusSnapshot, error) {
-		_ = o.backend.StopSingBox()
-		_ = o.backend.StopXray()
-		if wasConnected && prevSingBox != "" {
-			o.logBus.Ingest("WARN", "service", fmt.Sprintf("new tunnel failed (%v), attempting rollback to previous active tunnel", startErr))
-			rbOK := true
-			if prevXrayJSON != "" {
-				if rbErr := o.backend.StartXray(ctx, []byte(prevXrayJSON)); rbErr != nil {
-					rbOK = false
-				}
-			}
-			if rbOK {
-				if rbErr := o.backend.StartSingBox(ctx, []byte(prevSingBox)); rbErr != nil {
-					_ = o.backend.StopXray()
-					rbOK = false
-				}
-			}
-			if rbOK {
-				o.lastSingBox = prevSingBox
-				o.lastXrayJSON = prevXrayJSON
-				o.status = prevStatus
-				o.logBus.Ingest("INFO", "service", "rollback to previous active tunnel succeeded")
-				return o.status, startErr
-			}
-		}
-		return o.failLocked(startErr)
-	}
-
 	o.lastXrayJSON = ""
 	if plan.RequiresXray {
 		o.lastXrayJSON = string(xrayJSON)
 		o.logBus.Ingest("INFO", "xray", fmt.Sprintf("starting in-process Xray-core bridge for %s (%s)", in.ActiveNode.Name, in.ActiveNode.Transport.Type))
-		if err := o.backend.StartXray(ctx, xrayJSON); err != nil {
+		if err := o.backend.StartXray(context.WithoutCancel(ctx), xrayJSON); err != nil {
 			return rollbackLocked(fmt.Errorf("start in-process xray: %w", err))
 		}
 	}
 
 	o.lastSingBox = string(sbJSON)
 
-	if err := o.backend.StartSingBox(ctx, sbJSON); err != nil {
+	if err := o.backend.StartSingBox(context.WithoutCancel(ctx), sbJSON); err != nil {
 		// On Windows, if a previous process was killed abruptly, Wintun can leave an orphaned
 		// adapter name ("Cannot create a file when that file already exists | Element not found").
 		// Retry once automatically with a fresh unique adapter name so the tunnel connects seamlessly.
@@ -246,7 +264,7 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 			if retryPlan, cErr := compiler.Compile(in); cErr == nil {
 				if retryJSON, mErr := json.MarshalIndent(retryPlan.SingBoxConfig, "", "  "); mErr == nil {
 					o.lastSingBox = string(retryJSON)
-					if retryErr := o.backend.StartSingBox(ctx, retryJSON); retryErr == nil {
+					if retryErr := o.backend.StartSingBox(context.WithoutCancel(ctx), retryJSON); retryErr == nil {
 						err = nil
 					} else {
 						err = retryErr
@@ -259,24 +277,40 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 		}
 	}
 
+	policy := killswitch.Policy{
+		VPNServerHost:        in.ActiveNode.Server,
+		ExcludedProcessPaths: in.SplitTunnel.ProcessPaths,
+	}
 	if enableKillSwitch {
-		if err := o.killSwitch.Enable(killswitch.Policy{
-			VPNServerHost:        in.ActiveNode.Server,
-			ExcludedProcessPaths: in.SplitTunnel.ProcessPaths,
-		}); err != nil {
+		if err := o.killSwitch.Enable(policy); err != nil {
 			return rollbackLocked(fmt.Errorf("enable kill switch: %w", err))
 		}
 	}
 
+	if commit != nil {
+		if err := commit(); err != nil {
+			return rollbackLocked(fmt.Errorf("не удалось сохранить выбор: %w", err))
+		}
+	}
+	o.lastPolicy = policy
+	confName := string(in.RoutingMode)
+	var modules []string
+	if in.Merged != nil {
+		confName = in.Merged.BaseName
+		modules = append(modules, in.Merged.ActiveModules...)
+	}
 	o.status = StatusSnapshot{
-		State:            StateConnected,
-		ActiveNodeID:     in.ActiveNode.ID,
-		ActiveNodeName:   in.ActiveNode.Name,
-		ActiveConfName:   in.Merged.BaseName,
-		ActiveModules:    append([]string{}, in.Merged.ActiveModules...),
-		XrayBridgeActive: plan.RequiresXray,
-		KillSwitchActive: enableKillSwitch,
-		ConnectedSince:   time.Now().UTC(),
+		State:              StateConnected,
+		RoutingMode:        string(in.RoutingMode),
+		ActiveConfigID:     in.ConfigID,
+		ActiveNodeSourceID: in.ActiveNode.SourceID,
+		ActiveNodeID:       in.ActiveNode.ID,
+		ActiveNodeName:     in.ActiveNode.Name,
+		ActiveConfName:     confName,
+		ActiveModules:      modules,
+		XrayBridgeActive:   plan.RequiresXray,
+		KillSwitchActive:   enableKillSwitch,
+		ConnectedSince:     time.Now().UTC(),
 	}
 	o.logBus.Ingest("INFO", "service", fmt.Sprintf("connected to %s (%s)", in.ActiveNode.Name, in.ActiveNode.Protocol))
 	return o.status, nil
@@ -346,4 +380,11 @@ func pickEphemeralLoopbackPort() (uint16, error) {
 		return 0, fmt.Errorf("unexpected listener addr type %T", ln.Addr())
 	}
 	return uint16(addr.Port), nil
+}
+
+func (o *Orchestrator) Traffic() (int64, int64, int) {
+	if meter, ok := o.backend.(interface{ Traffic() (int64, int64, int) }); ok {
+		return meter.Traffic()
+	}
+	return 0, 0, 0
 }

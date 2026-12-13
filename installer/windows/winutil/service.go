@@ -27,7 +27,10 @@ func StopService() error {
 
 	s, err := m.OpenService(ServiceName)
 	if err != nil {
-		return nil // not installed
+		if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+			return nil
+		}
+		return fmt.Errorf("доступ к службе: %w", err)
 	}
 	defer s.Close()
 

@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,20 +59,21 @@ type LogSnapshot struct {
 // LogBus captures and categorizes sing-box, xray-core, and service log messages into
 // dedicated Proxy Routing, DNS, and System ring buffers.
 type LogBus struct {
-	mu      sync.RWMutex
-	seq     uint64
-	maxSize int
-	proxy   []ProxyLogEntry
-	dns     []DNSLogEntry
-	system  []SystemLogEntry
-	xray    []SystemLogEntry
+	mu       sync.RWMutex
+	cursorID string
+	seq      uint64
+	maxSize  int
+	proxy    []ProxyLogEntry
+	dns      []DNSLogEntry
+	system   []SystemLogEntry
+	xray     []SystemLogEntry
 }
 
 func NewLogBus(maxSize int) *LogBus {
 	if maxSize <= 0 {
 		maxSize = 800
 	}
-	return &LogBus{maxSize: maxSize}
+	return &LogBus{maxSize: maxSize, cursorID: newCursorID()}
 }
 
 var (
@@ -370,6 +374,9 @@ func (b *LogBus) PruneOlderThan(cutoff time.Time) int {
 	}
 	b.xray = keepXray
 
+	if removed > 0 {
+		b.cursorID = newCursorID()
+	}
 	return removed
 }
 
@@ -377,6 +384,7 @@ func (b *LogBus) PruneOlderThan(cutoff time.Time) int {
 func (b *LogBus) Clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.cursorID = newCursorID()
 	b.proxy = nil
 	b.dns = nil
 	b.system = nil
@@ -388,23 +396,59 @@ func (b *LogBus) Snapshot() LogSnapshot {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	revProxy := make([]ProxyLogEntry, len(b.proxy))
-	for i := range b.proxy {
-		revProxy[len(b.proxy)-1-i] = b.proxy[i]
+	return b.snapshotAfter(0)
+}
+
+func newCursorID() string {
+	var id [12]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+func newestAfter[T any](items []T, since uint64, seq func(T) uint64) []T {
+	pos := sort.Search(len(items), func(i int) bool { return seq(items[i]) > since })
+	result := make([]T, len(items)-pos)
+	for i := range result {
+		result[i] = items[len(items)-1-i]
 	}
-	revDNS := make([]DNSLogEntry, len(b.dns))
-	for i := range b.dns {
-		revDNS[len(b.dns)-1-i] = b.dns[i]
-	}
-	revSys := make([]SystemLogEntry, len(b.system))
-	for i := range b.system {
-		revSys[len(b.system)-1-i] = b.system[i]
-	}
+	return result
+}
+
+func (b *LogBus) snapshotAfter(since uint64) LogSnapshot {
 	return LogSnapshot{
-		Proxy:  revProxy,
-		DNS:    revDNS,
-		System: revSys,
+		Proxy:  newestAfter(b.proxy, since, func(e ProxyLogEntry) uint64 { return e.Seq }),
+		DNS:    newestAfter(b.dns, since, func(e DNSLogEntry) uint64 { return e.Seq }),
+		System: newestAfter(b.system, since, func(e SystemLogEntry) uint64 { return e.Seq }),
 	}
+}
+
+type LogCounts struct {
+	Proxy  int `json:"proxy"`
+	DNS    int `json:"dns"`
+	System int `json:"system"`
+}
+
+func (b *LogBus) counts() LogCounts { return LogCounts{len(b.proxy), len(b.dns), len(b.system)} }
+func (b *LogBus) Counts() LogCounts { b.mu.RLock(); defer b.mu.RUnlock(); return b.counts() }
+
+type LogDelta struct {
+	LogSnapshot
+	Counts LogCounts `json:"counts"`
+	Cursor string    `json:"cursor"`
+	Seq    uint64    `json:"seq"`
+	Reset  bool      `json:"reset"`
+}
+
+// The client prepends new entries then truncates each list to Counts.
+// This also handles a slow reader overtaken by a full ring of newer entries.
+func (b *LogBus) Since(cursor string, since uint64) LogDelta {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	reset := cursor != b.cursorID || since > b.seq
+	if reset {
+		since = 0
+	}
+	return LogDelta{b.snapshotAfter(since), b.counts(), b.cursorID, b.seq, reset}
 }
 
 // FormatDebugReport builds a shareable diagnostic text bundle (chronological order).

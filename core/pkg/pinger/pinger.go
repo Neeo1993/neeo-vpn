@@ -37,40 +37,92 @@ type Result struct {
 // Hostnames are pre-resolved once before timing so DNS latency and IPv6 fallback delays do not
 // artificially inflate measured TCP/TLS round-trip times.
 func PingAll(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrency int) []Result {
+	return PingStream(ctx, nodes, mode, concurrency, nil)
+}
+
+// PingStream emits completed probes serially, retaining input order for
+// callers of the original batch API. DNS and dial workers have separate limits.
+func PingStream(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrency int, emit func(Result)) []Result {
+	return runProbes(ctx, nodes, mode, concurrency, emit, resolveHostIP, pingNodeWithResolvedIP)
+}
+
+func runProbes(ctx context.Context, nodes []*subparser.Node, mode Mode, concurrency int, emit func(Result),
+	resolve func(context.Context, string) string, probe func(context.Context, *subparser.Node, Mode, string) Result) []Result {
 	if concurrency <= 0 {
 		concurrency = 6
 	}
-	if concurrency > 32 {
-		concurrency = 32
-	}
+	concurrency = min(concurrency, 32, len(nodes))
 	if mode == "" {
 		mode = ModeTCP
 	}
-
-	resolved := preResolveHosts(ctx, nodes)
-
 	results := make([]Result, len(nodes))
-	sem := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
-
+	hosts := make(map[string][]int)
+	var order []string
 	for i, n := range nodes {
 		if n == nil {
+			results[i] = Result{Mode: mode, DelayMs: -1, Error: "invalid node"}
 			continue
 		}
-		wg.Add(1)
-		go func(idx int, node *subparser.Node) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				results[idx] = Result{NodeID: node.ID, Mode: mode, DelayMs: -1, Error: "cancelled"}
-				return
-			}
-			results[idx] = pingNodeWithResolvedIP(ctx, node, mode, resolved[strings.TrimSpace(node.Server)])
-		}(i, n)
+		host := strings.TrimSpace(n.Server)
+		if len(hosts[host]) == 0 {
+			order = append(order, host)
+		}
+		hosts[host] = append(hosts[host], i)
+		results[i] = Result{NodeID: n.ID, Mode: mode, DelayMs: -1, Error: "cancelled"}
 	}
-	wg.Wait()
+	type task struct {
+		index int
+		ip    string
+	}
+	jobs := make(chan string, len(order))
+	for _, h := range order {
+		jobs <- h
+	}
+	close(jobs)
+	ready := make(chan task, concurrency)
+	done := make(chan int, concurrency)
+	var dns, workers sync.WaitGroup
+	for range min(len(order), 16) {
+		dns.Go(func() {
+			for host := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				ip := resolve(ctx, host)
+				for _, i := range hosts[host] {
+					select {
+					case ready <- task{i, ip}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		})
+	}
+	go func() { dns.Wait(); close(ready) }()
+	for range concurrency {
+		workers.Go(func() {
+			for job := range ready {
+				if ctx.Err() != nil {
+					return
+				}
+				i := job.index
+				if job.ip == "" {
+					results[i].Error = "не удалось определить IP-адрес"
+				} else {
+					results[i] = probe(ctx, nodes[i], mode, job.ip)
+				}
+				done <- i
+			}
+		})
+	}
+	go func() { workers.Wait(); close(done) }()
+	for i := range done {
+		if emit != nil && ctx.Err() == nil {
+			emit(results[i])
+		}
+	}
+	dns.Wait()
 	return results
 }
 
@@ -81,37 +133,6 @@ func PingNode(ctx context.Context, node *subparser.Node, mode Mode) Result {
 	}
 	ip := resolveHostIP(ctx, node.Server)
 	return pingNodeWithResolvedIP(ctx, node, mode, ip)
-}
-
-func preResolveHosts(ctx context.Context, nodes []*subparser.Node) map[string]string {
-	unique := map[string]struct{}{}
-	for _, n := range nodes {
-		if n != nil && strings.TrimSpace(n.Server) != "" {
-			unique[strings.TrimSpace(n.Server)] = struct{}{}
-		}
-	}
-	out := make(map[string]string, len(unique))
-	sem := make(chan struct{}, 16)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for host := range unique {
-		wg.Add(1)
-		go func(h string) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			ip := resolveHostIP(ctx, h)
-			mu.Lock()
-			out[h] = ip
-			mu.Unlock()
-		}(host)
-	}
-	wg.Wait()
-	return out
 }
 
 // resolveHostIP resolves host to a concrete IP address (preferring IPv4 to avoid Happy Eyeballs
@@ -147,15 +168,17 @@ func dialNetworkForIP(ip string) string {
 }
 
 func pingNodeWithResolvedIP(ctx context.Context, node *subparser.Node, mode Mode, resolvedIP string) Result {
-	res := Result{NodeID: node.ID, Mode: mode, DelayMs: -1}
+	res := Result{Mode: mode, DelayMs: -1}
 	if node == nil || node.Server == "" {
 		res.Error = "invalid node"
 		return res
 	}
 
+	res.NodeID = node.ID
 	targetHost := resolvedIP
 	if targetHost == "" {
-		targetHost = node.Server
+		res.Error = "не удалось определить IP-адрес"
+		return res
 	}
 	timeout := 4 * time.Second
 

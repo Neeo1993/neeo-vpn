@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+var errWireGuard = errors.New("протокол WireGuard пока не поддерживается ядром")
+
 // ParseSubscription parses both HTTP headers (optional) and body payload
 // (Base64-encoded URI list, plain URI lines, or JSON Xray-core subscription array/object).
 func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) {
@@ -33,6 +35,7 @@ func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) 
 		return nil, errors.New("subscription payload is empty")
 	}
 
+	skippedWG := 0
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -52,6 +55,10 @@ func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) 
 			continue
 		}
 		node, err := ParseNodeURI(line)
+		if errors.Is(err, errWireGuard) {
+			skippedWG++
+			continue
+		}
 		if err != nil {
 			sub.Warnings = append(sub.Warnings, fmt.Sprintf("line %d skipped: %v", i+1, err))
 			continue
@@ -59,6 +66,12 @@ func ParseSubscription(headers http.Header, body []byte) (*Subscription, error) 
 		sub.Nodes = append(sub.Nodes, node)
 	}
 
+	if skippedWG > 0 {
+		if len(sub.Nodes) == 0 {
+			return nil, errWireGuard
+		}
+		sub.Warnings = append(sub.Warnings, fmt.Sprintf("WireGuard пока не поддерживается. Пропущено узлов — %d.", skippedWG))
+	}
 	if len(sub.Nodes) == 0 {
 		return nil, errors.New("no valid proxy nodes found in subscription")
 	}
@@ -249,7 +262,7 @@ func ParseNodeURI(rawURI string) (*Node, error) {
 	case "tuic":
 		node, err = parseTUIC(rawURI)
 	case "wireguard", "wg":
-		return nil, fmt.Errorf("протокол WireGuard пока не поддерживается ядром")
+		return nil, errWireGuard
 	default:
 		return nil, fmt.Errorf("unsupported protocol scheme: %s", scheme)
 	}
@@ -354,18 +367,18 @@ func parseVLESS(rawURI string) (*Node, error) {
 		Flow:       strings.TrimSpace(q.Get("flow")),
 		Encryption: encryption,
 		TLS: TLSConfig{
-			Enabled:       security == "tls" || security == "reality",
-			Security:      security,
-			ServerName:    firstNonEmpty(q.Get("sni"), q.Get("peer")),
-			ALPN:          splitCSV(q.Get("alpn")),
+			Enabled:              security == "tls" || security == "reality",
+			Security:             security,
+			ServerName:           firstNonEmpty(q.Get("sni"), q.Get("peer")),
+			ALPN:                 splitCSV(q.Get("alpn")),
 			Fingerprint:          strings.TrimSpace(q.Get("fp")),
 			Insecure:             isQueryInsecure(q),
 			PinnedCertSHA256:     firstNonEmpty(q.Get("pcs"), q.Get("pinnedPeerCertSha256"), q.Get("pinnedPeerCertificateChainSha256")),
 			VerifyPeerCertByName: firstNonEmpty(q.Get("vcn"), q.Get("verifyPeerCertByName")),
 			ECHConfigList:        strings.ReplaceAll(strings.TrimSpace(q.Get("ech")), " ", "+"),
-			PublicKey:     strings.TrimSpace(q.Get("pbk")),
-			ShortID:       strings.TrimSpace(q.Get("sid")),
-			SpiderX:       strings.TrimSpace(q.Get("spx")),
+			PublicKey:            strings.TrimSpace(q.Get("pbk")),
+			ShortID:              strings.TrimSpace(q.Get("sid")),
+			SpiderX:              strings.TrimSpace(q.Get("spx")),
 		},
 		Transport: TransportConfig{
 			Type:          transportType,

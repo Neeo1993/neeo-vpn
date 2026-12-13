@@ -18,20 +18,38 @@ proto:
 build-service-local:
 	cd core && $(GO) build -tags "$(CORE_BUILD_TAGS)" -o ../bin/neeo-vpn ./cmd/neeo-service
 
+PYTHON ?= python3
+DIST_DIR ?= $(CURDIR)/dist
+.PHONY: build-test build-release verify-release verify-dlls verify-gradle
+build-test:
+	$(PYTHON) tools/release.py test
+
+build-release:
+	$(PYTHON) tools/release.py build
+
+verify-release:
+	$(PYTHON) tools/release.py verify
+
+verify-dlls:
+	$(PYTHON) tools/release.py dlls
+
+verify-gradle:
+	$(PYTHON) tools/release.py gradle
+
 build-app-windows:
-	mkdir -p dist installer/windows/assets
-	cd core && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -tags "$(CORE_BUILD_TAGS)" -o ../dist/neeo-vpn.exe ./cmd/neeo-service
+	mkdir -p "$(DIST_DIR)" installer/windows/assets
+	cd core && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -tags "$(CORE_BUILD_TAGS)" -o "$(DIST_DIR)/neeo-vpn.exe" ./cmd/neeo-service
 
 build-uninstaller-windows:
-	mkdir -p dist installer/windows/assets
-	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o ../../dist/uninstall.exe ./uninstaller
+	mkdir -p "$(DIST_DIR)" installer/windows/assets
+	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o "$(DIST_DIR)/uninstall.exe" ./uninstaller
 
-build-installer-windows: build-app-windows build-uninstaller-windows
-	gzip -9 -c dist/neeo-vpn.exe > installer/windows/assets/neeo-vpn.exe.gz
-	gzip -9 -c dist/uninstall.exe > installer/windows/assets/uninstall.exe.gz
+build-installer-windows: verify-dlls build-app-windows build-uninstaller-windows
+	gzip -9 -c "$(DIST_DIR)/neeo-vpn.exe" > installer/windows/assets/neeo-vpn.exe.gz
+	gzip -9 -c "$(DIST_DIR)/uninstall.exe" > installer/windows/assets/uninstall.exe.gz
 	gzip -9 -c installer/windows/assets/wintun.dll > installer/windows/assets/wintun.dll.gz
 	gzip -9 -c installer/windows/assets/libcronet.dll > installer/windows/assets/libcronet.dll.gz
-	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o ../../dist/neeo-vpn-setup.exe .
+	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o "$(DIST_DIR)/neeo-vpn-setup.exe" .
 
 # Android build (requires Android SDK + NDK r29+ with LLVM 21 for static cronet-go linking)
 ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/29.0.14206865
@@ -44,7 +62,7 @@ build-android-core:
 	cd core && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$(ANDROID_CC_ARM64)" CGO_LDFLAGS="-Wl,-z,max-page-size=16384" $(GO) build -trimpath -buildmode=c-shared -ldflags "-s -w" -tags "$(ANDROID_BUILD_TAGS)" -o ../android/app/src/main/jniLibs/arm64-v8a/libneeocore.so ./cmd/neeo-android
 	rm -f android/app/src/main/jniLibs/arm64-v8a/libneeocore.h
 
-build-android-apk: build-android-core
-	mkdir -p dist
+build-android-apk: verify-gradle build-android-core
+	mkdir -p "$(DIST_DIR)"
 	cd android && ./gradlew assembleRelease
-	cp android/app/build/outputs/apk/release/app-release.apk dist/neeo-vpn-android-arm64.apk
+	cp android/app/build/outputs/apk/release/app-release.apk "$(DIST_DIR)/neeo-vpn-android-arm64.apk"

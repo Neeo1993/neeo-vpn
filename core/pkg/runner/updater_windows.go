@@ -4,20 +4,60 @@ package runner
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"unsafe"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/release"
+	"golang.org/x/sys/windows"
 )
+
+// Create the staging directory with a protected DACL before writing any file.
+func windowsUpdateDir() (string, error) {
+	dir := filepath.Join(os.TempDir(), "neeo-"+GenerateSessionToken())
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)")
+	if err != nil {
+		return "", err
+	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	if err = windows.CreateDirectory(name, &sa); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// Recheck the file under a share-read-only handle held through process creation.
+func launchVerified(path, installDir string, file release.File) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(handle), path)
+	defer f.Close()
+	if _, err = file.Inspect(f, io.Discard); err != nil {
+		return err
+	}
+	return launchSelfUpdateInstaller(path, installDir)
+}
 
 func launchSelfUpdateInstaller(installerPath, installDir string) error {
 	// If we can already write to installDir (standard when elevated or %LOCALAPPDATA%),
 	// launch directly so child inherits existing admin privileges with zero extra UAC prompt.
-	probe := filepath.Join(installDir, ".neeo-update-probe")
-	if f, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
+	if f, err := os.CreateTemp(installDir, ".neeo-update-probe-*"); err == nil {
 		_ = f.Close()
-		_ = os.Remove(probe)
+		_ = os.Remove(f.Name())
 		cmd := exec.Command(installerPath, "--update-dir", installDir)
 		cmd.Dir = filepath.Dir(installerPath)
 		return cmd.Start()

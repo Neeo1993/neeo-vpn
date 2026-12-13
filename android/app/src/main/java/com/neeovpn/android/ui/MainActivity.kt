@@ -6,13 +6,16 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -22,12 +25,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import com.neeovpn.android.NeeoApp
+import com.neeovpn.android.core.UiSession
 import com.neeovpn.android.service.NeeoVpnService
+import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -36,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private var uiPort: WebMessagePort? = null
 
     private val vpnConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -73,7 +78,6 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             cacheMode = WebSettings.LOAD_NO_CACHE
             allowFileAccess = false
             allowContentAccess = false
@@ -85,51 +89,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = WebChromeClient()
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return false
-                val host = uri.host.orEmpty()
-                if (host == "127.0.0.1" || host == "localhost") {
-                    return false
-                }
-                return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    true
-                } catch (_: Throwable) {
-                    true
-                }
-            }
-        }
 
         // Remove any leftover debug report from previous sessions (H09)
         try {
             File(cacheDir, "neeo-vpn-debug.txt").delete()
         } catch (_: Throwable) {}
-
-        webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun getToken(): String = NeeoApp.instance.runtime.apiToken
-
-            @JavascriptInterface
-            fun shareDebugReport() {
-                val base = NeeoApp.instance.runtime.uiUrl
-                if (base.isNotEmpty()) {
-                    shareDebugReport("$base/api/debug-report")
-                }
-            }
-
-            @JavascriptInterface
-            fun setTheme(theme: String) {
-                runOnUiThread {
-                    applySystemBarsTheme(theme == "dark")
-                }
-            }
-        }, "NeeoAuth")
-
-        // Handle fallback download requests via native Android Share Sheet
-        webView.setDownloadListener { url, _, _, _, _ ->
-            shareDebugReport(url)
-        }
 
         NeeoApp.instance.runtime.registerPermissionRequester { intent ->
             runOnUiThread {
@@ -140,7 +104,13 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 webView.evaluateJavascript(
-                    "(function(){ if (typeof currentView !== 'undefined' && currentView === 'config-detail') { closeConfigDetail(); return 'handled'; } if (typeof currentView !== 'undefined' && currentView !== 'home') { go('home'); return 'handled'; } return 'exit'; })()"
+                    """(function() {
+                        if (typeof closeTopModal === 'function' && closeTopModal()) return 'handled';
+                        if (typeof currentView === 'undefined' || currentView === 'home') return 'exit';
+                        if (currentView === 'config-detail') closeConfigDetail();
+                        else go('home');
+                        return 'handled';
+                    })()"""
                 ) { res ->
                     if (res == null || !res.contains("handled")) {
                         moveTaskToBack(true)
@@ -151,9 +121,9 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             try {
-                val uiUrl = NeeoApp.instance.runtime.ensureStarted()
+                val session = NeeoApp.instance.runtime.ensureStarted()
                 runOnUiThread {
-                    webView.loadUrl(uiUrl)
+                    if (!isDestroyed && !isFinishing) loadCorePage(session)
                 }
                 NeeoApp.instance.runtime.maybeAutoConnectOnLaunch()
             } catch (e: Throwable) {
@@ -168,6 +138,63 @@ class MainActivity : AppCompatActivity() {
                 maybePromptBatteryOptimizationOnce()
             }
         }
+    }
+
+    private fun loadCorePage(session: UiSession) {
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                // External links use the core's allowlisted /api/open-url handler.
+                return !request.isForMainFrame || request.isRedirect || request.method != "GET" ||
+                    !session.isPage(request.url.toString())
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (session === NeeoApp.instance.runtime.uiSession &&
+                    session.permitsRequest(request.url.toString(), request.method, request.isForMainFrame)
+                ) return null
+                return WebResourceResponse(
+                    "text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(byteArrayOf())
+                )
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                closePort()
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (isDestroyed || isFinishing || uiPort != null || !session.isPage(url) ||
+                    !session.isPage(view.url) || session !== NeeoApp.instance.runtime.uiSession
+                ) return
+                connectPage(session)
+            }
+        }
+        webView.loadUrl(session.origin + "/")
+    }
+
+    private fun closePort() {
+        uiPort?.close()
+        uiPort = null
+    }
+
+    private fun connectPage(session: UiSession) {
+        // Available since API 23. Only the main frame at this exact origin
+        // receives the port. No Java object is exposed to JavaScript.
+        val (local, page) = webView.createWebMessageChannel()
+        uiPort = local
+        local.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+            override fun onMessage(port: WebMessagePort, message: WebMessage) {
+                if (local !== uiPort || session !== NeeoApp.instance.runtime.uiSession ||
+                    !session.isPage(webView.url)
+                ) return
+                when (message.data) {
+                    "theme:dark" -> applySystemBarsTheme(true)
+                    "theme:light" -> applySystemBarsTheme(false)
+                    "share-report" -> shareDebugReport(session)
+                }
+            }
+        })
+        webView.postWebMessage(WebMessage("neeo-ui", arrayOf(page)), session.origin.toUri())
+        local.postMessage(WebMessage(session.token))
     }
 
     @Suppress("DEPRECATION")
@@ -193,17 +220,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        webView.evaluateJavascript("if (typeof setHostVisible === 'function') setHostVisible(false);", null)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         val rt = NeeoApp.instance.runtime
-        if (rt.uiUrl.isNotEmpty()) {
-            webView.evaluateJavascript("if (typeof loadState === 'function') loadState(false);", null)
+        if (rt.uiSession != null) {
+            webView.evaluateJavascript("if (typeof setHostVisible === 'function') setHostVisible(true);", null)
             NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
         }
     }
 
     override fun onDestroy() {
         NeeoApp.instance.runtime.registerPermissionRequester(null)
+        closePort()
         try {
             File(cacheDir, "neeo-vpn-debug.txt").delete()
         } catch (_: Throwable) {}
@@ -211,21 +244,13 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun shareDebugReport(downloadUrl: String) {
+    private fun shareDebugReport(session: UiSession) {
+        val requestingPort = uiPort ?: return
         Thread {
             try {
-                val conn = URL(downloadUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 10000
-                val token = NeeoApp.instance.runtime.apiToken
-                if (token.isNotEmpty()) {
-                    conn.setRequestProperty("X-Neeo-Token", token)
-                }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-
+                val report = session.debugReport()
                 val outFile = File(cacheDir, "neeo-vpn-debug.txt")
-                outFile.writeText(text)
+                outFile.writeBytes(report)
                 val uri: Uri = FileProvider.getUriForFile(
                     this,
                     "$packageName.fileprovider",
@@ -238,11 +263,15 @@ class MainActivity : AppCompatActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 runOnUiThread {
-                    startActivity(Intent.createChooser(share, "Сохранить или отправить отчёт"))
+                    if (uiPort === requestingPort && session === NeeoApp.instance.runtime.uiSession) {
+                        startActivity(Intent.createChooser(share, "Сохранить или отправить отчёт"))
+                    }
                 }
             } catch (e: Throwable) {
                 runOnUiThread {
-                    Toast.makeText(this, "Ошибка экспорта отчёта: ${e.message}", Toast.LENGTH_SHORT).show()
+                    if (uiPort === requestingPort) {
+                        Toast.makeText(this, "Ошибка экспорта отчёта: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }.start()

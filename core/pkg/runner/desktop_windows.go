@@ -27,37 +27,37 @@ import (
 )
 
 var (
-	kernel32Win               = syscall.NewLazyDLL("kernel32.dll")
-	user32Win                 = syscall.NewLazyDLL("user32.dll")
-	shell32Win                = syscall.NewLazyDLL("shell32.dll")
-	dwmapi                    = syscall.NewLazyDLL("dwmapi.dll")
+	kernel32Win                  = syscall.NewLazyDLL("kernel32.dll")
+	user32Win                    = syscall.NewLazyDLL("user32.dll")
+	shell32Win                   = syscall.NewLazyDLL("shell32.dll")
+	dwmapi                       = syscall.NewLazyDLL("dwmapi.dll")
 	procGetModuleHandleW         = kernel32Win.NewProc("GetModuleHandleW")
 	procCreateMutexW             = kernel32Win.NewProc("CreateMutexW")
 	procLoadImageW               = user32Win.NewProc("LoadImageW")
 	procGetSystemMetrics         = user32Win.NewProc("GetSystemMetrics")
 	procFindWindowW              = user32Win.NewProc("FindWindowW")
 	procAllowSetForegroundWindow = user32Win.NewProc("AllowSetForegroundWindow")
-	procSendMessageW          = user32Win.NewProc("SendMessageW")
-	procShowWindow            = user32Win.NewProc("ShowWindow")
-	procSetForegroundWindow   = user32Win.NewProc("SetForegroundWindow")
-	procRegisterClassExW      = user32Win.NewProc("RegisterClassExW")
-	procCreateWindowExW       = user32Win.NewProc("CreateWindowExW")
-	procDefWindowProcW        = user32Win.NewProc("DefWindowProcW")
-	procSetWindowLongPtrW     = user32Win.NewProc("SetWindowLongPtrW")
-	procCallWindowProcW       = user32Win.NewProc("CallWindowProcW")
-	procGetMessageW           = user32Win.NewProc("GetMessageW")
-	procTranslateMessage      = user32Win.NewProc("TranslateMessage")
-	procDispatchMessageW      = user32Win.NewProc("DispatchMessageW")
-	procPostMessageW          = user32Win.NewProc("PostMessageW")
-	procDestroyWindow         = user32Win.NewProc("DestroyWindow")
-	procPostQuitMessage       = user32Win.NewProc("PostQuitMessage")
-	procCreatePopupMenu       = user32Win.NewProc("CreatePopupMenu")
-	procAppendMenuW           = user32Win.NewProc("AppendMenuW")
-	procTrackPopupMenu        = user32Win.NewProc("TrackPopupMenu")
-	procDestroyMenu           = user32Win.NewProc("DestroyMenu")
-	procGetCursorPos          = user32Win.NewProc("GetCursorPos")
-	procShellNotifyIconW      = shell32Win.NewProc("Shell_NotifyIconW")
-	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
+	procSendMessageW             = user32Win.NewProc("SendMessageW")
+	procShowWindow               = user32Win.NewProc("ShowWindow")
+	procSetForegroundWindow      = user32Win.NewProc("SetForegroundWindow")
+	procRegisterClassExW         = user32Win.NewProc("RegisterClassExW")
+	procCreateWindowExW          = user32Win.NewProc("CreateWindowExW")
+	procDefWindowProcW           = user32Win.NewProc("DefWindowProcW")
+	procSetWindowLongPtrW        = user32Win.NewProc("SetWindowLongPtrW")
+	procCallWindowProcW          = user32Win.NewProc("CallWindowProcW")
+	procGetMessageW              = user32Win.NewProc("GetMessageW")
+	procTranslateMessage         = user32Win.NewProc("TranslateMessage")
+	procDispatchMessageW         = user32Win.NewProc("DispatchMessageW")
+	procPostMessageW             = user32Win.NewProc("PostMessageW")
+	procDestroyWindow            = user32Win.NewProc("DestroyWindow")
+	procPostQuitMessage          = user32Win.NewProc("PostQuitMessage")
+	procCreatePopupMenu          = user32Win.NewProc("CreatePopupMenu")
+	procAppendMenuW              = user32Win.NewProc("AppendMenuW")
+	procTrackPopupMenu           = user32Win.NewProc("TrackPopupMenu")
+	procDestroyMenu              = user32Win.NewProc("DestroyMenu")
+	procGetCursorPos             = user32Win.NewProc("GetCursorPos")
+	procShellNotifyIconW         = shell32Win.NewProc("Shell_NotifyIconW")
+	procDwmSetWindowAttribute    = dwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 const (
@@ -67,17 +67,17 @@ const (
 	wmClose                   = 0x0010
 	wmSetIcon                 = 0x0080
 	wmCommand                 = 0x0111
-	wmAppTray       = 0x8000 + 101
-	wmAppTrayUpdate = 0x8000 + 102
-	wmAppShowWindow = 0x8000 + 103
-	wmLButtonUp     = 0x0202
+	wmAppTray                 = 0x8000 + 101
+	wmAppTrayUpdate           = 0x8000 + 102
+	wmAppShowWindow           = 0x8000 + 103
+	wmLButtonUp               = 0x0202
 
 	trayHostClassName       = "NeeoVPNTrayHost"
 	singleInstanceMutexName = `Local\NeeoVPNDesktopUI`
 	winErrAlreadyExists     = 183
 	asfwAny                 = ^uintptr(0)
-	wmLButtonDbl              = 0x0203
-	wmRButtonUp               = 0x0205
+	wmLButtonDbl            = 0x0203
+	wmRButtonUp             = 0x0205
 
 	iconSmall     = 0
 	iconBig       = 1
@@ -192,10 +192,11 @@ func (b *localBackend) StopVPN() error {
 }
 
 type pipeBackend struct {
-	client *http.Client
-	mu     sync.RWMutex
-	st     engine.StatusSnapshot
-	cfg    UserConfig
+	client    *http.Client
+	refreshMu sync.Mutex
+	mu        sync.RWMutex
+	st        engine.StatusSnapshot
+	cfg       UserConfig
 }
 
 func newPipeBackend() *pipeBackend {
@@ -214,7 +215,9 @@ func newPipeBackend() *pipeBackend {
 }
 
 func (b *pipeBackend) Refresh() (engine.StatusSnapshot, UserConfig, bool) {
-	resp, err := b.client.Get("http://neeo-service/api/state")
+	b.refreshMu.Lock()
+	defer b.refreshMu.Unlock()
+	resp, err := b.client.Get("http://neeo-service/api/tray")
 	if err != nil {
 		return b.GetStatusAndConfigWithOK(false)
 	}
@@ -223,7 +226,7 @@ func (b *pipeBackend) Refresh() (engine.StatusSnapshot, UserConfig, bool) {
 		Status engine.StatusSnapshot `json:"status"`
 		Config UserConfig            `json:"config"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || resp.StatusCode != http.StatusOK {
 		return b.GetStatusAndConfigWithOK(false)
 	}
 	b.mu.Lock()
@@ -416,6 +419,10 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 		}
 
 		closeInterceptCB = syscall.NewCallback(func(h syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
+			if msg == 0x0018 { // WM_SHOWWINDOW, including explicit tray hide/restore.
+				visible := wParam != 0
+				w.Dispatch(func() { w.Eval(fmt.Sprintf("if(typeof setHostVisible==='function')setHostVisible(%t)", visible)) })
+			}
 			if msg == wmClose && !forceExit.Load() {
 				_, cfg := backend.GetStatusAndConfig()
 				if cfg.MinimizeToTray {
@@ -491,7 +498,7 @@ func LaunchDesktopWindow(ctx context.Context, mgr *Manager, startMinimized bool)
 	}
 	updateTray()
 
-	w.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
+	w.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;window.__NEEO_HIDDEN__=%t;", sessionToken, startMinimized))
 	w.SetSize(1160, 760, webview2.HintNone)
 	w.SetSize(920, 620, webview2.HintMin)
 	w.Navigate("http://" + addr)
@@ -579,25 +586,38 @@ func serveServiceUIProxy(ctx context.Context, ln net.Listener, pipeB *pipeBacken
 			proxy.ServeHTTP(w, r)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		var cfg UserConfig
-		if json.Unmarshal(body, &cfg) == nil {
-			// Apply HKCU\...\Run autostart in the user's session (SYSTEM service has a separate HKCU).
-			if err := ApplyAutoStart(cfg.AutoStart); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
+		// Defer user-session side effects until the service accepts the save.
+		// In particular, HTTP 409 is only a request to confirm disconnection.
+		settingsProxy := *proxy
+		settingsProxy.ModifyResponse = func(resp *http.Response) error {
+			if resp.StatusCode != http.StatusOK {
+				return nil
 			}
-			if onTheme != nil && cfg.Theme != "" {
-				onTheme(cfg.Theme)
+			var cfg settingsPatch
+			if err := json.Unmarshal(body, &cfg); err != nil {
+				return err
 			}
+			if cfg.AutoStart != nil {
+				if err := ApplyAutoStart(*cfg.AutoStart); err != nil {
+					return err
+				}
+			}
+			if onTheme != nil && cfg.Theme != nil && *cfg.Theme != "" {
+				onTheme(*cfg.Theme)
+			}
+			return nil
+		}
+		settingsProxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
-		proxy.ServeHTTP(w, r)
+		settingsProxy.ServeHTTP(w, r)
 		go pipeB.Refresh()
 	})
 	mux.HandleFunc("/api/updates/apply", func(w http.ResponseWriter, r *http.Request) {
@@ -780,7 +800,7 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 				case wmRButtonUp:
 					st, cfg := backend.GetStatusAndConfig()
 					busy := trayBusy.Load()
-					mode := strings.ToUpper(strings.TrimSpace(cfg.RoutingMode))
+					mode := strings.ToUpper(effectiveRoutingMode(st, cfg))
 					if mode == "" {
 						mode = "CONFIG"
 					}

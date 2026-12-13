@@ -1,0 +1,88 @@
+package runner
+
+import (
+	"net/http"
+	"net/url"
+	"runtime"
+	"strconv"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
+)
+
+// Nodes are immutable after publication. Only expose fields used to render a row.
+type serverRow struct {
+	ID        string             `json:"id"`
+	Source    string             `json:"source_id,omitempty"`
+	Name      string             `json:"name"`
+	Group     string             `json:"group,omitempty"`
+	Protocol  subparser.Protocol `json:"protocol"`
+	Server    string             `json:"server"`
+	Port      uint16             `json:"port"`
+	Xray      bool               `json:"requires_xray,omitempty"`
+	Transport string             `json:"transport_type,omitempty"`
+}
+
+func (m *Manager) serveTray(w http.ResponseWriter, _ *http.Request) {
+	st := m.orch.Status()
+	m.mu.Lock()
+	cfg := map[string]any{"theme": m.cfg.Theme, "minimize_to_tray": m.cfg.MinimizeToTray, "active_node_name": m.cfg.ActiveNodeName}
+	m.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"status": st, "config": cfg})
+}
+
+func (m *Manager) serveLive(w http.ResponseWriter, _ *http.Request) {
+	up, down, count := m.orch.Traffic()
+	writeJSON(w, 200, map[string]any{"uploadTotal": up, "downloadTotal": down, "count": count, "logs": m.orch.Logs().Counts()})
+}
+
+// Revision tokens are scoped to this process. A restarted Windows service
+// must invalidate cached data even if both revision numbers happen to match.
+func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
+	platform := runtime.GOOS
+	if m.IsAndroid() {
+		platform = "android"
+	}
+	st := m.orch.Status()
+	result := map[string]any{"version": AppVersion, "platform": platform, "battery_unrestricted": m.IsAndroidBatteryUnrestricted(), "update": m.GetUpdateInfo(), "status": st}
+	m.mu.Lock()
+	cr := m.uiSession + "-" + strconv.FormatUint(m.configRev, 10)
+	nr := m.uiSession + "-" + strconv.FormatUint(m.nodesRev, 10)
+	result["config_rev"], result["nodes_rev"] = cr, nr
+	result["warnings"], result["last_refresh"] = m.lastWarnings, m.lastRefresh
+	nodes := m.nodes
+	nodesChanged := q.Get("nodes") != nr
+	changed := q.Get("config") != cr
+	var cfg UserConfig
+	if changed {
+		cfg = m.uiConfigLocked()
+	}
+	m.mu.Unlock()
+	if nodesChanged {
+		rows := make([]serverRow, 0, len(nodes))
+		for _, n := range nodes {
+			if n != nil {
+				rows = append(rows, serverRow{n.ID, n.SourceID, n.Name, n.Group, n.Protocol, n.Server, n.Port, n.RequiresXray, n.Transport.Type})
+			}
+		}
+		result["nodes"] = rows
+	}
+	if changed {
+		// The full parsed profile and rules are fetched by the editor on demand.
+		result["conf"] = map[string]bool{"country_mmdb_cached": fileExistsNonEmpty(m.databasePath(cfg, false)), "asn_mmdb_cached": fileExistsNonEmpty(m.databasePath(cfg, true))}
+		cfg.DefaultRoutes = ConfigProfile{}
+		cfg.ConfRawCache = ""
+		counts := make(map[string]int, len(cfg.Configs))
+		for i := range cfg.Configs {
+			p := &cfg.Configs[i]
+			counts[p.ID] = len(p.CustomRules)
+			p.RawCache, p.CustomRules, p.Resources, p.ListASNs = "", nil, nil, nil
+		}
+		result["rule_counts"] = counts
+		result["sources"] = sourceRows(cfg)
+		// The overview uses opaque removal keys. Keep the original links out
+		// of the WebView, including when a subscription is offline.
+		cfg.SubscriptionURLs, cfg.ManualNodeURIs = nil, nil
+		result["config"] = cfg
+	}
+	writeJSON(w, 200, result)
+}

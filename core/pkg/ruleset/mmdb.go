@@ -33,9 +33,16 @@ func (c *CacheManager) RefreshMMDB(rawURL string, localPath string, preferVPN bo
 	// Validate the downloaded MMDB before atomically replacing any existing file.
 	db, err := maxminddb.FromBytes(data)
 	if err != nil {
-		return usedVPN, fmt.Errorf("invalid mmdb from %s: %w", rawURL, err)
+		return usedVPN, fmt.Errorf("повреждённая база MMDB: %w", err)
 	}
+	kind := strings.ToLower(db.Metadata.DatabaseType)
 	_ = db.Close()
+	if strings.HasSuffix(localPath, "-asn.mmdb") && !strings.Contains(kind, "asn") {
+		return usedVPN, fmt.Errorf("вместо базы ASN получена %s, укажите GeoLite2-ASN в настройках", kind)
+	}
+	if strings.HasSuffix(localPath, "Country.mmdb") && strings.Contains(kind, "asn") {
+		return usedVPN, fmt.Errorf("вместо базы стран получена ASN")
+	}
 
 	if err := atomicWriteFile(localPath, data, 0o644); err != nil {
 		return usedVPN, err

@@ -142,10 +142,12 @@ class NeeoVpnService : VpnService() {
                 startForegroundCompat("disconnected", rt.lastNode, rt.lastMode)
                 Thread {
                     try {
+                        // The native AfterStop hook closes this TUN before releasing
+                        // the lifecycle lock. A second close could stop the next VPN.
                         NeeoCoreBridge.nativeStopVpn()
                     } catch (_: Throwable) {
+                        closeTunAndStop()
                     }
-                    closeTunAndStop()
                 }.start()
                 return START_NOT_STICKY
             }
@@ -162,24 +164,24 @@ class NeeoVpnService : VpnService() {
                     }
                     return START_NOT_STICKY
                 }
-                startForegroundCompat("connecting", rt.lastNode, rt.lastMode)
+                startForegroundCompat(if (rt.lastState == "connected") "connected" else "connecting", rt.lastNode, rt.lastMode)
                 Thread {
                     try {
                         rt.ensureStarted()
                         val err = NeeoCoreBridge.nativeStartVpn()
                         if (err.isNotBlank()) {
                             Log.e(TAG, "notification start failed: $err")
-                            closeTunAndStop()
+                            if (!NeeoCoreBridge.nativeIsRunning()) closeTunAndStop()
                         }
                     } catch (e: Throwable) {
                         Log.e(TAG, "auto-start failed", e)
-                        closeTunAndStop()
+                        if (rt.lastState != "connected") closeTunAndStop()
                     }
                 }.start()
                 return START_STICKY
             }
             else -> {
-                startForegroundCompat("connecting", rt.lastNode, rt.lastMode)
+                startForegroundCompat(if (rt.lastState == "connected") "connected" else "connecting", rt.lastNode, rt.lastMode)
                 return START_STICKY
             }
         }
@@ -191,8 +193,8 @@ class NeeoVpnService : VpnService() {
             try {
                 NeeoCoreBridge.nativeStopVpn()
             } catch (_: Throwable) {
+                closeTunAndStop()
             }
-            closeTunAndStop()
         }.start()
     }
 
@@ -347,10 +349,8 @@ class NeeoVpnService : VpnService() {
     }
 
     fun updateNotification(state: String, node: String, routeLabel: String) {
-        if (state == "disconnected") {
-            closeTunAndStop()
-            return
-        }
+        // The native lifecycle owns teardown. A cache refresh can also report
+        // "disconnected" while the foreground service is preparing a start.
         postStatusNotification(this, state, node, routeLabel)
     }
 

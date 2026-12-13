@@ -146,3 +146,16 @@ func TestParseSubscription_XrayJSONArray(t *testing.T) {
 		t.Fatalf("unexpected SS node: %+v", sub.Nodes[2])
 	}
 }
+
+func TestWireGuardMixedSubscription(t *testing.T) {
+	const unsupported = "wireguard://example.invalid\nwg://example.invalid"
+	for _, input := range []string{unsupported, base64.StdEncoding.EncodeToString([]byte(unsupported))} {
+		if _, err := ParseSubscription(nil, []byte(input)); err == nil || !strings.Contains(err.Error(), "WireGuard") {
+			t.Fatal(err)
+		}
+	}
+	sub, err := ParseSubscription(nil, []byte(unsupported+"\ntrojan://sample@example.invalid:443#TCP"))
+	if err != nil || len(sub.Nodes) != 1 || sub.Nodes[0].Name != "TCP" || len(sub.Warnings) != 1 || !strings.Contains(sub.Warnings[0], "WireGuard") {
+		t.Fatal(sub, err)
+	}
+}

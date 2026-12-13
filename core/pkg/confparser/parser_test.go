@@ -1,6 +1,9 @@
 package confparser
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const sampleRuNetConf = `# Test Shadowrocket/Surge .conf matching RU-NET_Conf.conf
 [General]
@@ -124,5 +127,22 @@ func TestParseAllVPN_GeoIPAndFinalDNSFailed(t *testing.T) {
 	}
 	if len(cfg.Rules) != 3 || cfg.Rules[2].Type != RuleGeoIP || cfg.Rules[2].Value != "RU" {
 		t.Errorf("expected GEOIP,RU,DIRECT rule, got %+v", cfg.Rules)
+	}
+}
+
+func TestDestinationPortValidation(t *testing.T) {
+	cfg, err := Parse("[Rule]\ndst-port, 1 ,reject\nDST-PORT,65535,DIRECT // upper bound\n", "module:ports")
+	if err != nil || len(cfg.Warnings) != 0 || len(cfg.Rules) != 2 {
+		t.Fatalf("valid destination ports: %+v, %v", cfg, err)
+	}
+	if r := cfg.Rules[0]; r.Type != RuleDstPort || r.Value != "1" || r.Policy != PolicyREJECT || r.Source != "module:ports" {
+		t.Fatalf("unexpected port rule: %+v", r)
+	}
+	for _, invalid := range []string{"", "0", "-1", "65536", "1.5", "443tcp", "0x50"} {
+		cfg, err := Parse("[Rule]\nDST-PORT,"+invalid+",DIRECT\nFINAL,PROXY", "base")
+		if err != nil || len(cfg.Rules) != 0 || len(cfg.Warnings) != 1 ||
+			!strings.Contains(cfg.Warnings[0], "Строка 2 [Rule]. DST-PORT") || cfg.Final == nil || cfg.Final.Policy != PolicyPROXY {
+			t.Errorf("bad port %q should only skip its own line: %+v, %v", invalid, cfg, err)
+		}
 	}
 }

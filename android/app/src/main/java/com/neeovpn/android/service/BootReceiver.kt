@@ -18,6 +18,7 @@ class BootReceiver : BroadcastReceiver() {
         if (!cfgFile.exists()) return
         val shouldStart = try {
             val json = JSONObject(cfgFile.readText())
+            if (json.optBoolean("node_selection_required", false)) return
             if (act == Intent.ACTION_MY_PACKAGE_REPLACED) {
                 json.optBoolean("auto_connect", true)
             } else {

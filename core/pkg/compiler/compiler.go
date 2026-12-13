@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -49,10 +50,12 @@ type CompileInput struct {
 	ActiveNode        *subparser.Node
 	ServerIPs         []string // Resolved IPs of ActiveNode.Server (excluded from TUN to prevent routing loops)
 	RoutingMode       RoutingMode
+	ConfigID          string // Identifies the profile actually compiled in CONFIG mode.
 	Merged            *confparser.MergedConfig
 	ProxyDNSServers   []string // custom DNS servers used in global PROXY mode (falls back to DefaultProxyDNSServers)
 	AllowInsecureTLS  bool     // optional user opt-in to skip TLS cert verification globally (default false)
 	SplitTunnel       SplitTunnelConfig
+	IPOnlyRuleSets    map[string]bool   // IP-only sets cannot classify DNS names before resolution.
 	RuleSetPaths      map[string]string // remote URL -> local JSON/.srs file path
 	GeoIPRuleSetPaths map[string]string // uppercase ISO country code (e.g. "RU") -> local rule-set path
 	ASNRuleSetPaths   map[string]string // numeric ASN (e.g. "13335") -> local rule-set path
@@ -102,7 +105,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		}
 	}
 	if in.Merged == nil {
-		in.Merged = &confparser.MergedConfig{}
+		in.Merged = confparser.Merge(nil, nil)
 	}
 	if in.RoutingMode == "" {
 		in.RoutingMode = RoutingModeConfig
@@ -110,7 +113,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 
 	// When user selects global PROXY or DIRECT on the Home screen, bypass .conf rules & modules.
 	if in.RoutingMode == RoutingModeProxy || in.RoutingMode == RoutingModeDirect {
-		gen := in.Merged.General
+		gen := confparser.GeneralConfig{}
 		if gen.MTU < 576 {
 			gen.MTU = 1420
 		}
@@ -124,7 +127,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 			}
 			if len(customProxyDNS) > 0 {
 				gen.DNSServers = customProxyDNS
-			} else if len(gen.DNSServers) == 0 {
+			} else {
 				gen.DNSServers = append([]string{}, DefaultProxyDNSServers...)
 			}
 		}
@@ -200,7 +203,11 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 	}
 	plan.Warnings = append(plan.Warnings, routeWarnings...)
 
-	dnsConfig := buildSingBoxDNS(in, dnsRuleSpecs)
+	dnsConfig, dnsWarnings, dnsErr := buildSingBoxDNS(in, dnsRuleSpecs)
+	if dnsErr != nil {
+		return nil, dnsErr
+	}
+	plan.Warnings = append(plan.Warnings, dnsWarnings...)
 	tunInbound := buildTunInbound(tunName, mtu, in.Merged.General, serverCIDRs, in.AndroidMode, in.SplitTunnel)
 
 	// Keep sing-box at "info" level on all platforms: sing-box 1.14 already emits all proxy
@@ -352,10 +359,38 @@ type dnsRuleSpec struct {
 	domainKeywords []string
 	ruleSetTags    []string
 	policy         confparser.Policy
+	localOnly      bool
+}
+
+func groupDNSSpecs(specs []dnsRuleSpec) []dnsRuleSpec {
+	out := specs[:0]
+	for _, s := range specs {
+		if len(out) > 0 {
+			prev := &out[len(out)-1]
+			if prev.policy == s.policy && prev.localOnly == s.localOnly {
+				switch {
+				case len(prev.domains) > 0 && len(s.domains) > 0:
+					prev.domains = append(prev.domains, s.domains...)
+					continue
+				case len(prev.domainSuffixes) > 0 && len(s.domainSuffixes) > 0:
+					prev.domainSuffixes = append(prev.domainSuffixes, s.domainSuffixes...)
+					continue
+				case len(prev.domainKeywords) > 0 && len(s.domainKeywords) > 0:
+					prev.domainKeywords = append(prev.domainKeywords, s.domainKeywords...)
+					continue
+				case len(prev.ruleSetTags) > 0 && len(s.ruleSetTags) > 0:
+					prev.ruleSetTags = append(prev.ruleSetTags, s.ruleSetTags...)
+					continue
+				}
+			}
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // buildSingBoxDNS emits sing-box 1.12+/1.14+ typed DNS servers and per-route DNS rules.
-func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
+func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) (map[string]any, []string, error) {
 	merged := in.Merged
 	// Bootstrap resolver for DoH hostnames and the VPN server hostname itself.
 	bootstrapIP := "1.1.1.1"
@@ -402,22 +437,58 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 		},
 	}
 
-	proxyDNSTag := bootstrapTag
-	for i, raw := range merged.General.DNSServers {
-		tag := fmt.Sprintf("dns-remote-%d", i)
-		srv := parseTypedDNSServer(tag, raw, bootstrapTag, "proxy")
-		if srv != nil {
-			servers = append(servers, srv)
-			if proxyDNSTag == bootstrapTag {
-				proxyDNSTag = tag
+	g := merged.General
+	var warnings, remote []string
+	seen := map[string]bool{}
+	addServers := func(raws []string, kind string) {
+		for i, raw := range raws {
+			raw = strings.TrimSpace(raw)
+			if seen[raw] {
+				continue
 			}
+			seen[raw] = true
+			tag := fmt.Sprintf("dns-%s-%d", kind, i)
+			srv := parseTypedDNSServer(tag, raw, bootstrapTag, "proxy")
+			if srv == nil {
+				warnings = append(warnings, fmt.Sprintf("Не поддерживается DNS-сервер №%d (%s). Адрес пропущен", i+1, kind))
+				continue
+			}
+			servers = append(servers, srv)
+			remote = append(remote, tag)
 		}
 	}
-
-	finalDNS := proxyDNSTag
-	if merged.Final.Policy == confparser.PolicyDIRECT && merged.General.DNSDirectSystem {
-		finalDNS = "dns-local"
+	if in.RoutingMode != RoutingModeDirect {
+		addServers(g.DNSServers, "remote")
+		if len(remote) == 0 {
+			return nil, nil, fmt.Errorf("не задан рабочий dns-server. Укажите адрес DoH, DoT или IP. Системный DNS автоматически не подставляется")
+		}
+		if g.ExplicitKeys["fallback-dns-server"] {
+			addServers(g.FallbackDNSServers, "fallback")
+		}
 	}
+	if g.ExplicitKeys["private-ip-answer"] && !g.PrivateIPAnswer {
+		warnings = append(warnings, "private-ip-answer=false не поддерживается. Ответы с частными IP не отбрасываются")
+	}
+	if g.ExplicitKeys["dns-fallback-system"] && g.DNSFallbackSystem {
+		warnings = append(warnings, "dns-fallback-system применяется с ограничением. Запросы PROXY не переходят на системный DNS при сбое")
+	}
+	if merged.Final.DNSFailed {
+		warnings = append(warnings, "Модификатор dns-failed не поддерживается. После ошибки DNS действует обычная политика FINAL "+string(merged.Final.Policy))
+	}
+	// DIRECT without system DNS uses the configured resolver, never the
+	// unproxied bootstrap. Local bypass names stay off public fallback servers.
+	chain := func(policy confparser.Policy, localOnly bool) []string {
+		if policy == confparser.PolicyDIRECT && g.DNSDirectSystem {
+			local := []string{"dns-local"}
+			if !localOnly && g.ExplicitKeys["dns-direct-fallback-proxy"] && g.DNSDirectFallbackProxy {
+				return append(local, remote...)
+			}
+			return local
+		}
+		return remote
+	}
+	final := chain(merged.Final.Policy, false)
+	finalDNS := final[0]
 
 	var dnsRules []any
 	// Always resolve the active VPN server hostname directly (never through proxy)
@@ -431,21 +502,24 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 		}
 	}
 
-	// Route DNS queries for PROXY-matched domains/rule-sets through remote DoH over proxy
-	// (preventing ISP DNS poisoning), and DIRECT domains through local DNS.
-	for _, spec := range dnsSpecs {
-		targetServer := proxyDNSTag
-		if spec.policy == confparser.PolicyDIRECT {
-			if merged.General.DNSDirectSystem {
-				targetServer = "dns-local"
-			} else {
-				targetServer = "dns-bootstrap"
+	// Each unsuccessful transport or SERVFAIL falls through to the next
+	// server. A definitive negative answer must not trigger another query.
+	appendChain := func(match map[string]any, tags []string) {
+		for _, tag := range tags[:len(tags)-1] {
+			evaluate := maps.Clone(match)
+			evaluate["action"], evaluate["server"], evaluate["timeout"] = "evaluate", tag, "3s"
+			dnsRules = append(dnsRules, evaluate)
+			for _, rcode := range []string{"NOERROR", "NXDOMAIN"} {
+				dnsRules = append(dnsRules, map[string]any{"action": "respond", "match_response": true, "response_rcode": rcode})
 			}
-		} else if spec.policy == confparser.PolicyREJECT {
-			continue
 		}
-
-		rule := map[string]any{"server": targetServer}
+		match["server"] = tags[len(tags)-1]
+		dnsRules = append(dnsRules, match)
+	}
+	// Merge adjacent matchers only when their action and match field agree.
+	// The fallback chain is then emitted once per group, preserving priority.
+	for _, spec := range groupDNSSpecs(dnsSpecs) {
+		rule := map[string]any{}
 		if len(spec.domains) > 0 {
 			rule["domain"] = spec.domains
 		}
@@ -458,7 +532,15 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 		if len(spec.ruleSetTags) > 0 {
 			rule["rule_set"] = spec.ruleSetTags
 		}
-		dnsRules = append(dnsRules, rule)
+		if spec.policy == confparser.PolicyREJECT {
+			rule["action"] = "reject"
+			dnsRules = append(dnsRules, rule)
+		} else {
+			appendChain(rule, chain(spec.policy, spec.localOnly))
+		}
+	}
+	if len(final) > 1 {
+		appendChain(map[string]any{}, final)
 	}
 
 	strategy := "ipv4_only"
@@ -479,7 +561,10 @@ func buildSingBoxDNS(in CompileInput, dnsSpecs []dnsRuleSpec) map[string]any {
 	if len(dnsRules) > 0 {
 		dnsCfg["rules"] = dnsRules
 	}
-	return dnsCfg
+	if g.DNSCache && g.ExplicitKeys["dns-resolver-stale-cache"] && g.DNSResolverStaleCache {
+		dnsCfg["optimistic"] = map[string]any{"enabled": true}
+	}
+	return dnsCfg, warnings, nil
 }
 
 func parseTypedDNSServer(tag, raw, domainResolver, detour string) map[string]any {
@@ -487,44 +572,34 @@ func parseTypedDNSServer(tag, raw, domainResolver, detour string) map[string]any
 	if raw == "" {
 		return nil
 	}
-	if strings.HasPrefix(raw, "https://") {
+	if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "tls://") {
 		u, err := url.Parse(raw)
-		if err != nil {
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 			return nil
 		}
 		port := 443
-		if p := u.Port(); p != "" {
-			if n, err := strconv.Atoi(p); err == nil {
-				port = n
+		if u.Scheme == "tls" {
+			port = 853
+			if u.Path != "" && u.Path != "/" {
+				return nil
 			}
 		}
-		path := u.Path
-		if path == "" {
-			path = "/dns-query"
+		if s := u.Port(); s != "" {
+			n, err := strconv.ParseUint(s, 10, 16)
+			if err != nil || n == 0 {
+				return nil
+			}
+			port = int(n)
 		}
-		return map[string]any{
-			"tag":             tag,
-			"type":            "https",
-			"server":          u.Hostname(),
-			"server_port":     port,
-			"path":            path,
-			"domain_resolver": domainResolver,
-			"detour":          detour,
+		srv := map[string]any{"tag": tag, "type": u.Scheme, "server": u.Hostname(), "server_port": port, "domain_resolver": domainResolver, "detour": detour}
+		if u.Scheme == "https" {
+			path := u.Path
+			if path == "" {
+				path = "/dns-query"
+			}
+			srv["path"] = path
 		}
-	}
-	if strings.HasPrefix(raw, "tls://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return nil
-		}
-		return map[string]any{
-			"tag":             tag,
-			"type":            "tls",
-			"server":          u.Hostname(),
-			"server_port":     853,
-			"domain_resolver": domainResolver,
-			"detour":          detour,
-		}
+		return srv
 	}
 	if addr, err := netip.ParseAddr(raw); err == nil {
 		return map[string]any{
@@ -622,11 +697,11 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 		}
 		if len(skipSuffixes) > 0 {
 			rules = append(rules, map[string]any{"domain_suffix": skipSuffixes, "outbound": "direct"})
-			dnsSpecs = append(dnsSpecs, dnsRuleSpec{domainSuffixes: skipSuffixes, policy: confparser.PolicyDIRECT})
+			dnsSpecs = append(dnsSpecs, dnsRuleSpec{domainSuffixes: skipSuffixes, localOnly: true, policy: confparser.PolicyDIRECT})
 		}
 		if len(skipDomains) > 0 {
 			rules = append(rules, map[string]any{"domain": skipDomains, "outbound": "direct"})
-			dnsSpecs = append(dnsSpecs, dnsRuleSpec{domains: skipDomains, policy: confparser.PolicyDIRECT})
+			dnsSpecs = append(dnsSpecs, dnsRuleSpec{domains: skipDomains, localOnly: true, policy: confparser.PolicyDIRECT})
 		}
 	}
 
@@ -652,6 +727,13 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 			dnsSpecs = append(dnsSpecs, dnsRuleSpec{domainKeywords: []string{r.Value}, policy: r.Policy})
 		case confparser.RuleIPCIDR, confparser.RuleIPCIDR6:
 			entry["ip_cidr"] = []string{r.Value}
+		case confparser.RuleDstPort:
+			// Custom rules can bypass the text parser. Never emit a route without a matcher.
+			port, err := confparser.ParseDestinationPort(r.Value)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			entry["port"] = port
 		case confparser.RuleProcessName:
 			if in.AndroidMode {
 				entry["package_name"] = []string{r.Value}
@@ -678,11 +760,15 @@ func buildSingBoxRoute(in CompileInput, serverCIDRs []string) (map[string]any, [
 				})
 			}
 			entry["rule_set"] = []string{tag}
-			if !r.NoResolve {
+			if !r.NoResolve && !in.IPOnlyRuleSets[r.Value] {
 				dnsSpecs = append(dnsSpecs, dnsRuleSpec{ruleSetTags: []string{tag}, policy: r.Policy})
 			}
 		case confparser.RuleGeoIP:
 			cc := strings.ToUpper(r.Value)
+			if cc == "PRIVATE" || cc == "LAN" {
+				entry["ip_is_private"] = true
+				break
+			}
 			tag := "geoip-" + strings.ToLower(cc)
 			localPath := in.GeoIPRuleSetPaths[cc]
 			if localPath == "" {

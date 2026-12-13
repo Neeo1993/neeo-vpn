@@ -61,7 +61,7 @@ android {
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
         }
         debug {
@@ -90,4 +90,12 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.webkit:webkit:1.13.0")
+    testImplementation("junit:junit:4.13.2")
+}
+
+// Allow debug builds without release credentials. Never silently sign a release with a debug key.
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        check(hasReleaseSigning) { "Для release требуется ключ подписи Neeo VPN. Для тестов используйте assembleDebug." }
+    }
 }

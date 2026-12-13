@@ -12,6 +12,8 @@ import (
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/include"
 	sblog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -73,6 +75,7 @@ type coreRuntimeBackend struct {
 	logBus          *LogBus
 	sbCancel        context.CancelFunc
 	sbBox           *box.Box
+	traffic         *trafficcontrol.Manager
 	xrayInst        *xraycore.Instance
 	platformIface   adapter.PlatformInterface
 	socketProtector func(fd int) error
@@ -250,6 +253,20 @@ func loadXrayConfig(xrayConfigJSON []byte) (*xraycore.Config, error) {
 	return cfg, nil
 }
 
+// ValidateOptions decodes the plan with the same registries as the live
+// backend, without opening a tunnel, sockets or the live cache database.
+func ValidateOptions(config map[string]any) error {
+	data, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	_, err = sjson.UnmarshalExtendedContext[option.Options](include.Context(context.Background()), data)
+	if err != nil {
+		return fmt.Errorf("проверка конфигурации sing-box: %w", err)
+	}
+	return nil
+}
+
 func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON []byte) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -257,6 +274,7 @@ func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON
 	if b.sbBox != nil {
 		_ = b.sbBox.Close()
 		b.sbBox = nil
+		b.traffic = nil
 	}
 	if b.sbCancel != nil {
 		b.sbCancel()
@@ -301,6 +319,7 @@ func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON
 
 	b.sbCancel = cancel
 	b.sbBox = instance
+	b.traffic = service.PtrFromContext[trafficcontrol.Manager](runCtx)
 	return nil
 }
 
@@ -312,10 +331,29 @@ func (b *coreRuntimeBackend) StopSingBox() error {
 	if b.sbBox != nil {
 		err = b.sbBox.Close()
 		b.sbBox = nil
+		b.traffic = nil
 	}
 	if b.sbCancel != nil {
 		b.sbCancel()
 		b.sbCancel = nil
 	}
 	return err
+}
+
+// Use the same counters and DNS exclusion as Clash /connections, without
+// serializing connection metadata for the overview every 1.2 seconds.
+func (b *coreRuntimeBackend) Traffic() (up, down int64, count int) {
+	b.mu.Lock()
+	tm := b.traffic
+	b.mu.Unlock()
+	if tm == nil {
+		return
+	}
+	up, down = tm.Total()
+	for _, c := range tm.Connections() {
+		if c.OutboundType != C.TypeDNS {
+			count++
+		}
+	}
+	return
 }

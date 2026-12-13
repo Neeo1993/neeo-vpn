@@ -45,6 +45,11 @@ func main() {
 	mmdbURL := flag.String("mmdb", "", "Optional GeoLite2 Country.mmdb URL for GEOIP rules")
 	refreshHours := flag.Int("refresh-hours", 0, "Periodic refresh interval in hours for .conf / RULE-SET (0 = disabled)")
 	dataDir := flag.String("data-dir", "", "Directory for user_config.json and RULE-SET/MMDB cache (default: ./data next to exe)")
+	var allowedSources []string
+	flag.Func("allow-http-source", "Approve one exact HTTP source URL (repeat for multiple sources)", func(s string) error {
+		allowedSources = append(allowedSources, s)
+		return nil
+	})
 	flag.Parse()
 
 	if *subFile != "" {
@@ -89,6 +94,9 @@ func main() {
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
+	for _, raw := range allowedSources {
+		ctx = runner.AllowHTTPSource(ctx, raw)
+	}
 
 	// 2. Desktop UI mode: connect to running NeeoVPNService (unprivileged, zero UAC!) if available,
 	// otherwise fall back to standalone in-process Manager (portable mode).
@@ -124,7 +132,9 @@ func main() {
 		if strings.TrimSpace(*nodeURI) != "" {
 			cfg.ManualNodeURIs = []string{strings.TrimSpace(*nodeURI)}
 		}
-		_ = mgr.SaveConfig(cfg)
+		if err := mgr.SaveConfigContext(ctx, cfg); err != nil {
+			log.Fatalf("save config: %v", err)
+		}
 		nodes, warnings, err := mgr.RefreshNodes(ctx)
 		if err != nil {
 			log.Fatalf("fetch nodes failed: %v (warnings: %v)", err, warnings)
@@ -151,22 +161,31 @@ func main() {
 
 	if *runMode {
 		cfg := mgr.GetConfig()
-		if strings.TrimSpace(*subURL) != "" {
-			cfg.SubscriptionURLs = []string{strings.TrimSpace(*subURL)}
-		}
-		if strings.TrimSpace(*nodeURI) != "" {
-			cfg.ManualNodeURIs = []string{strings.TrimSpace(*nodeURI)}
-		}
-		if strings.TrimSpace(*nodeName) != "" {
-			cfg.ActiveNodeName = strings.TrimSpace(*nodeName)
-			cfg.ActiveNodeID = ""
-		}
 		if strings.TrimSpace(*confSource) != "" {
 			if prof, _, err := mgr.AddConfigProfile(ctx, "", strings.TrimSpace(*confSource), ""); err == nil {
 				cfg = mgr.GetConfig()
 				cfg.ActiveConfigID = prof.ID
 				cfg.RoutingMode = string(compiler.RoutingModeConfig)
+			} else {
+				log.Fatalf("load config: %v", err)
 			}
+		}
+		if strings.TrimSpace(*subURL) != "" {
+			cfg.SubscriptionURLs = []string{strings.TrimSpace(*subURL)}
+		}
+		if raw := strings.TrimSpace(*nodeURI); raw != "" {
+			cfg.ManualNodeURIs = []string{raw}
+			if strings.TrimSpace(*nodeName) == "" {
+				// An explicit URI is a selection, including after a prior deletion.
+				node, err := subparser.ParseNodeURI(raw)
+				if err != nil {
+					log.Fatal("invalid --node-uri")
+				}
+				cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = node.ID, node.Name, ""
+			}
+		}
+		if name := strings.TrimSpace(*nodeName); name != "" {
+			cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = "", name, ""
 		}
 		if strings.TrimSpace(*mmdbURL) != "" {
 			cfg.CountryMMDBURL = strings.TrimSpace(*mmdbURL)
@@ -185,7 +204,7 @@ func main() {
 				},
 			}
 		}
-		if err := mgr.SaveConfig(cfg); err != nil {
+		if err := mgr.SaveConfigContext(ctx, cfg); err != nil {
 			log.Fatalf("save config: %v", err)
 		}
 

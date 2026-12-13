@@ -32,11 +32,6 @@ const (
 	appVersion    = "0.7.5"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
-
-	presetConfRuNetURL    = "https://codeberg.org/Neeo/RU-NET/raw/branch/main/RU-NET_Conf.conf"
-	presetConfRuAllVPNURL = "https://codeberg.org/Neeo/RU-NET/raw/branch/main/RU-NET_Conf_allVPN.conf"
-	presetCountryMMDBURL  = "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/Country.mmdb"
-	presetASNMMDBURL      = "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/Country-asn.mmdb"
 )
 
 //go:embed assets/neeo-vpn.exe.gz
@@ -147,7 +142,7 @@ func main() {
 			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		if err := applyPostInstallPrefs(validDir, true, true); err != nil {
+		if err := applyPostInstallPrefs(validDir, nil); err != nil {
 			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
@@ -233,12 +228,12 @@ func main() {
 	}))
 	mux.HandleFunc("/api/install", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
+		defer stateMu.Unlock()
+
 		if installDone {
-			stateMu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "установка уже выполнена"})
 			return
 		}
-		stateMu.Unlock()
 
 		var req struct {
 			Dir      string `json:"dir"`
@@ -254,46 +249,47 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		existing, _, err := readConfig(filepath.Join(validDir, "data", "user_config.json"))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		if err := performInstall(validDir, req.Shortcut, req.Presets, false); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		stateMu.Lock()
+
 		installedDir = validDir
 		installDone = true
-		stateMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": validDir})
+
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": validDir, "preferences": savedPreferences(existing)})
 	}))
 	mux.HandleFunc("/api/post-install", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
+		defer stateMu.Unlock()
+
 		if !installDone || installedDir == "" {
-			stateMu.Unlock()
 			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "установка ещё не завершена"})
 			return
 		}
 		if postInstallDone {
-			stateMu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "финальная настройка уже выполнена"})
 			return
 		}
 		trustedDir := installedDir
-		stateMu.Unlock()
 
-		var req struct {
-			AutoStart      bool `json:"auto_start"`
-			MinimizeToTray bool `json:"minimize_to_tray"`
-		}
+		var req installPreferences
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if err := applyPostInstallPrefs(trustedDir, req.AutoStart, req.MinimizeToTray); err != nil {
+		if err := applyPostInstallPrefs(trustedDir, &req); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		stateMu.Lock()
+
 		postInstallDone = true
-		stateMu.Unlock()
+
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		if wv != nil {
 			wv.Dispatch(func() { wv.Terminate() })
@@ -328,7 +324,7 @@ func main() {
 			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
 			return
 		}
-		if err := applyPostInstallPrefs(target, true, true); err != nil {
+		if err := applyPostInstallPrefs(target, nil); err != nil {
 			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
 			return
 		}
@@ -389,6 +385,18 @@ func validateInstallDir(raw string) (string, error) {
 }
 
 func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
+	cfgPath := filepath.Join(targetDir, "data", "user_config.json")
+	if !isUpdate {
+		doc, _, err := readConfig(cfgPath)
+		if err != nil {
+			return err
+		}
+		if installPresets {
+			if err := applyRFPresets(doc); err != nil {
+				return err
+			}
+		}
+	}
 	// 1. Stop Windows Service and any running UI client in targetDir via pure Win32 APIs (zero taskkill/sc)
 	if err := winutil.StopService(); err != nil {
 		return fmt.Errorf("остановка службы: %w", err)
@@ -445,14 +453,12 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 		return err
 	}
 
+	start := func() error { return winutil.InstallAndStartService(exePath, dataDir) }
 	if installPresets && !isUpdate {
-		if err := applyRFPresets(filepath.Join(dataDir, "user_config.json")); err != nil {
+		if err := updateConfig(cfgPath, applyRFPresets, start); err != nil {
 			return fmt.Errorf("установка пресетов: %w", err)
 		}
-	}
-
-	// 2. Register and start the privileged Windows Service via native Win32 SCM APIs
-	if err := winutil.InstallAndStartService(exePath, dataDir); err != nil {
+	} else if err := start(); err != nil {
 		return err
 	}
 
@@ -477,172 +483,34 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	return nil
 }
 
-// applyPostInstallPrefs persists auto_start and minimize_to_tray into data/user_config.json,
-// registers HKCU\...\Run via native Win32 Registry API (zero schtasks.exe), and syncs the service.
-func applyPostInstallPrefs(targetDir string, autoStart bool, minimizeToTray bool) error {
+func applyPostInstallPrefs(targetDir string, preferences *installPreferences) error {
 	dataDir := filepath.Join(targetDir, "data")
-	cfgPath := filepath.Join(dataDir, "user_config.json")
-	doc := map[string]any{}
-	if existing, err := os.ReadFile(cfgPath); err == nil && len(bytes.TrimSpace(existing)) > 0 {
-		_ = json.Unmarshal(existing, &doc)
-	}
-	doc["auto_start"] = autoStart
-	doc["minimize_to_tray"] = minimizeToTray
-	doc["debug_mode"] = true
-	if _, ok := doc["auto_check_updates"]; !ok {
-		doc["auto_check_updates"] = true
-	}
-	if _, ok := doc["update_check_interval"]; !ok {
-		doc["update_check_interval"] = "daily"
-	}
-	if _, ok := doc["sub_refresh_hours"]; !ok {
-		doc["sub_refresh_hours"] = 24
-	}
-	if _, ok := doc["conf_refresh_hours"]; !ok {
-		doc["conf_refresh_hours"] = 24
-	}
-	if _, ok := doc["geo_refresh_hours"]; !ok {
-		doc["geo_refresh_hours"] = 24
-	}
-	if _, ok := doc["log_retention_days"]; !ok {
-		doc["log_retention_days"] = 7
-	}
-	if _, ok := doc["default_ping_mode"]; !ok {
-		doc["default_ping_mode"] = "connect"
-	}
-	if _, ok := doc["theme"]; !ok {
-		doc["theme"] = "light"
-	}
-	if _, ok := doc["clash_api_addr"]; !ok {
-		doc["clash_api_addr"] = "127.0.0.1:9090"
-	}
-
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
+	path := filepath.Join(dataDir, "user_config.json")
+	exe := filepath.Join(targetDir, "neeo-vpn.exe")
+	if _, _, err := readConfig(path); err != nil {
 		return err
 	}
-	tmp := cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, cfgPath); err != nil {
-		return err
-	}
-
-	exePath := filepath.Join(targetDir, "neeo-vpn.exe")
-	_ = winutil.SetAutoStart(exePath, autoStart)
-
-	// Restart service cleanly so it reloads updated user_config.json immediately
 	if err := winutil.StopService(); err != nil {
-		return fmt.Errorf("перезапуск службы (stop): %w", err)
+		return err
 	}
-	if err := winutil.InstallAndStartService(exePath, dataDir); err != nil {
-		return fmt.Errorf("перезапуск службы (start): %w", err)
-	}
-	return nil
-}
-
-// applyRFPresets writes or merges the two RU-NET .conf presets + GeoLite2 Country & ASN URLs
-// into data/user_config.json without touching subscriptions or existing user customizations.
-func applyRFPresets(cfgPath string) error {
-	presetProfiles := []map[string]any{
-		{
-			"id":     "preset-ru-net",
-			"name":   "RU-NET",
-			"source": presetConfRuNetURL,
-		},
-		{
-			"id":     "preset-ru-net-allvpn",
-			"name":   "RU-NET allVPN",
-			"source": presetConfRuAllVPNURL,
-		},
-	}
-
-	doc := map[string]any{}
-	if existing, err := os.ReadFile(cfgPath); err == nil && len(bytes.TrimSpace(existing)) > 0 {
-		_ = json.Unmarshal(existing, &doc)
-	}
-
-	if _, ok := doc["subscription_urls"]; !ok {
-		doc["subscription_urls"] = []string{}
-	}
-	if _, ok := doc["manual_node_uris"]; !ok {
-		doc["manual_node_uris"] = []string{}
-	}
-
-	var configs []any
-	if rawList, ok := doc["configs"].([]any); ok {
-		configs = rawList
-	}
-	existingSources := map[string]bool{}
-	for _, item := range configs {
-		if m, ok := item.(map[string]any); ok {
-			if src, ok := m["source"].(string); ok && strings.TrimSpace(src) != "" {
-				existingSources[strings.TrimSpace(src)] = true
-			}
+	start := func() error { return winutil.InstallAndStartService(exe, dataDir) }
+	err := updateConfig(path, func(doc map[string]any) error {
+		if preferences == nil {
+			existing := savedPreferences(doc)
+			preferences = &existing
 		}
-	}
-	for _, prof := range presetProfiles {
-		src := prof["source"].(string)
-		if !existingSources[src] {
-			configs = append(configs, prof)
-		}
-	}
-	doc["configs"] = configs
-
-	if activeID, _ := doc["active_config_id"].(string); strings.TrimSpace(activeID) == "" {
-		doc["active_config_id"] = "preset-ru-net"
-	}
-	if mode, _ := doc["routing_mode"].(string); strings.TrimSpace(mode) == "" {
-		doc["routing_mode"] = "config"
-	}
-	if u, _ := doc["country_mmdb_url"].(string); strings.TrimSpace(u) == "" {
-		doc["country_mmdb_url"] = presetCountryMMDBURL
-	}
-	if u, _ := doc["asn_mmdb_url"].(string); strings.TrimSpace(u) == "" {
-		doc["asn_mmdb_url"] = presetASNMMDBURL
-	}
-	if _, ok := doc["sub_refresh_hours"]; !ok {
-		doc["sub_refresh_hours"] = 24
-	}
-	if _, ok := doc["conf_refresh_hours"]; !ok {
-		doc["conf_refresh_hours"] = 24
-	}
-	if _, ok := doc["geo_refresh_hours"]; !ok {
-		doc["geo_refresh_hours"] = 24
-	}
-	if _, ok := doc["log_retention_days"]; !ok {
-		doc["log_retention_days"] = 7
-	}
-	if _, ok := doc["default_ping_mode"]; !ok {
-		doc["default_ping_mode"] = "connect"
-	}
-	if _, ok := doc["minimize_to_tray"]; !ok {
-		doc["minimize_to_tray"] = true
-	}
-	doc["debug_mode"] = true
-	if _, ok := doc["auto_check_updates"]; !ok {
-		doc["auto_check_updates"] = true
-	}
-	if _, ok := doc["update_check_interval"]; !ok {
-		doc["update_check_interval"] = "daily"
-	}
-	if _, ok := doc["theme"]; !ok {
-		doc["theme"] = "light"
-	}
-	if _, ok := doc["clash_api_addr"]; !ok {
-		doc["clash_api_addr"] = "127.0.0.1:9090"
-	}
-
-	out, err := json.MarshalIndent(doc, "", "  ")
+		setDefaults(doc)
+		doc["auto_start"] = preferences.AutoStart
+		doc["minimize_to_tray"] = preferences.MinimizeToTray
+		return nil
+	}, start)
 	if err != nil {
+		if restartErr := start(); restartErr != nil {
+			return fmt.Errorf("%w. Перезапуск службы: %v", err, restartErr)
+		}
 		return err
 	}
-	tmp := cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, cfgPath)
+	return winutil.SetAutoStart(exe, preferences.AutoStart)
 }
 
 func writeGzipAssetRetry(gzData []byte, dstPath string) (int64, error) {
@@ -1075,6 +943,8 @@ async function doInstall() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ошибка установки');
     installedDir = data.dir;
+    document.getElementById('chkPostAutoStart').checked = data.preferences.auto_start;
+    document.getElementById('chkPostTray').checked = data.preferences.minimize_to_tray;
     fill.style.width = '100%';
     document.getElementById('donePath').textContent = installedDir;
     document.getElementById('stepInstall').style.display = 'none';

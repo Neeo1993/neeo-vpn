@@ -18,6 +18,7 @@ const (
 	RuleDomainKeyword RuleType = "DOMAIN-KEYWORD"
 	RuleIPCIDR        RuleType = "IP-CIDR"
 	RuleIPCIDR6       RuleType = "IP-CIDR6"
+	RuleDstPort       RuleType = "DST-PORT"
 	RuleGeoIP         RuleType = "GEOIP"
 	RuleIPASN         RuleType = "IP-ASN"
 	RuleProcessName   RuleType = "PROCESS-NAME"
@@ -88,20 +89,21 @@ type Rule struct {
 
 // Config represents a parsed Shadowrocket/Surge .conf file or module.
 type Config struct {
-	Name        string        `json:"name,omitempty"`
-	Description string        `json:"description,omitempty"`
-	General     GeneralConfig `json:"general"`
-	Rules       []Rule        `json:"rules"`
-	Final       *Rule         `json:"final,omitempty"`
-	Warnings    []string      `json:"warnings,omitempty"`
+	Name         string        `json:"name,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	General      GeneralConfig `json:"general"`
+	Rules        []Rule        `json:"rules"`
+	Final        *Rule         `json:"final,omitempty"`
+	InvalidRules []string      `json:"-"`
+	Warnings     []string      `json:"warnings,omitempty"`
 }
 
 // Module represents an Additional Module that overrides the base .conf.
 type Module struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Enabled  bool   `json:"enabled"`
-	Priority int    `json:"priority"` // Lower number = higher priority
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Enabled  bool    `json:"enabled"`
+	Priority int     `json:"priority"` // Lower number = higher priority
 	Config   *Config `json:"config"`
 }
 

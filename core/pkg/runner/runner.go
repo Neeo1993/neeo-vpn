@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,7 @@ const LocalConnectionsGroup = "Локальные подключения"
 
 // ModuleEntry stores a user-configured Additional Module (high priority override).
 type ModuleEntry struct {
+	Required bool   `json:"required,omitempty"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Source   string `json:"source,omitempty"`
@@ -52,7 +56,7 @@ type ModuleEntry struct {
 type CustomRuleEntry struct {
 	ID        string `json:"id"`
 	Enabled   bool   `json:"enabled"`
-	Type      string `json:"type"`   // RULE-SET, DOMAIN-SUFFIX, DOMAIN, DOMAIN-KEYWORD, GEOIP, IP-ASN, IP-CIDR, PROCESS-NAME
+	Type      string `json:"type"`   // RULE-SET, DOMAIN-SUFFIX, DOMAIN, DOMAIN-KEYWORD, GEOIP, IP-ASN, IP-CIDR, DST-PORT, PROCESS-NAME
 	Value     string `json:"value"`  // URL, domain, country code, ASN, CIDR, process
 	Policy    string `json:"policy"` // PROXY, DIRECT, REJECT
 	NoResolve bool   `json:"no_resolve,omitempty"`
@@ -60,48 +64,71 @@ type CustomRuleEntry struct {
 
 // ConfigProfile stores a single named routing configuration (.conf + per-config overrides).
 type ConfigProfile struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Source      string            `json:"source,omitempty"`
-	RawCache    string            `json:"raw_cache,omitempty"`
-	CustomRules []CustomRuleEntry `json:"custom_rules,omitempty"`
-	LastUpdated string            `json:"last_updated,omitempty"`
+	NetworkFormat  int                 `json:"network_format,omitempty"`
+	Revision       string              `json:"revision,omitempty"`
+	Started        bool                `json:"started,omitempty"`
+	CanRestore     bool                `json:"can_restore,omitempty"`
+	Fallback       confparser.Policy   `json:"fallback_final,omitempty"`
+	EffectiveFinal confparser.Policy   `json:"effective_final,omitempty"`
+	LastAttempt    string              `json:"last_attempt,omitempty"`
+	Result         string              `json:"result,omitempty"`
+	PendingID      string              `json:"pending_id,omitempty"`
+	PendingFinal   confparser.Policy   `json:"pending_final,omitempty"`
+	Pending        *ConfigProfile      `json:"pending,omitempty"`
+	Previous       *ConfigProfile      `json:"previous,omitempty"`
+	Resources      map[string]string   `json:"resources,omitempty"`
+	ListASNs       map[string][]string `json:"list_asns,omitempty"`
+	Advisories     []string            `json:"advisories,omitempty"`
+	Diagnostics    []string            `json:"diagnostics,omitempty"`
+	ID             string              `json:"id"`
+	Name           string              `json:"name"`
+	Source         string              `json:"source,omitempty"`
+	RawCache       string              `json:"raw_cache,omitempty"`
+	CustomRules    []CustomRuleEntry   `json:"custom_rules,omitempty"`
+	LastUpdated    string              `json:"last_updated,omitempty"`
 }
 
 // UserConfig stores user-supplied URLs and preferences locally (no hardcoded VPN URLs).
 type UserConfig struct {
-	SubscriptionURLs     []string        `json:"subscription_urls"`
-	ManualNodeURIs       []string        `json:"manual_node_uris"`
-	ActiveNodeID         string          `json:"active_node_id"`
-	ActiveNodeName       string          `json:"active_node_name"`
-	ActiveNodeSourceID   string          `json:"active_node_source_id,omitempty"`
-	RoutingMode          string          `json:"routing_mode"` // "proxy" | "config" | "direct"
-	Configs              []ConfigProfile `json:"configs"`
-	ActiveConfigID       string          `json:"active_config_id"`
-	ConfSource           string          `json:"conf_source,omitempty"`    // legacy migration field
-	ConfRawCache         string          `json:"conf_raw_cache,omitempty"` // legacy migration field
-	ConfRefreshHours     int             `json:"conf_refresh_hours"`
-	SubRefreshHours      int             `json:"sub_refresh_hours"`
-	GeoRefreshHours      int             `json:"geo_refresh_hours"`
-	LogRetentionDays     int             `json:"log_retention_days"`
-	DefaultPingMode      string          `json:"default_ping_mode,omitempty"` // "connect" (default), "tcp", "icmp"
-	ProxyDNSServers      []string        `json:"proxy_dns_servers,omitempty"` // DNS servers used in global PROXY mode
-	AllowInsecureTLS     bool            `json:"allow_insecure_tls"`          // optional user opt-in to skip TLS cert verification globally (default false)
-	AutoStart            bool            `json:"auto_start"`
-	AutoConnect          bool            `json:"auto_connect"`
-	MinimizeToTray       bool            `json:"minimize_to_tray"`
-	AutoCheckUpdates     bool            `json:"auto_check_updates"`
-	UpdateCheckInterval  string          `json:"update_check_interval,omitempty"` // "daily" (default), "weekly", "monthly"
-	CountryMMDBURL       string          `json:"country_mmdb_url,omitempty"`
-	ASNMMDBURL           string          `json:"asn_mmdb_url,omitempty"`
-	Modules              []ModuleEntry   `json:"modules"`
-	SplitTunnelMode      string          `json:"split_tunnel_mode,omitempty"`
-	SplitTunnelProcesses []string        `json:"split_tunnel_processes,omitempty"`
-	KillSwitchEnabled    bool            `json:"kill_switch_enabled"`
-	DebugMode            bool            `json:"debug_mode"`
-	Theme                string          `json:"theme"` // "light" (default), "dark", "system"
-	CollapsedGroups      []string        `json:"collapsed_groups,omitempty"`
-	ClashAPIAddr         string          `json:"clash_api_addr,omitempty"`
+	SourcePolicyVersion  int               `json:"source_policy_version,omitempty"`
+	HTTPApproved         map[string]string `json:"http_approved,omitempty"`
+	Databases            map[string]string `json:"databases,omitempty"`
+	DefaultRoutes        ConfigProfile     `json:"default_routes,omitempty"`
+	SubscriptionURLs     []string          `json:"subscription_urls"`
+	ManualNodeURIs       []string          `json:"manual_node_uris"`
+	ActiveNodeID         string            `json:"active_node_id"`
+	ActiveNodeName       string            `json:"active_node_name"`
+	ActiveNodeSourceID   string            `json:"active_node_source_id,omitempty"`
+	RoutingMode          string            `json:"routing_mode"` // "proxy" | "config" | "direct"
+	Configs              []ConfigProfile   `json:"configs"`
+	ActiveConfigID       string            `json:"active_config_id"`
+	ConfSource           string            `json:"conf_source,omitempty"`    // legacy migration field
+	ConfRawCache         string            `json:"conf_raw_cache,omitempty"` // legacy migration field
+	ConfRefreshHours     int               `json:"conf_refresh_hours"`
+	SubRefreshHours      int               `json:"sub_refresh_hours"`
+	GeoRefreshHours      int               `json:"geo_refresh_hours"`
+	LogRetentionDays     int               `json:"log_retention_days"`
+	DefaultPingMode      string            `json:"default_ping_mode,omitempty"` // "connect" (default), "tcp", "icmp"
+	ProxyDNSServers      []string          `json:"proxy_dns_servers,omitempty"` // DNS servers used in global PROXY mode
+	AllowInsecureTLS     bool              `json:"allow_insecure_tls"`          // optional user opt-in to skip TLS cert verification globally (default false)
+	AutoStart            bool              `json:"auto_start"`
+	AutoConnect          bool              `json:"auto_connect"`
+	MinimizeToTray       bool              `json:"minimize_to_tray"`
+	AutoCheckUpdates     bool              `json:"auto_check_updates"`
+	UpdateCheckInterval  string            `json:"update_check_interval,omitempty"` // "daily" (default), "weekly", "monthly"
+	CountryMMDBURL       string            `json:"country_mmdb_url,omitempty"`
+	ASNMMDBURL           string            `json:"asn_mmdb_url,omitempty"`
+	Modules              []ModuleEntry     `json:"modules"`
+	SplitTunnelMode      string            `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelProcesses []string          `json:"split_tunnel_processes,omitempty"`
+	KillSwitchEnabled    bool              `json:"kill_switch_enabled"`
+	DebugMode            bool              `json:"debug_mode"`
+	Theme                string            `json:"theme"` // "light" (default), "dark", "system"
+	CollapsedGroups      []string          `json:"collapsed_groups,omitempty"`
+	ClashAPIAddr         string            `json:"clash_api_addr,omitempty"`
+
+	// An empty selection after explicit removal must not fall back to the first node.
+	NodeSelectionRequired bool `json:"node_selection_required,omitempty"`
 }
 
 // RuleSetCacheInfo reports cache status for a single RULE-SET URL in the UI.
@@ -113,6 +140,8 @@ type RuleSetCacheInfo struct {
 
 // ConfInspection gives the UI both the raw .conf text, custom rules, and parsed structure for editing.
 type ConfInspection struct {
+	Revision    string             `json:"revision,omitempty"`
+	Fallback    confparser.Policy  `json:"fallback_final,omitempty"`
 	ID          string             `json:"id"`
 	Name        string             `json:"name"`
 	Source      string             `json:"source"`
@@ -129,34 +158,48 @@ type ConfInspection struct {
 
 // Manager coordinates user settings, resource refresh, config compilation, and tunnel lifecycle.
 type Manager struct {
-	mu               sync.Mutex
-	dataDir          string
-	orch             *engine.Orchestrator
-	cache            *ruleset.CacheManager
-	cfg              UserConfig
-	nodes            []*subparser.Node
-	lastWarnings     []string
-	lastRefresh      time.Time
-	confRefreshStop  context.CancelFunc
-	confRefreshHours int
-	subRefreshStop   context.CancelFunc
-	subRefreshHours  int
-	geoRefreshStop   context.CancelFunc
-	geoRefreshHours  int
-	logCleanupStop   context.CancelFunc
-	logCleanupDays   int
-	updateInfo       UpdateInfo
-	updateLoopStop   context.CancelFunc
-	updateLoopKey    string
-	onThemeSync      func(theme string)
-	onStatusSync     func(st engine.StatusSnapshot, cfg UserConfig)
-	onAppExit        func()
-	androidMode      bool
-	androidHooks     *AndroidHooks
-	prefetching      bool
-	httpClient       *http.Client
-	clashAPISecret   string
-	configCorrupt    bool
+	// opMu serializes tunnel/selection changes and refresh publication. Never
+	// hold mu while waiting for opMu or the engine lock (see StartWithCommit).
+	opMu                sync.Mutex
+	backgroundRoutes    sync.Mutex
+	activePlanHash      string // protected by opMu, updated only after a successful start
+	geoUpdates          coalescer[ConfInspection]
+	geoFiles            coalescer[geoDownload]
+	storeMu             sync.Mutex
+	storeUsers          int
+	stopEpoch           uint64
+	sourcesVersion      uint64
+	uiSession           string
+	configRev, nodesRev uint64
+	refresh             *nodeRefresh
+	mu                  sync.Mutex
+	dataDir             string
+	orch                *engine.Orchestrator
+	cache               *ruleset.CacheManager
+	cfg                 UserConfig
+	nodes               []*subparser.Node
+	lastWarnings        []string
+	lastRefresh         time.Time
+	confRefreshStop     context.CancelFunc
+	confRefreshHours    int
+	subRefreshStop      context.CancelFunc
+	subRefreshHours     int
+	geoRefreshStop      context.CancelFunc
+	geoRefreshHours     int
+	logCleanupStop      context.CancelFunc
+	logCleanupDays      int
+	updateInfo          UpdateInfo
+	updateLoopStop      context.CancelFunc
+	updateLoopKey       string
+	onThemeSync         func(theme string)
+	onStatusSync        func(st engine.StatusSnapshot, cfg UserConfig)
+	onAppExit           func()
+	androidMode         bool
+	androidHooks        *AndroidHooks
+	prefetching         bool
+	httpClient          *http.Client
+	clashAPISecret      string
+	configCorrupt       bool
 }
 
 // ClashAPISecret returns the per-process random Bearer secret for sing-box's Clash API (M01).
@@ -181,14 +224,16 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 		orch:           orch,
 		cache:          ruleset.NewCacheManager(filepath.Join(dataDir, "rulesets")),
 		clashAPISecret: GenerateSessionToken(),
+		uiSession:      GenerateSessionToken()[:16],
 		cfg: UserConfig{
-			ClashAPIAddr:     "127.0.0.1:9090",
-			Theme:            "light",
-			RoutingMode:      string(compiler.RoutingModeProxy),
-			ConfRefreshHours: 24,
-			SubRefreshHours:  24,
-			GeoRefreshHours:  24,
-			LogRetentionDays: 7,
+			SourcePolicyVersion: 1,
+			ClashAPIAddr:        "127.0.0.1:9090",
+			Theme:               "light",
+			RoutingMode:         string(compiler.RoutingModeProxy),
+			ConfRefreshHours:    24,
+			SubRefreshHours:     24,
+			GeoRefreshHours:     24,
+			LogRetentionDays:    7,
 			DefaultPingMode:     "connect",
 			ProxyDNSServers:     append([]string{}, compiler.DefaultProxyDNSServers...),
 			AutoConnect:         true,
@@ -212,7 +257,9 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 	m.mu.Lock()
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
-	go m.prefetchUnloadedPresets()
+	if cfg := m.GetConfig(); len(cfg.Configs) > 0 || cfg.CountryMMDBURL != "" || cfg.ASNMMDBURL != "" {
+		go m.prefetchUnloadedPresets()
+	}
 	if m.needsSubscriptionGroupRefresh() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -246,9 +293,9 @@ func (m *Manager) prefetchUnloadedPresets() {
 			unloadedIDs = append(unloadedIDs, c.ID)
 		}
 	}
-	geoDir := filepath.Join(m.dataDir, "geoip")
-	needCountry := strings.TrimSpace(cfg.CountryMMDBURL) != "" && !fileExistsNonEmpty(filepath.Join(geoDir, "Country.mmdb"))
-	needASN := strings.TrimSpace(cfg.ASNMMDBURL) != "" && !fileExistsNonEmpty(filepath.Join(geoDir, "Country-asn.mmdb"))
+
+	needCountry := strings.TrimSpace(cfg.CountryMMDBURL) != "" && !fileExistsNonEmpty(m.databasePath(cfg, false))
+	needASN := strings.TrimSpace(cfg.ASNMMDBURL) != "" && !fileExistsNonEmpty(m.databasePath(cfg, true))
 	if len(unloadedIDs) == 0 && !needCountry && !needASN {
 		return
 	}
@@ -261,7 +308,7 @@ func (m *Manager) prefetchUnloadedPresets() {
 			m.orch.Logs().Ingest("WARN", "preset", fmt.Sprintf("prefetch config %s: %v", id, err))
 		}
 	}
-	if needCountry || needASN {
+	if (needCountry || needASN) && len(unloadedIDs) == 0 {
 		if warns := m.RefreshGeoDatabases(); len(warns) > 0 {
 			m.orch.Logs().Ingest("WARN", "preset", "prefetch geoip: "+strings.Join(warns, "; "))
 		}
@@ -297,10 +344,9 @@ func (m *Manager) SetExitCallback(fn func()) {
 func (m *Manager) notifyStatus() {
 	m.mu.Lock()
 	cb := m.onStatusSync
-	cfg := m.cfg
 	m.mu.Unlock()
 	if cb != nil {
-		cb(m.orch.Status(), cfg)
+		cb(m.orch.Status(), m.GetConfig())
 	}
 }
 
@@ -339,53 +385,6 @@ func (m *Manager) nodesCacheFilePath() string {
 	return filepath.Join(m.dataDir, "nodes_cache.json")
 }
 
-func (m *Manager) loadNodesCache() {
-	data, err := os.ReadFile(m.nodesCacheFilePath())
-	if err == nil && len(data) > 0 {
-		var cached []*subparser.Node
-		if json.Unmarshal(data, &cached) == nil && len(cached) > 0 {
-			for _, n := range cached {
-				if n == nil {
-					continue
-				}
-				g := strings.TrimSpace(n.Group)
-				if n.Protocol == subparser.ProtocolNaive || g == "Naive" || g == "Ручные серверы" {
-					n.Group = LocalConnectionsGroup
-				} else if g == "" {
-					n.Group = "Подписка"
-				}
-			}
-			m.mu.Lock()
-			m.nodes = cached
-			m.mu.Unlock()
-			return
-		}
-	}
-	// Fallback: parse any saved manual node URIs so they appear immediately without network fetch
-	cfg := m.GetConfig()
-	if len(cfg.ManualNodeURIs) == 0 {
-		return
-	}
-	var manual []*subparser.Node
-	seen := map[string]bool{}
-	for _, rawURI := range cfg.ManualNodeURIs {
-		rawURI = strings.TrimSpace(rawURI)
-		if rawURI == "" {
-			continue
-		}
-		if node, err := subparser.ParseNodeURI(rawURI); err == nil && !seen[node.ID] {
-			seen[node.ID] = true
-			node.Group = LocalConnectionsGroup
-			manual = append(manual, node)
-		}
-	}
-	if len(manual) > 0 {
-		m.mu.Lock()
-		m.nodes = manual
-		m.mu.Unlock()
-	}
-}
-
 // needsSubscriptionGroupRefresh returns true when cached subscription nodes come from an older
 // cache without per-subscription group names, so startup automatically splits them by subscription.
 func (m *Manager) needsSubscriptionGroupRefresh() bool {
@@ -406,31 +405,19 @@ func (m *Manager) needsSubscriptionGroupRefresh() bool {
 	subGroups := map[string]bool{}
 	hasGenericSub := false
 	for _, n := range nodes {
-		if n == nil || n.Group == LocalConnectionsGroup || n.Protocol == subparser.ProtocolNaive {
+		if n == nil || n.SourceID == manualSourceID {
 			continue
 		}
 		g := strings.TrimSpace(n.Group)
 		if g == "" || g == "Подписка" {
 			hasGenericSub = true
 		}
-		subGroups[g] = true
+		subGroups[n.SourceID] = true
 	}
 	if hasGenericSub {
 		return true
 	}
-	return subCount > 1 && len(subGroups) < subCount
-}
-
-func (m *Manager) saveNodesCacheLocked() {
-	data, err := json.MarshalIndent(m.nodes, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := m.nodesCacheFilePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, m.nodesCacheFilePath())
+	return len(subGroups) < subCount
 }
 
 func (m *Manager) configFilePath() string {
@@ -502,7 +489,7 @@ func (m *Manager) loadConfig() error {
 	}
 
 	// Seamless migration from legacy single ConfSource/ConfRawCache to multi-config list.
-	migrated := false
+	migrated := cfg.SourcePolicyVersion == 0
 	if len(cfg.Configs) == 0 && (strings.TrimSpace(cfg.ConfSource) != "" || strings.TrimSpace(cfg.ConfRawCache) != "") {
 		prof := ConfigProfile{
 			ID:          fmt.Sprintf("cfg-%d", time.Now().UnixNano()),
@@ -527,6 +514,16 @@ func (m *Manager) loadConfig() error {
 		}
 	}
 
+	if cfg.SourcePolicyVersion == 0 {
+		cfg.Databases = map[string]string{}
+		for _, asn := range []bool{false, true} {
+			_, name, key := databaseInfo(cfg, asn)
+			if fileExistsNonEmpty(filepath.Join(m.dataDir, "geoip", name)) {
+				cfg.Databases[name] = "legacy:" + key
+			}
+		}
+	}
+	migrateSources(&cfg)
 	m.cfg = cfg
 	if migrated {
 		_ = m.saveConfigLocked()
@@ -595,7 +592,30 @@ func normalizeProxyDNSServers(servers []string) []string {
 
 // SaveConfig persists user settings to disk while preserving multi-config profiles when omitted.
 func (m *Manager) SaveConfig(cfg UserConfig) error {
+	return m.SaveConfigContext(context.Background(), cfg)
+}
+func (m *Manager) SaveConfigContext(ctx context.Context, cfg UserConfig) error {
+	return m.saveConfig(ctx, cfg, nil, nil)
+}
+
+var errConfirmDisconnect = errors.New("Удаление текущего сервера отключит VPN. До выбора другого сервера автоподключение будет приостановлено. Продолжить?")
+
+// The UI must confirm removal of the exact connected node. CLI settings are
+// explicit and can also set the initial selection while disconnected.
+func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode *string, patch *settingsPatch) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	st := m.orch.Status()
 	m.mu.Lock()
+	if patch != nil {
+		cfg = cloneConfig(m.cfg)
+		if err := patch.apply(&cfg); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	} else {
+		cfg = cloneConfig(cfg)
+	}
 	if cfg.ClashAPIAddr == "" {
 		cfg.ClashAPIAddr = "127.0.0.1:9090"
 	} else if !isLoopbackHost(cfg.ClashAPIAddr) {
@@ -639,52 +659,104 @@ func (m *Manager) SaveConfig(cfg UserConfig) error {
 	if cfg.ActiveConfigID == "" {
 		cfg.ActiveConfigID = m.cfg.ActiveConfigID
 	}
-	if cfg.ActiveNodeID == "" && m.cfg.ActiveNodeID != "" {
-		cfg.ActiveNodeID = m.cfg.ActiveNodeID
-		if cfg.ActiveNodeName == "" {
-			cfg.ActiveNodeName = m.cfg.ActiveNodeName
+	if confirmedNode != nil {
+		// Omitted fields on a settings-only save leave the server editor alone.
+		// Explicit empty arrays mean the user removed all entries.
+		if cfg.SubscriptionURLs == nil {
+			cfg.SubscriptionURLs = m.cfg.SubscriptionURLs
 		}
-		if cfg.ActiveNodeSourceID == "" {
-			cfg.ActiveNodeSourceID = m.cfg.ActiveNodeSourceID
+		if cfg.ManualNodeURIs == nil {
+			cfg.ManualNodeURIs = m.cfg.ManualNodeURIs
 		}
+	}
+	if confirmedNode != nil || st.State == engine.StateConnected {
+		// Selection is changed only by the dedicated operations. A stale
+		// settings form must not write back a superseded server or profile.
+		cfg.Configs, cfg.ActiveConfigID, cfg.RoutingMode = m.cfg.Configs, m.cfg.ActiveConfigID, m.cfg.RoutingMode
+		cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID
+	} else if cfg.ActiveNodeID == "" && cfg.ActiveNodeName == "" {
+		cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID
 	} else if cfg.ActiveNodeID != "" {
-		for _, n := range m.nodes {
-			if n != nil && n.ID == cfg.ActiveNodeID {
-				cfg.ActiveNodeSourceID = n.SourceID
-				if cfg.ActiveNodeName == "" {
-					cfg.ActiveNodeName = n.Name
-				}
-				break
-			}
+		if n := selectNode(m.nodes, cfg.ActiveNodeID, "", cfg.ActiveNodeSourceID); n != nil {
+			cfg.chooseNode(n)
+		}
+	} else if cfg.ActiveNodeName != m.cfg.ActiveNodeName {
+		cfg.ActiveNodeSourceID = ""
+	}
+	cfg.DefaultRoutes = m.cfg.DefaultRoutes
+	cfg.Databases = maps.Clone(m.cfg.Databases)
+	if confirmedNode != nil {
+		cfg.CountryMMDBURL, cfg.ASNMMDBURL = m.cfg.CountryMMDBURL, m.cfg.ASNMMDBURL
+		cfg.Modules = m.cfg.Modules
+	}
+	a := accessFor(ctx, m.cfg)
+	urls := append(slices.Clone(cfg.SubscriptionURLs), cfg.CountryMMDBURL, cfg.ASNMMDBURL)
+	for _, mod := range cfg.Modules {
+		urls = append(urls, mod.Source)
+	}
+	if err := a.check("", urls...); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	cfg.SourcePolicyVersion = 1
+	cfg.HTTPApproved = a.approved
+	cfg.NodeSelectionRequired = m.cfg.NodeSelectionRequired && cfg.ActiveNodeID == "" && cfg.ActiveNodeName == ""
+	sourcesChanged := !slices.Equal(cfg.SubscriptionURLs, m.cfg.SubscriptionURLs) || !slices.Equal(cfg.ManualNodeURIs, m.cfg.ManualNodeURIs)
+	var retained []*subparser.Node
+	disconnect := false
+	if sourcesChanged {
+		sources := configuredSources(cfg)
+		retained = sources.retained(m.nodes)
+		disconnect = st.State == engine.StateConnected && sources.removed(st.ActiveNodeID, st.ActiveNodeSourceID)
+		if disconnect && confirmedNode != nil && *confirmedNode != st.ActiveNodeID {
+			*confirmedNode = st.ActiveNodeID
+			m.mu.Unlock()
+			return errConfirmDisconnect
+		}
+		if disconnect || sources.removed(cfg.ActiveNodeID, cfg.ActiveNodeSourceID) ||
+			(len(sources.subscriptions) == 0 && len(sources.manual) == 0 && (cfg.ActiveNodeID != "" || cfg.ActiveNodeName != "")) {
+			cfg.clearNode()
 		}
 	}
 	if cfg.CollapsedGroups == nil {
 		cfg.CollapsedGroups = m.cfg.CollapsedGroups
 	}
-	autoStartChanged := cfg.AutoStart != m.cfg.AutoStart
-	m.mu.Unlock()
-
-	// Only apply HKCU\...\Run autostart directly when NOT running as SYSTEM Windows Service
-	// (when running as Windows Service, the user-session UI proxy applies HKCU autostart).
-	if autoStartChanged && !IsRunningAsWindowsService() {
-		if err := ApplyAutoStart(cfg.AutoStart); err != nil {
-			return err
+	prev, corrupt := m.cfg, m.configCorrupt
+	cb := m.onThemeSync
+	m.cfg, m.configCorrupt = cfg, false
+	if err := m.saveConfigLocked(); err != nil {
+		m.cfg, m.configCorrupt = prev, corrupt
+		m.mu.Unlock()
+		return err
+	}
+	var err error
+	// HKCU changes follow persistence. In service mode the UI proxy owns HKCU.
+	if cfg.AutoStart != prev.AutoStart && !IsRunningAsWindowsService() {
+		if startErr := ApplyAutoStart(cfg.AutoStart); startErr != nil {
+			err = fmt.Errorf("настройки сохранены, ошибка автозапуска: %w", startErr)
 		}
 	}
-
-	m.mu.Lock()
-	themeChanged := cfg.Theme != m.cfg.Theme
-	cb := m.onThemeSync
-	m.cfg = cfg
-	m.configCorrupt = false
-	err := m.saveConfigLocked()
+	if sourcesChanged {
+		m.sourcesVersion++
+		m.nodes = retained
+		m.nodesRev++
+		m.lastWarnings = nil
+		if cacheErr := m.saveNodesCacheLocked(); cacheErr != nil {
+			err = errors.Join(err, fmt.Errorf("настройки сохранены, ошибка записи кэша серверов: %w", cacheErr))
+		}
+	}
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
 
-	if themeChanged && cb != nil {
+	if disconnect {
+		_, stopErr := m.stopLocked()
+		err = errors.Join(err, stopErr)
+	} else {
+		m.notifyStatus()
+	}
+	if cfg.Theme != prev.Theme && cb != nil {
 		cb(cfg.Theme)
 	}
-	m.notifyStatus()
 	return err
 }
 
@@ -700,23 +772,35 @@ func (m *Manager) saveConfigLocked() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.configFilePath())
+	if err := os.Rename(tmp, m.configFilePath()); err != nil {
+		return err
+	}
+	m.configRev++
+	return nil
 }
 
 // GetConfig returns a copy of the current UserConfig.
 func (m *Manager) GetConfig() UserConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cp := m.cfg
-	if m.cfg.Configs != nil {
-		cp.Configs = make([]ConfigProfile, len(m.cfg.Configs))
-		copy(cp.Configs, m.cfg.Configs)
+	return cloneConfig(m.cfg)
+}
+
+func cloneConfig(cfg UserConfig) UserConfig {
+	cfg.Configs = slices.Clone(cfg.Configs)
+	for i := range cfg.Configs {
+		cfg.Configs[i] = cloneProfile(cfg.Configs[i])
 	}
-	if m.cfg.CollapsedGroups != nil {
-		cp.CollapsedGroups = make([]string, len(m.cfg.CollapsedGroups))
-		copy(cp.CollapsedGroups, m.cfg.CollapsedGroups)
-	}
-	return cp
+	cfg.DefaultRoutes = cloneProfile(cfg.DefaultRoutes)
+	cfg.HTTPApproved = maps.Clone(cfg.HTTPApproved)
+	cfg.Databases = maps.Clone(cfg.Databases)
+	cfg.SubscriptionURLs = slices.Clone(cfg.SubscriptionURLs)
+	cfg.ManualNodeURIs = slices.Clone(cfg.ManualNodeURIs)
+	cfg.CollapsedGroups = slices.Clone(cfg.CollapsedGroups)
+	cfg.ProxyDNSServers = slices.Clone(cfg.ProxyDNSServers)
+	cfg.SplitTunnelProcesses = slices.Clone(cfg.SplitTunnelProcesses)
+	cfg.Modules = slices.Clone(cfg.Modules)
+	return cfg
 }
 
 // SetCollapsedGroups persists the user's collapsed server group names without touching other settings.
@@ -731,8 +815,12 @@ func (m *Manager) SetCollapsedGroups(groups []string) error {
 		}
 	}
 	m.mu.Lock()
+	prev := m.cfg.CollapsedGroups
 	m.cfg.CollapsedGroups = clean
 	err := m.saveConfigLocked()
+	if err != nil {
+		m.cfg.CollapsedGroups = prev
+	}
 	m.mu.Unlock()
 	return err
 }
@@ -747,214 +835,102 @@ func (m *Manager) SetRoutingMode(ctx context.Context, mode string) (engine.Statu
 		return m.orch.Status(), fmt.Errorf("неизвестный режим маршрутизации: %s", mode)
 	}
 
-	m.mu.Lock()
-	m.cfg.RoutingMode = norm
-	err := m.saveConfigLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return m.orch.Status(), err
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	cfg := m.GetConfig()
+	if cfg.RoutingMode == norm {
+		return m.orch.Status(), nil
 	}
-
-	st := m.orch.Status()
-	if st.State == engine.StateConnected {
-		m.orch.Logs().Ingest("INFO", "service", "routing mode changed to "+strings.ToUpper(norm)+", reloading tunnel")
-		return m.Start(ctx)
-	}
-	m.notifyStatus()
-	return st, nil
+	cfg.RoutingMode = norm
+	return m.applySelectionLocked(ctx, cfg, true)
 }
 
-// AddConfigProfile creates a new config profile (from URL or empty/raw text), caches its resources, and persists it.
-func (m *Manager) AddConfigProfile(ctx context.Context, name, source, raw string) (ConfigProfile, ConfInspection, error) {
-	source = strings.TrimSpace(source)
-	name = strings.TrimSpace(name)
-	if name == "" {
-		name = deriveConfigName(source)
+// SelectNode switches directly from the current node to a validated candidate.
+// Never persist the candidate before its tunnel has actually started.
+func (m *Manager) SelectNode(ctx context.Context, id string) (engine.StatusSnapshot, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	cfg := m.GetConfig()
+	st := m.orch.Status()
+	node := selectNode(m.Nodes(), id, "", "")
+	if id == "" || node == nil {
+		return st, errors.New("сервер недоступен, обновите список")
 	}
+	if st.State == engine.StateConnected && st.ActiveNodeID == id && st.ActiveNodeSourceID == node.SourceID && cfg.ActiveNodeID == id {
+		return st, nil
+	}
+	cfg.chooseNode(node)
+	return m.applySelectionLocked(ctx, cfg, true)
+}
 
-	if source != "" && strings.TrimSpace(raw) == "" {
-		fetched, err := fetchTextSource(ctx, source)
-		if err != nil {
-			return ConfigProfile{}, ConfInspection{}, fmt.Errorf("не удалось загрузить конфиг (%s): %w", engine.RedactSecrets(source), err)
-		}
-		raw = fetched
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("loaded config %q from %s (%d bytes)", name, engine.RedactSecrets(source), len(fetched)))
+func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, reload bool) (engine.StatusSnapshot, error) {
+	st := m.orch.Status()
+	if reload && st.State == engine.StateConnected {
+		return m.startLocked(ctx, cfg)
 	}
-	if strings.TrimSpace(raw) == "" {
-		raw = "[General]\nmtu = 1420\ndns-server = https://1.1.1.1/dns-query\nfallback-dns-server = 1.1.1.1\n\n[Rule]\nFINAL,DIRECT\n"
-	}
-	parsedConf, err := confparser.Parse(raw, name)
-	if err != nil {
-		return ConfigProfile{}, ConfInspection{}, fmt.Errorf("ошибка синтаксиса .conf: %w", err)
-	}
-	if len(parsedConf.Rules) == 0 && parsedConf.Final == nil {
-		return ConfigProfile{}, ConfInspection{}, errors.New("файл конфига не содержит ни одного правила или директивы FINAL")
-	}
+	err := m.commitSelection(cfg)
+	m.notifyStatus()
+	return st, err
+}
 
-	prof := ConfigProfile{
-		ID:          fmt.Sprintf("cfg-%d", time.Now().UnixNano()),
-		Name:        name,
-		Source:      source,
-		RawCache:    raw,
-		LastUpdated: time.Now().Format("02.01.2006 15:04"),
-	}
+// opMu serializes route and node changes. Preserve unrelated UI settings.
+func (m *Manager) commitSelection(cfg UserConfig) error {
+	return m.commitRoutes(cfg, true)
+}
 
+func (m *Manager) commitRoutes(cfg UserConfig, selection bool) error {
 	m.mu.Lock()
-	m.cfg.Configs = append(m.cfg.Configs, prof)
-	if m.cfg.ActiveConfigID == "" {
-		m.cfg.ActiveConfigID = prof.ID
+	defer m.mu.Unlock()
+	prev := m.cfg
+	if !selection {
+		cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = prev.ActiveNodeID, prev.ActiveNodeName, prev.ActiveNodeSourceID
+		cfg.NodeSelectionRequired, cfg.RoutingMode = prev.NodeSelectionRequired, prev.RoutingMode
 	}
-	err = m.saveConfigLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return ConfigProfile{}, ConfInspection{}, err
+	if prev.ActiveNodeID == cfg.ActiveNodeID && prev.ActiveNodeName == cfg.ActiveNodeName &&
+		prev.ActiveNodeSourceID == cfg.ActiveNodeSourceID && prev.NodeSelectionRequired == cfg.NodeSelectionRequired &&
+		prev.RoutingMode == cfg.RoutingMode && prev.ActiveConfigID == cfg.ActiveConfigID && sameRoutes(prev, cfg) {
+		return nil
 	}
-
-	warnings := m.refreshProfileRuleSets(prof)
-	insp := m.InspectConfByID(prof.ID)
-	insp.Warnings = append(insp.Warnings, warnings...)
-	return prof, insp, nil
+	m.cfg.Configs, m.cfg.Modules, m.cfg.DefaultRoutes = cfg.Configs, cfg.Modules, cfg.DefaultRoutes
+	m.cfg.Databases, m.cfg.HTTPApproved = cfg.Databases, cfg.HTTPApproved
+	m.cfg.CountryMMDBURL, m.cfg.ASNMMDBURL = cfg.CountryMMDBURL, cfg.ASNMMDBURL
+	m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID = cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID
+	m.cfg.NodeSelectionRequired = cfg.NodeSelectionRequired
+	m.cfg.RoutingMode, m.cfg.ActiveConfigID = cfg.RoutingMode, cfg.ActiveConfigID
+	if err := m.saveConfigLocked(); err != nil {
+		m.cfg = prev
+		return err
+	}
+	return nil
 }
 
 // SelectConfigProfile switches the active config profile and reloads the tunnel if connected in CONFIG mode.
 func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.StatusSnapshot, error) {
-	m.mu.Lock()
-	found := false
-	var chosenName string
-	for _, c := range m.cfg.Configs {
-		if c.ID == id {
-			found = true
-			chosenName = c.Name
-			break
-		}
-	}
-	if !found {
-		m.mu.Unlock()
-		return m.orch.Status(), errors.New("конфиг не найден")
-	}
-	m.cfg.ActiveConfigID = id
-	routingMode := m.cfg.RoutingMode
-	err := m.saveConfigLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return m.orch.Status(), err
-	}
-
-	st := m.orch.Status()
-	if st.State == engine.StateConnected && routingMode == string(compiler.RoutingModeConfig) {
-		m.orch.Logs().Ingest("INFO", "service", fmt.Sprintf("active config switched to %q, reloading tunnel", chosenName))
-		return m.Start(ctx)
-	}
-	m.notifyStatus()
-	return st, nil
-}
-
-// UpdateConfigProfile saves edits to a specific config profile (name, source, raw text, custom rules)
-// and downloads any newly added RULE-SETs into local cache.
-func (m *Manager) UpdateConfigProfile(ctx context.Context, updated ConfigProfile) (ConfInspection, error) {
-	if strings.TrimSpace(updated.ID) == "" {
-		return ConfInspection{}, errors.New("config id is required")
-	}
-	if strings.TrimSpace(updated.RawCache) != "" {
-		if _, err := confparser.Parse(updated.RawCache, updated.Name); err != nil {
-			return ConfInspection{}, fmt.Errorf("ошибка синтаксиса .conf: %w", err)
-		}
-	}
-	if strings.TrimSpace(updated.Name) == "" {
-		updated.Name = deriveConfigName(updated.Source)
-	}
-	updated.LastUpdated = time.Now().Format("02.01.2006 15:04")
-
-	m.mu.Lock()
-	idx := -1
-	for i := range m.cfg.Configs {
-		if m.cfg.Configs[i].ID == updated.ID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return ConfInspection{}, errors.New("конфиг не найден")
-	}
-	if strings.TrimSpace(updated.RawCache) == "" {
-		updated.RawCache = m.cfg.Configs[idx].RawCache
-	}
-	m.cfg.Configs[idx] = updated
-	err := m.saveConfigLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return ConfInspection{}, err
-	}
-
-	warnings := m.refreshProfileRuleSets(updated)
-	insp := m.InspectConfByID(updated.ID)
-	insp.Warnings = append(insp.Warnings, warnings...)
-	return insp, nil
-}
-
-// RefreshConfigProfile re-downloads a config from its Source URL (preserving CustomRules!) and refreshes RULE-SETs.
-func (m *Manager) RefreshConfigProfile(ctx context.Context, id string) (ConfInspection, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	cfg := m.GetConfig()
-	if id == "" {
-		id = cfg.ActiveConfigID
-	}
-	var prof *ConfigProfile
-	for i := range cfg.Configs {
-		if cfg.Configs[i].ID == id {
-			c := cfg.Configs[i]
-			prof = &c
-			break
+	for _, c := range cfg.Configs {
+		if c.ID == id {
+			cfg.ActiveConfigID = id
+			return m.applySelectionLocked(ctx, cfg, cfg.RoutingMode == string(compiler.RoutingModeConfig))
 		}
 	}
-	if prof == nil {
-		return ConfInspection{}, errors.New("конфиг не найден")
-	}
-
-	if src := strings.TrimSpace(prof.Source); src != "" {
-		fetched, err := fetchTextSource(ctx, src)
-		if err != nil {
-			return m.InspectConfByID(prof.ID), fmt.Errorf("не удалось загрузить .conf (%s): %w", engine.RedactSecrets(src), err)
-		}
-		parsedConf, err := confparser.Parse(fetched, prof.Name)
-		if err != nil {
-			return m.InspectConfByID(prof.ID), fmt.Errorf("ошибка парсинга .conf: %w", err)
-		}
-		if len(parsedConf.Rules) == 0 && parsedConf.Final == nil {
-			return m.InspectConfByID(prof.ID), errors.New("обновлённый .conf не содержит правил или FINAL; предыдущая версия сохранена")
-		}
-		prof.RawCache = fetched
-		prof.LastUpdated = time.Now().Format("02.01.2006 15:04")
-
-		m.mu.Lock()
-		for i := range m.cfg.Configs {
-			if m.cfg.Configs[i].ID == prof.ID {
-				m.cfg.Configs[i].RawCache = fetched
-				m.cfg.Configs[i].LastUpdated = prof.LastUpdated
-				break
-			}
-		}
-		_ = m.saveConfigLocked()
-		m.mu.Unlock()
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("refreshed config %q from %s (%d bytes)", prof.Name, engine.RedactSecrets(src), len(fetched)))
-	}
-
-	warnings := m.refreshProfileRuleSets(*prof)
-	m.mu.Lock()
-	m.lastWarnings = warnings
-	m.lastRefresh = time.Now().UTC()
-	m.mu.Unlock()
-
-	insp := m.InspectConfByID(prof.ID)
-	insp.Warnings = append(insp.Warnings, warnings...)
-	return insp, nil
+	return m.orch.Status(), errors.New("конфиг не найден")
 }
 
 // DeleteConfigProfile deletes a saved config profile.
 func (m *Manager) DeleteConfigProfile(id string) error {
+	defer m.closeStore("")
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	st := m.orch.Status()
+	if st.State == engine.StateConnected && st.ActiveConfigID == id {
+		return errors.New("перед удалением активного конфига выберите другой конфиг или отключите VPN")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	prev := m.cfg
 	next := make([]ConfigProfile, 0, len(m.cfg.Configs))
 	for _, c := range m.cfg.Configs {
 		if c.ID != id {
@@ -969,76 +945,19 @@ func (m *Manager) DeleteConfigProfile(id string) error {
 			m.cfg.ActiveConfigID = ""
 		}
 	}
-	return m.saveConfigLocked()
+	if err := m.saveConfigLocked(); err != nil {
+		m.cfg = prev
+		return err
+	}
+	return nil
 }
 
-func (m *Manager) refreshProfileRuleSets(prof ConfigProfile) []string {
-	var warnings []string
-	seen := map[string]bool{}
-	var urls []string
-
-	for _, cr := range prof.CustomRules {
-		if cr.Enabled && strings.EqualFold(cr.Type, "RULE-SET") {
-			u := strings.TrimSpace(cr.Value)
-			if u != "" && !seen[u] {
-				seen[u] = true
-				urls = append(urls, u)
-			}
-		}
-	}
-	if strings.TrimSpace(prof.RawCache) != "" {
-		if parsed, err := confparser.Parse(prof.RawCache, prof.Name); err == nil {
-			merged := confparser.Merge(parsed, nil)
-			for _, u := range merged.RuleSetURLs {
-				if u != "" && !seen[u] {
-					seen[u] = true
-					urls = append(urls, u)
-				}
-			}
-		}
-	}
-
-	for _, rsURL := range urls {
-		_, stats, _, err := m.cache.Refresh(rsURL, false)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("RULE-SET %s: %v", rsURL, err))
-			m.orch.Logs().Ingest("WARN", "updater", fmt.Sprintf("rule-set refresh failed %s: %v", rsURL, err))
-		} else {
-			m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("cached rule-set %s (%d rules)", rsURL, stats.Total()))
-		}
-	}
-	return warnings
-}
-
-// RefreshGeoDatabases downloads Country.mmdb and Country-asn.mmdb if URLs are set.
-func (m *Manager) RefreshGeoDatabases() []string {
-	cfg := m.GetConfig()
-	var warnings []string
-	if u := strings.TrimSpace(cfg.CountryMMDBURL); u != "" {
-		dst := filepath.Join(m.dataDir, "geoip", "Country.mmdb")
-		if _, err := m.cache.RefreshMMDB(u, dst, false); err != nil {
-			warnings = append(warnings, fmt.Sprintf("Country.mmdb: %v", err))
-		} else {
-			m.orch.Logs().Ingest("INFO", "updater", "downloaded GeoLite2 Country.mmdb")
-		}
-	}
-	if u := strings.TrimSpace(cfg.ASNMMDBURL); u != "" {
-		dst := filepath.Join(m.dataDir, "geoip", "Country-asn.mmdb")
-		if _, err := m.cache.RefreshMMDB(u, dst, false); err != nil {
-			warnings = append(warnings, fmt.Sprintf("Country-asn.mmdb: %v", err))
-		} else {
-			m.orch.Logs().Ingest("INFO", "updater", "downloaded GeoLite2 Country-asn.mmdb")
-		}
-	}
-	return warnings
-}
-
-// Status returns the current engine status and warnings.
 func (m *Manager) Status() (engine.StatusSnapshot, []string, time.Time) {
+	st := m.orch.Status()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := append([]string{}, m.lastWarnings...)
-	return m.orch.Status(), w, m.lastRefresh
+	return st, w, m.lastRefresh
 }
 
 // Logs returns the latest categorized Proxy, DNS, and System logs.
@@ -1061,7 +980,7 @@ func (m *Manager) DataDir() string {
 	return m.dataDir
 }
 
-// Nodes returns the currently loaded proxy nodes.
+// Nodes returns a new slice of read-only nodes. Published nodes are never mutated.
 func (m *Manager) Nodes() []*subparser.Node {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1078,6 +997,10 @@ func (m *Manager) PingNodes(ctx context.Context, mode pinger.Mode) []pinger.Resu
 
 // PingNodesByIDs tests either all loaded nodes (when nodeIDs is empty) or only the specified node IDs.
 func (m *Manager) PingNodesByIDs(ctx context.Context, mode pinger.Mode, nodeIDs []string) []pinger.Result {
+	return pinger.PingAll(ctx, m.pingTargets(nodeIDs), mode, 6)
+}
+
+func (m *Manager) pingTargets(nodeIDs []string) []*subparser.Node {
 	nodes := m.Nodes()
 	if len(nodeIDs) > 0 {
 		wanted := make(map[string]bool, len(nodeIDs))
@@ -1095,7 +1018,7 @@ func (m *Manager) PingNodesByIDs(ctx context.Context, mode pinger.Mode, nodeIDs 
 		}
 		nodes = filtered
 	}
-	return pinger.PingAll(ctx, nodes, mode, 6)
+	return nodes
 }
 
 // InspectConf returns the currently active config profile inspection.
@@ -1105,18 +1028,36 @@ func (m *Manager) InspectConf() ConfInspection {
 
 // InspectConfByID inspects a specific config profile (or the active one if id is empty).
 func (m *Manager) InspectConfByID(id string) ConfInspection {
-	cfg := m.GetConfig()
+	return m.inspectConf(m.GetConfig(), id)
+}
+
+// uiSnapshot reuses the same settings for the profile inspection and UI.
+// Only profile headers are edited in place. Nested slices and node lists
+// are replaced wholesale and remain read-only during JSON encoding.
+func (m *Manager) uiSnapshot() (UserConfig, []*subparser.Node) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.uiConfigLocked(), m.nodes
+}
+func (m *Manager) uiConfigLocked() UserConfig {
+	cfg := m.cfg
+	cfg.Configs = slices.Clone(cfg.Configs)
+	for i := range cfg.Configs {
+		p := &cfg.Configs[i]
+		p.CanRestore = p.Previous != nil
+		p.Pending, p.Previous = nil, nil
+	}
+	return cfg
+}
+
+func (m *Manager) inspectConf(cfg UserConfig, id string) ConfInspection {
 	if id == "" {
 		id = cfg.ActiveConfigID
 	}
 
 	insp := ConfInspection{}
-	if _, err := os.Stat(filepath.Join(m.dataDir, "geoip", "Country.mmdb")); err == nil {
-		insp.CountryDB = true
-	}
-	if _, err := os.Stat(filepath.Join(m.dataDir, "geoip", "Country-asn.mmdb")); err == nil {
-		insp.ASNDB = true
-	}
+	insp.CountryDB = fileExistsNonEmpty(m.databasePath(cfg, false))
+	insp.ASNDB = fileExistsNonEmpty(m.databasePath(cfg, true))
 
 	var prof *ConfigProfile
 	for i := range cfg.Configs {
@@ -1135,11 +1076,14 @@ func (m *Manager) InspectConfByID(id string) ConfInspection {
 	}
 
 	insp.ID = prof.ID
+	insp.Revision = prof.Revision
 	insp.Name = prof.Name
 	insp.Source = prof.Source
 	insp.Raw = prof.RawCache
 	insp.CustomRules = prof.CustomRules
 	insp.LastUpdated = prof.LastUpdated
+	insp.Fallback = prof.Fallback
+	insp.Warnings = append(slices.Clone(prof.Diagnostics), prof.Advisories...)
 	insp.Loaded = strings.TrimSpace(prof.RawCache) != "" || len(prof.CustomRules) > 0
 
 	seen := map[string]bool{}
@@ -1149,7 +1093,7 @@ func (m *Manager) InspectConfByID(id string) ConfInspection {
 		}
 		seen[rsURL] = true
 		info := RuleSetCacheInfo{URL: rsURL}
-		if st, err := os.Stat(m.cache.PathForURL(rsURL)); err == nil {
+		if st, err := os.Stat(m.listPath(*prof, rsURL)); err == nil {
 			info.Cached = true
 			info.SizeBytes = st.Size()
 		}
@@ -1168,7 +1112,9 @@ func (m *Manager) InspectConfByID(id string) ConfInspection {
 			insp.Warnings = append(insp.Warnings, err.Error())
 		} else {
 			insp.Parsed = parsed
-			insp.Warnings = append(insp.Warnings, parsed.Warnings...)
+			if prof.Diagnostics == nil && prof.Advisories == nil {
+				insp.Warnings = append(insp.Warnings, parsed.Warnings...)
+			}
 			for _, r := range parsed.Rules {
 				if r.Type == confparser.RuleRuleSet {
 					addRS(r.Value)
@@ -1181,58 +1127,84 @@ func (m *Manager) InspectConfByID(id string) ConfInspection {
 
 // SaveRawConf validates and saves manually edited .conf content into the active config profile.
 func (m *Manager) SaveRawConf(raw string) (ConfInspection, error) {
+	return m.saveRawConf(context.Background(), raw)
+}
+func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, error) {
 	cfg := m.GetConfig()
 	if cfg.ActiveConfigID == "" {
-		_, insp, err := m.AddConfigProfile(context.Background(), "Мой конфиг", "", raw)
+		_, insp, err := m.AddConfigProfile(ctx, "Мой конфиг", "", raw)
 		return insp, err
 	}
 	for _, c := range cfg.Configs {
 		if c.ID == cfg.ActiveConfigID {
 			c.RawCache = raw
-			return m.UpdateConfigProfile(context.Background(), c)
+			return m.UpdateConfigProfile(ctx, c)
 		}
 	}
-	_, insp, err := m.AddConfigProfile(context.Background(), "Мой конфиг", "", raw)
+	_, insp, err := m.AddConfigProfile(ctx, "Мой конфиг", "", raw)
 	return insp, err
 }
 
-// RefreshConfAndResources refreshes the active config profile and GeoLite2 databases.
-func (m *Manager) RefreshConfAndResources(ctx context.Context) (ConfInspection, error) {
-	geoWarns := m.RefreshGeoDatabases()
-	cfg := m.GetConfig()
-	if cfg.ActiveConfigID != "" {
-		insp, err := m.RefreshConfigProfile(ctx, cfg.ActiveConfigID)
-		insp.Warnings = append(insp.Warnings, geoWarns...)
-		return insp, err
-	}
-	insp := m.InspectConf()
-	insp.Warnings = append(insp.Warnings, geoWarns...)
-	return insp, nil
+// A node refresh publishes only if the selected sources are unchanged.
+type nodeRefresh struct {
+	version  uint64
+	done     chan struct{}
+	nodes    []*subparser.Node
+	warnings []string
+	err      error
 }
 
-// RefreshNodes downloads all configured SubscriptionURLs and parses ManualNodeURIs.
-// Per-subscription cached nodes are preserved on transient HTTP/network failures (H10).
+// RefreshNodes shares a fetch among simultaneous callers for the same sources.
+// No manager lock is held during network I/O. A save invalidates older fetches.
 func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string, error) {
-	cfg := m.GetConfig()
-	prevNodes := m.Nodes()
+	m.mu.Lock()
+	call := m.refresh
+	if call != nil && call.version == m.sourcesVersion {
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-call.done:
+			return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
+		}
+	}
+	call = &nodeRefresh{version: m.sourcesVersion, done: make(chan struct{})}
+	m.refresh = call
+	cfg := UserConfig{SubscriptionURLs: m.cfg.SubscriptionURLs, ManualNodeURIs: m.cfg.ManualNodeURIs, HTTPApproved: m.cfg.HTTPApproved}
+	prevNodes := m.nodes
+	m.mu.Unlock()
+
+	call.nodes, call.warnings, call.err = m.refreshNodes(ctx, cfg, prevNodes, call.version)
+	m.mu.Lock()
+	if m.refresh == call {
+		m.refresh = nil
+	}
+	close(call.done)
+	m.mu.Unlock()
+	return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
+}
+
+func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []*subparser.Node, version uint64) ([]*subparser.Node, []string, error) {
 	prevBySource := map[string][]*subparser.Node{}
 	for _, n := range prevNodes {
-		if n == nil || n.SourceID == "" {
+		if n == nil || n.SourceID == "" || n.SourceID == manualSourceID {
 			continue
 		}
 		prevBySource[n.SourceID] = append(prevBySource[n.SourceID], n)
 	}
 
 	var (
-		allNodes []*subparser.Node
+		allNodes = make([]*subparser.Node, 0, len(prevNodes))
 		warnings []string
-		seenID   = map[string]bool{}
+		seenID   = make(map[string]bool, len(prevNodes))
 	)
 
-	client := m.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	access := accessFor(ctx, cfg)
+	if err := access.check("", cfg.SubscriptionURLs...); err != nil {
+		return nil, nil, err
 	}
+	client := access.client(m.httpClient)
+	var denied *sourceConsent
 	type fetchedSub struct {
 		sourceID string
 		baseName string
@@ -1242,6 +1214,9 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 	baseTotals := map[string]int{}
 	subIndex := 0
 	for _, subURL := range cfg.SubscriptionURLs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		subURL = strings.TrimSpace(subURL)
 		if subURL == "" {
 			continue
@@ -1269,7 +1244,12 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
 		resp, err := client.Do(req)
 		if err != nil {
-			preserveCached(fmt.Sprintf("fetch subscription %s: %v", safeURL, err))
+			err = safeDownloadError(err)
+			var consent *sourceConsent
+			if errors.As(err, &consent) {
+				denied = consent
+			}
+			preserveCached(fmt.Sprintf("Подписка %d. %v", subIndex, err))
 			continue
 		}
 		const maxSubBytes = 8 << 20
@@ -1283,7 +1263,7 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 			preserveCached(fmt.Sprintf("subscription %s exceeds size limit", safeURL))
 			continue
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode != http.StatusOK {
 			preserveCached(fmt.Sprintf("subscription %s returned HTTP %d", safeURL, resp.StatusCode))
 			continue
 		}
@@ -1311,6 +1291,11 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		for _, n := range item.nodes {
 			if !seenID[n.ID] {
 				seenID[n.ID] = true
+				// Cached nodes may still be in use by /api/state, ping or the compiler.
+				if n.SourceID != "" {
+					copied := *n
+					n = &copied
+				}
 				n.SourceID = item.sourceID
 				if n.Protocol == subparser.ProtocolNaive {
 					n.Group = LocalConnectionsGroup
@@ -1322,85 +1307,142 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 		}
 	}
 
-	for _, rawURI := range cfg.ManualNodeURIs {
-		rawURI = strings.TrimSpace(rawURI)
-		if rawURI == "" {
-			continue
-		}
-		node, err := subparser.ParseNodeURI(rawURI)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("manual node skipped: %v", err))
-			continue
-		}
+	sources := configuredSources(cfg)
+	warnings = append(warnings, sources.warnings...)
+	for _, node := range sources.manual {
 		if !seenID[node.ID] {
-			seenID[node.ID] = true
-			node.SourceID = manualSourceID
-			node.Group = LocalConnectionsGroup
 			allNodes = append(allNodes, node)
 		}
 	}
 
-	if len(allNodes) == 0 {
-		m.mu.Lock()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	if m.sourcesVersion != version {
+		m.mu.Unlock()
+		return nil, nil, errors.New("список источников изменился, результат обновления отменён")
+	}
+	if !maps.Equal(access.approved, cfg.HTTPApproved) {
+		old := m.cfg.HTTPApproved
+		m.cfg.HTTPApproved = maps.Clone(old)
+		if m.cfg.HTTPApproved == nil {
+			m.cfg.HTTPApproved = map[string]string{}
+		}
+		maps.Copy(m.cfg.HTTPApproved, access.approved)
+		if err := m.saveConfigLocked(); err != nil {
+			m.cfg.HTTPApproved = old
+			m.mu.Unlock()
+			return nil, nil, err
+		}
+	}
+	if denied != nil {
 		m.lastWarnings = warnings
 		m.mu.Unlock()
-		return nil, warnings, errors.New("нет доступных серверов (добавьте ссылку на подписку или ручной узел)")
+		return nil, warnings, denied
 	}
-
-	m.mu.Lock()
-	m.nodes = allNodes
+	if len(allNodes) == 0 && (len(sources.subscriptions) > 0 || len(warnings) > 0) {
+		m.lastWarnings = warnings
+		m.mu.Unlock()
+		return nil, warnings, errors.New("нет доступных серверов (обновите подписку или проверьте ручные узлы)")
+	}
+	var err error
+	if !reflect.DeepEqual(m.nodes, allNodes) {
+		m.nodes = allNodes
+		m.nodesRev++
+	}
 	m.lastWarnings = warnings
 	// Keep the user's last selected node pinned within the SAME source (H10).
 	if m.cfg.ActiveNodeID != "" || m.cfg.ActiveNodeName != "" {
 		if matched := selectNode(allNodes, m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID); matched != nil {
 			if matched.ID != m.cfg.ActiveNodeID || matched.Name != m.cfg.ActiveNodeName || matched.SourceID != m.cfg.ActiveNodeSourceID {
-				m.cfg.ActiveNodeID = matched.ID
-				m.cfg.ActiveNodeName = matched.Name
-				m.cfg.ActiveNodeSourceID = matched.SourceID
-				_ = m.saveConfigLocked()
+				prev := m.cfg
+				m.cfg.chooseNode(matched)
+				if err = m.saveConfigLocked(); err != nil {
+					m.cfg = prev
+				}
 			}
 		}
 	}
-	m.saveNodesCacheLocked()
+	err = errors.Join(err, m.saveNodesCacheLocked())
 	m.mu.Unlock()
 	m.notifyStatus()
-
-	return allNodes, warnings, nil
+	return allNodes, warnings, err
 }
 
 // Start connects the VPN using the selected RoutingMode ("proxy" / "config" / "direct")
 // and cached .conf / RULE-SET / MMDB resources.
 func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
-	cfg := m.GetConfig()
-
-	nodes := m.Nodes()
-	if len(nodes) == 0 {
-		var err error
-		nodes, _, err = m.RefreshNodes(ctx)
-		if err != nil {
+	m.opMu.Lock()
+	if st := m.orch.Status(); st.State == engine.StateConnected {
+		m.opMu.Unlock()
+		return st, nil
+	}
+	m.mu.Lock()
+	needsNodes := len(m.nodes) == 0 && !m.cfg.NodeSelectionRequired
+	m.mu.Unlock()
+	if needsNodes {
+		epoch := m.stopEpoch
+		m.opMu.Unlock()
+		if _, _, err := m.RefreshNodes(ctx); err != nil {
 			return m.orch.Status(), err
 		}
+		m.opMu.Lock()
+		if epoch != m.stopEpoch {
+			m.opMu.Unlock()
+			return m.orch.Status(), context.Canceled
+		}
 	}
+	defer m.opMu.Unlock()
+	if st := m.orch.Status(); st.State == engine.StateConnected {
+		return st, nil
+	}
+	return m.startLocked(ctx, m.GetConfig())
+}
 
-	activeNode := selectNode(nodes, cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
+func (m *Manager) startLocked(ctx context.Context, cfg UserConfig) (engine.StatusSnapshot, error) {
+	defer m.notifyStatus()
+	if cfg.NodeSelectionRequired {
+		return m.orch.Status(), errors.New("выберите сервер для подключения")
+	}
+	activeNode := selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
 	if activeNode == nil {
 		return m.orch.Status(), errors.New("выбранный сервер недоступен (обновите подписку или выберите другой сервер)")
 	}
-	// Persist the selected node and its source so restarts and updates never silently switch operator (H10).
-	if activeNode.ID != cfg.ActiveNodeID || activeNode.Name != cfg.ActiveNodeName || activeNode.SourceID != cfg.ActiveNodeSourceID {
-		m.mu.Lock()
-		m.cfg.ActiveNodeID = activeNode.ID
-		m.cfg.ActiveNodeName = activeNode.Name
-		m.cfg.ActiveNodeSourceID = activeNode.SourceID
-		_ = m.saveConfigLocked()
-		m.mu.Unlock()
+	cfg.chooseNode(activeNode)
+	var compileInput compiler.CompileInput
+	var planHash string
+	var warnings []string
+	if !strings.EqualFold(cfg.RoutingMode, "proxy") && !strings.EqualFold(cfg.RoutingMode, "direct") {
+		b, err := m.beginBuild(&cfg, accessFor(ctx, cfg))
+		if err != nil {
+			return m.orch.Status(), err
+		}
+		defer b.close()
+		p := activeProfile(&cfg)
+		before := m.previousFinal(*p, cfg.Modules)
+		compileInput, err = b.prepare(p, activeNode)
+		if err != nil {
+			return m.orch.Status(), err
+		}
+		if before != "" && before != p.EffectiveFinal {
+			return m.orch.Status(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
+		}
+		warnings = b.warnings
+		planHash = b.planHash
+	} else {
+		compileInput = m.baseInput(cfg, activeNode)
+		plan, err := compiler.Compile(compileInput)
+		if err != nil {
+			return m.orch.Status(), err
+		}
+		warnings = plan.Warnings
 	}
-
-	compileInput, warnings, err := m.prepareCompileInput(ctx, cfg, activeNode)
-	if err != nil {
-		return m.orch.Status(), err
-	}
-
+	return m.activate(ctx, cfg, compileInput, warnings, planHash)
+}
+func (m *Manager) activate(ctx context.Context, cfg UserConfig, compileInput compiler.CompileInput, warnings []string, planHash string) (engine.StatusSnapshot, error) {
 	m.mu.Lock()
 	hooks := m.androidHooks
 	m.mu.Unlock()
@@ -1416,29 +1458,37 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 		ksEnable = false
 	}
 
-	st, err := m.orch.Start(ctx, compileInput, ksEnable)
+	cfg.RoutingMode = string(compileInput.RoutingMode)
+	if compileInput.RoutingMode == compiler.RoutingModeConfig {
+		cfg.ActiveConfigID = compileInput.ConfigID
+		activeProfile(&cfg).Started = true
+	}
+	st, err := m.orch.StartWithCommit(ctx, compileInput, ksEnable, func() error {
+		return m.commitSelection(cfg)
+	})
 	if err != nil {
-		if hooks != nil && hooks.AfterStop != nil {
+		if st.State != engine.StateConnected && hooks != nil && hooks.AfterStop != nil {
 			hooks.AfterStop()
 		}
-		m.notifyStatus()
 		return st, err
 	}
 
+	m.activePlanHash = planHash
 	m.mu.Lock()
 	m.lastWarnings = warnings
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
 
-	m.notifyStatus()
 	log.Printf("[neeo] connected node=%q protocol=%s mode=%s xray_bridge=%v debug=%v warnings=%d",
-		st.ActiveNodeName, activeNode.Protocol, cfg.RoutingMode, st.XrayBridgeActive, cfg.DebugMode, len(warnings))
+		st.ActiveNodeName, compileInput.ActiveNode.Protocol, cfg.RoutingMode, st.XrayBridgeActive, cfg.DebugMode, len(warnings))
 	return st, nil
 }
 
 // AutoConnectIfEnabled starts the VPN tunnel on app launch if auto_connect is enabled,
 // the tunnel is currently disconnected, and at least one server node is already available.
 func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	corrupt := m.configCorrupt
 	m.mu.Unlock()
@@ -1446,7 +1496,7 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	cfg := m.GetConfig()
-	if !cfg.AutoConnect {
+	if !cfg.AutoConnect || cfg.NodeSelectionRequired {
 		return false, nil
 	}
 	st := m.orch.Status()
@@ -1457,12 +1507,19 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	m.orch.Logs().Ingest("INFO", "service", "auto-connecting to last selected server on launch")
-	_, err := m.Start(ctx)
+	_, err := m.startLocked(ctx, cfg)
 	return true, err
 }
 
 // Stop disconnects the tunnel cleanly.
 func (m *Manager) Stop() (engine.StatusSnapshot, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.stopLocked()
+}
+
+func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
+	m.stopEpoch++
 	st, err := m.orch.Stop()
 	m.mu.Lock()
 	hooks := m.androidHooks
@@ -1472,6 +1529,18 @@ func (m *Manager) Stop() (engine.StatusSnapshot, error) {
 	}
 	m.notifyStatus()
 	return st, err
+}
+
+// Both timers default to 24 h. Avoid downloading two snapshots that race
+// to publish the same profile. This lock never blocks a user operation.
+func (m *Manager) scheduledRoutes(ctx context.Context, op routeEdit) error {
+	m.backgroundRoutes.Lock()
+	defer m.backgroundRoutes.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := m.changeRoutes(ctx, op)
+	return err
 }
 
 func (m *Manager) syncSchedulersLocked() {
@@ -1494,17 +1563,11 @@ func (m *Manager) syncSchedulersLocked() {
 						return
 					case <-ticker.C:
 						m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("periodic config refresh triggered (every %dh)", h))
-						if _, err := m.RefreshConfAndResources(loopCtx); err != nil {
+						if err := m.scheduledRoutes(loopCtx, routeEdit{refresh: true}); err != nil {
 							m.orch.Logs().Ingest("WARN", "updater", "periodic config refresh failed: "+err.Error())
 							continue
 						}
-						st := m.orch.Status()
-						cfg := m.GetConfig()
-						if st.State == engine.StateConnected && strings.EqualFold(cfg.RoutingMode, string(compiler.RoutingModeConfig)) {
-							if _, err := m.Start(loopCtx); err != nil {
-								m.orch.Logs().Ingest("WARN", "updater", "hot reload after config refresh failed: "+err.Error())
-							}
-						}
+
 					}
 				}
 			}()
@@ -1560,17 +1623,10 @@ func (m *Manager) syncSchedulersLocked() {
 						return
 					case <-ticker.C:
 						m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("periodic GeoLite2 refresh triggered (every %dh)", h))
-						warns := m.RefreshGeoDatabases()
-						if len(warns) > 0 {
-							m.orch.Logs().Ingest("WARN", "updater", "periodic GeoLite2 refresh warnings: "+strings.Join(warns, "; "))
+						if err := m.scheduledRoutes(loopCtx, routeEdit{geo: true}); err != nil {
+							m.orch.Logs().Ingest("WARN", "updater", "periodic GeoLite2 refresh: "+err.Error())
 						}
-						st := m.orch.Status()
-						cfg := m.GetConfig()
-						if st.State == engine.StateConnected && strings.EqualFold(cfg.RoutingMode, string(compiler.RoutingModeConfig)) {
-							if _, err := m.Start(loopCtx); err != nil {
-								m.orch.Logs().Ingest("WARN", "updater", "hot reload after GeoLite2 refresh failed: "+err.Error())
-							}
-						}
+
 					}
 				}
 			}()
@@ -1669,35 +1725,7 @@ func (m *Manager) pruneOldLogs(days int) {
 	}
 }
 
-func customRulesToParserRules(custom []CustomRuleEntry) []confparser.Rule {
-	var out []confparser.Rule
-	for _, cr := range custom {
-		if !cr.Enabled {
-			continue
-		}
-		val := strings.TrimSpace(cr.Value)
-		if val == "" {
-			continue
-		}
-		t := confparser.RuleType(strings.ToUpper(strings.TrimSpace(cr.Type)))
-		pol := confparser.Policy(strings.ToUpper(strings.TrimSpace(cr.Policy)))
-		if pol != confparser.PolicyDIRECT && pol != confparser.PolicyREJECT {
-			pol = confparser.PolicyPROXY
-		}
-		out = append(out, confparser.Rule{
-			Type:      t,
-			Value:     val,
-			Policy:    pol,
-			NoResolve: cr.NoResolve,
-			Source:    "config-override",
-		})
-	}
-	return out
-}
-
-func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activeNode *subparser.Node) (compiler.CompileInput, []string, error) {
-	var warnings []string
-
+func (m *Manager) baseInput(cfg UserConfig, activeNode *subparser.Node) compiler.CompileInput {
 	mode := compiler.RoutingMode(strings.ToLower(strings.TrimSpace(cfg.RoutingMode)))
 	if mode != compiler.RoutingModeProxy && mode != compiler.RoutingModeDirect && mode != compiler.RoutingModeConfig {
 		mode = compiler.RoutingModeConfig
@@ -1720,208 +1748,23 @@ func (m *Manager) prepareCompileInput(ctx context.Context, cfg UserConfig, activ
 		sysDNS = strings.TrimSpace(hooks.GetSystemDNS())
 	}
 
-	// If mode is PROXY or DIRECT, bypass .conf & modules completely!
-	if mode == compiler.RoutingModeProxy || mode == compiler.RoutingModeDirect {
-		return compiler.CompileInput{
-			ActiveNode:      activeNode,
-			RoutingMode:      mode,
-			Merged:           &confparser.MergedConfig{BaseName: string(mode)},
-			ProxyDNSServers:  cfg.ProxyDNSServers,
-			AllowInsecureTLS: cfg.AllowInsecureTLS,
-			ClashAPIAddr:     cfg.ClashAPIAddr,
-			ClashAPISecret:   m.clashAPISecret,
-			CacheFilePath:    filepath.Join(m.dataDir, "cache.db"),
-			DebugMode:       true,
-			AndroidMode:     isAndroid,
-			SystemDNSServer: sysDNS,
-			SplitTunnel: compiler.SplitTunnelConfig{
-				Mode:         splitMode,
-				ProcessNames: cfg.SplitTunnelProcesses,
-			},
-		}, warnings, nil
-	}
-
-	// CONFIG mode: locate the active ConfigProfile
-	var activeProf *ConfigProfile
-	for i := range cfg.Configs {
-		if cfg.Configs[i].ID == cfg.ActiveConfigID {
-			c := cfg.Configs[i]
-			activeProf = &c
-			break
-		}
-	}
-	if activeProf == nil && len(cfg.Configs) > 0 {
-		c := cfg.Configs[0]
-		activeProf = &c
-	}
-
-	baseRaw := "[General]\nmtu = 1420\n[Rule]\nFINAL,PROXY\n"
-	baseName := "Без конфига (Весь трафик)"
-	var customRules []confparser.Rule
-
-	if activeProf != nil {
-		baseName = activeProf.Name
-		customRules = customRulesToParserRules(activeProf.CustomRules)
-		if strings.TrimSpace(activeProf.RawCache) != "" {
-			baseRaw = activeProf.RawCache
-		} else if strings.TrimSpace(activeProf.Source) != "" {
-			fetched, err := fetchTextSource(ctx, activeProf.Source)
-			if err != nil {
-				return compiler.CompileInput{}, warnings, fmt.Errorf("не удалось загрузить .conf %s: %w", activeProf.Source, err)
-			}
-			baseRaw = fetched
-			m.mu.Lock()
-			for i := range m.cfg.Configs {
-				if m.cfg.Configs[i].ID == activeProf.ID {
-					m.cfg.Configs[i].RawCache = fetched
-					m.cfg.Configs[i].LastUpdated = time.Now().Format("02.01.2006 15:04")
-					break
-				}
-			}
-			_ = m.saveConfigLocked()
-			m.mu.Unlock()
-		}
-	}
-
-	baseCfg, err := confparser.Parse(baseRaw, "base")
-	if err != nil {
-		return compiler.CompileInput{}, warnings, fmt.Errorf("ошибка парсинга .conf: %w", err)
-	}
-	baseCfg.Name = baseName
-	// Prepend per-config custom rules (from visual RULE-SET/Rules constructor) before base .conf rules.
-	if len(customRules) > 0 {
-		baseCfg.Rules = append(customRules, baseCfg.Rules...)
-	}
-
-	// 2. Parse enabled Additional Modules (highest priority override)
-	var modules []*confparser.Module
-	for _, mod := range cfg.Modules {
-		if !mod.Enabled {
-			continue
-		}
-		content := mod.Content
-		if strings.TrimSpace(content) == "" && strings.TrimSpace(mod.Source) != "" {
-			if fetched, err := fetchTextSource(ctx, mod.Source); err == nil {
-				content = fetched
-			} else {
-				warnings = append(warnings, fmt.Sprintf("модуль %q не загружен: %v", mod.Name, err))
-				continue
-			}
-		}
-		parsed, err := confparser.Parse(content, "module:"+mod.Name)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("ошибка модуля %q: %v", mod.Name, err))
-			continue
-		}
-		modules = append(modules, &confparser.Module{
-			ID:       mod.ID,
-			Name:     mod.Name,
-			Enabled:  true,
-			Priority: mod.Priority,
-			Config:   parsed,
-		})
-	}
-
-	merged := confparser.Merge(baseCfg, modules)
-	warnings = append(warnings, merged.Warnings...)
-
-	// 3. Use cached RULE-SETs; only download if missing from disk cache.
-	ruleSetPaths := make(map[string]string, len(merged.RuleSetURLs))
-	for _, rsURL := range merged.RuleSetURLs {
-		cachedPath := m.cache.PathForURL(rsURL)
-		if _, err := os.Stat(cachedPath); err == nil {
-			ruleSetPaths[rsURL] = cachedPath
-			continue
-		}
-		p, stats, _, err := m.cache.Refresh(rsURL, false)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("RULE-SET пропущен (%s): %v", rsURL, err))
-			continue
-		}
-		m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("cached rule-set %s (%d rules)", rsURL, stats.Total()))
-		ruleSetPaths[rsURL] = p
-	}
-
-	// 4. Prepare GeoIP (Country.mmdb) & ASN (Country-asn.mmdb) rule-sets
-	geoIPPaths := map[string]string{}
-	asnPaths := map[string]string{}
-	var wantedCountries, wantedASNs []string
-	seenCC, seenASN := map[string]bool{}, map[string]bool{}
-	for _, r := range merged.Rules {
-		switch r.Type {
-		case confparser.RuleGeoIP:
-			cc := strings.ToUpper(strings.TrimSpace(r.Value))
-			if cc != "" && !seenCC[cc] {
-				seenCC[cc] = true
-				wantedCountries = append(wantedCountries, cc)
-			}
-		case confparser.RuleIPASN:
-			asn := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(r.Value)), "AS")
-			if asn != "" && !seenASN[asn] {
-				seenASN[asn] = true
-				wantedASNs = append(wantedASNs, asn)
-			}
-		}
-	}
-
-	if len(wantedCountries) > 0 {
-		mmdbPath := filepath.Join(m.dataDir, "geoip", "Country.mmdb")
-		if _, err := os.Stat(mmdbPath); err != nil && strings.TrimSpace(cfg.CountryMMDBURL) != "" {
-			if _, err := m.cache.RefreshMMDB(cfg.CountryMMDBURL, mmdbPath, false); err != nil {
-				warnings = append(warnings, fmt.Sprintf("Country.mmdb: %v", err))
-			}
-		}
-		if _, err := os.Stat(mmdbPath); err == nil {
-			extracted, err := ruleset.ExtractCountriesFromMMDB(mmdbPath, wantedCountries, filepath.Join(m.dataDir, "geoip"))
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("extract Country.mmdb: %v", err))
-			} else {
-				geoIPPaths = extracted
-			}
-		} else {
-			warnings = append(warnings, "В конфиге есть GEOIP-правила, но база Country.mmdb не загружена")
-		}
-	}
-
-	if len(wantedASNs) > 0 {
-		asnPath := filepath.Join(m.dataDir, "geoip", "Country-asn.mmdb")
-		if _, err := os.Stat(asnPath); err != nil && strings.TrimSpace(cfg.ASNMMDBURL) != "" {
-			if _, err := m.cache.RefreshMMDB(cfg.ASNMMDBURL, asnPath, false); err != nil {
-				warnings = append(warnings, fmt.Sprintf("Country-asn.mmdb: %v", err))
-			}
-		}
-		if _, err := os.Stat(asnPath); err == nil {
-			extracted, err := ruleset.ExtractASNsFromMMDB(asnPath, wantedASNs, filepath.Join(m.dataDir, "geoip"))
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("extract Country-asn.mmdb: %v", err))
-			} else {
-				asnPaths = extracted
-			}
-		} else {
-			warnings = append(warnings, "В конфиге есть IP-ASN правила, но база Country-asn.mmdb не загружена")
-		}
-	}
-
 	return compiler.CompileInput{
-		ActiveNode:        activeNode,
-		RoutingMode:       mode,
-		Merged:            merged,
-		AllowInsecureTLS:  cfg.AllowInsecureTLS,
-		RuleSetPaths:      ruleSetPaths,
-		GeoIPRuleSetPaths: geoIPPaths,
-		ASNRuleSetPaths:   asnPaths,
-		ClashAPIAddr:      cfg.ClashAPIAddr,
-		ClashAPISecret:    m.clashAPISecret,
-		StrictRuleSets:    mode == compiler.RoutingModeConfig,
-		CacheFilePath:     filepath.Join(m.dataDir, "cache.db"),
-		DebugMode:         true,
-		AndroidMode:       isAndroid,
-		SystemDNSServer:   sysDNS,
+		ActiveNode:       activeNode,
+		RoutingMode:      mode,
+		Merged:           &confparser.MergedConfig{BaseName: string(mode)},
+		ProxyDNSServers:  cfg.ProxyDNSServers,
+		AllowInsecureTLS: cfg.AllowInsecureTLS,
+		ClashAPIAddr:     cfg.ClashAPIAddr,
+		ClashAPISecret:   m.clashAPISecret,
+		CacheFilePath:    filepath.Join(m.dataDir, "cache.db"),
+		DebugMode:        true,
+		AndroidMode:      isAndroid,
+		SystemDNSServer:  sysDNS,
 		SplitTunnel: compiler.SplitTunnelConfig{
 			Mode:         splitMode,
 			ProcessNames: cfg.SplitTunnelProcesses,
 		},
-	}, warnings, nil
+	}
 }
 
 // selectNode resolves the active node while respecting SourceID boundaries (H10) so a transient
@@ -1967,25 +1810,25 @@ func selectNode(nodes []*subparser.Node, id, name, sourceID string) *subparser.N
 	return nil
 }
 
-func fetchTextSource(ctx context.Context, src string) (string, error) {
-	if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
-		return "", errors.New("разрешены только HTTP/HTTPS URL; для локального файла загрузите его содержимое")
-	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
-	if err != nil {
+func (a *downloadAccess) fetchTextSource(src string) (string, error) {
+	if err := a.check("", src); err != nil {
 		return "", err
+	}
+	client := a.client(nil)
+	req, err := http.NewRequestWithContext(a.ctx, http.MethodGet, src, nil)
+	if err != nil {
+		return "", errors.New("неверный адрес источника")
 	}
 	req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", safeDownloadError(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	const maxTextBytes = 8 << 20
+
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxTextBytes+1))
 	if err != nil {
 		return "", err
@@ -1998,7 +1841,7 @@ func fetchTextSource(ctx context.Context, src string) (string, error) {
 		return "", errors.New("получен пустой ответ")
 	}
 	head := strings.ToLower(trimmed[:min(len(trimmed), 256)])
-	if strings.HasPrefix(head, "<!doctype html") || strings.HasPrefix(head, "<html") {
+	if strings.HasPrefix(strings.TrimPrefix(head, "\uFEFF"), "<") || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		return "", errors.New("получена HTML-страница вместо конфигурации")
 	}
 	return string(b), nil

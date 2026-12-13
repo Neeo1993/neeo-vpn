@@ -1,0 +1,177 @@
+"""Build test APKs or produce a verified, locally signed GitHub release. Never uploads."""
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "installer/windows/assets"
+ANDROID = ROOT / "android"
+DIST = ROOT / "dist"
+APK = "neeo-vpn-android-arm64.apk"
+SETUP = "neeo-vpn-setup.exe"
+# Wintun 0.14.1 bin/amd64, cronet-go/lib/windows_amd64 @2767273ce7ab (core/go.sum).
+DLLS = {
+    "wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+    "libcronet.dll": "605af9efeb8daeab3926f6c3f34e0f075edf31645e2952be2e2a5dca13a97fc2",
+}
+CERT = "734f6200e5d5e05653f71679ee7192c28b191d4558836f619845b7a4b4360257"
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_dlls():
+    for name, expected in DLLS.items():
+        require(digest(ASSETS/name) == expected, "Не совпадает SHA-256 " + name)
+
+
+def verify_gradle():
+    wrapper = ANDROID / "gradle/wrapper"
+    require(digest(wrapper/"gradle-wrapper.jar") ==
+            "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8",
+            "Не совпадает SHA-256 Gradle Wrapper")
+    props = (wrapper/"gradle-wrapper.properties").read_text().splitlines()
+    require([s for s in props if s.startswith("distributionSha256Sum")] ==
+            ["distributionSha256Sum=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6"],
+            "Неверная контрольная сумма Gradle 8.11.1")
+
+
+def version_info():
+    gradle = (ANDROID/"app/build.gradle.kts").read_text()
+    version = re.search(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', gradle)[1]
+    code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle)[1])
+    major, minor, patch = map(int, version.split("."))
+    require(minor < 100 and patch < 100 and code == major*10000 + minor*100 + patch,
+            "versionCode не соответствует versionName")
+    for path, pattern in [
+        ("core/pkg/runner/runner.go", r'const AppVersion\s*=\s*"([^"]+)"'),
+        ("core/pkg/runner/webui.go", r'>(?:v)(\d+\.\d+\.\d+)<'),
+        ("installer/windows/main_windows.go", r'(?:appVersion\s*=\s*"|>v)(\d+\.\d+\.\d+)'),
+        ("installer/windows/uninstaller/main_windows.go", r'appVersion\s*=\s*"([^"]+)"'),
+    ]:
+        require(set(re.findall(pattern, (ROOT/path).read_text())) == {version},
+                "Проверьте версию в " + path)
+    return version, code
+
+
+def check_apk(path, version, code, release):
+    home = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT") or Path.home()/"Library/Android/sdk"
+    tools = Path(home)/"build-tools"/"35.0.0"
+    certs = subprocess.check_output([tools/"apksigner","verify","--print-certs",path], text=True)
+    metadata = subprocess.check_output([tools/"aapt","dump","badging",path], text=True)
+    require(f"package: name='com.neeovpn.android' versionCode='{code}' versionName='{version}'" in metadata
+            and "native-code: 'arm64-v8a'" in metadata, "Неверная версия, архитектура или пакет APK")
+    if release:
+        require("application-debuggable" not in metadata and
+                re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)",certs) == [CERT],
+                "APK не подписан эталонным релизным сертификатом")
+
+
+def check_bundle(folder, version, code):
+    names = {APK, SETUP, "update-manifest.json", "update-manifest.sig"}
+    require({f.name for f in folder.iterdir()} == names and
+            all(f.is_file() and not f.is_symlink() for f in folder.iterdir()), "Неверный комплект релиза")
+    subprocess.run(["go","run","./cmd/release","verify",version,folder],cwd=ROOT/"core",check=True)
+    check_apk(folder/APK, version, code, True)
+
+
+def build_android(work, release):
+    # Isolate all Gradle outputs from previous builds and cloud-backed app/build.
+    init = work/"build.gradle"
+    init.write_text("""gradle.beforeProject { p ->
+        p.layout.buildDirectory.set(new File(System.getenv('NEEO_BUILD_ROOT'), p.name))
+    }""")
+    variant = "release" if release else "debug"
+    tasks = ["assembleRelease","testReleaseUnitTest","lintRelease"] if release else ["assembleDebug","testDebugUnitTest"]
+    subprocess.run(["./gradlew","--no-watch-fs","--project-cache-dir",work/"cache","-I",init,*tasks],
+                   cwd=ANDROID, env=dict(os.environ, NEEO_BUILD_ROOT=str(work)), check=True)
+    apk = work/"app/outputs/apk"/variant/f"app-{variant}.apk"
+    with zipfile.ZipFile(apk) as z:
+        lib = "arm64-v8a/libneeocore.so"
+        require(z.read("lib/"+lib) == (ANDROID/"app/src/main/jniLibs"/lib).read_bytes(),
+                "В APK попала другая версия ядра")
+    return apk
+
+
+def build(release, folder, version, code):
+    verify_dlls()
+    verify_gradle()
+    require(not folder.exists(), f"{folder} уже существует. Сохраните комплект или выберите другой NEEO_RELEASE_DIR.")
+    keys = [Path(os.environ.get("NEEO_UPDATE_KEY", Path.home()/".config/neeo-vpn/keys/updates.pem")).resolve()]
+    if os.getenv("NEEO_SECOND_UPDATE_KEY"):
+        keys.append(Path(os.environ["NEEO_SECOND_UPDATE_KEY"]).resolve())
+    if release:
+        for key in keys:
+            require(key.is_file() and ROOT not in key.parents, "Нужен приватный ключ обновлений вне репозитория")
+    folder.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="neeo-build-") as tmp, \
+            tempfile.TemporaryDirectory(dir=folder.parent,prefix=".neeo-package-") as stage:
+        work = Path(tmp)
+        bundle = Path(stage)/"files"
+        bundle.mkdir()
+        def run(*cmd):
+            subprocess.run(cmd, cwd=ROOT, check=True)
+        run("make","test-core")
+        run("go","-C","installer/windows","test",".")
+        subprocess.run(["go","vet","./..."],cwd=ROOT/"installer/windows",check=True,
+                       env=dict(os.environ, GOOS="windows",GOARCH="amd64",CGO_ENABLED="0"))
+        run("make","build-installer-windows",f"DIST_DIR={work}")
+        setup = (work/SETUP).read_bytes()
+        keys_blob = (ROOT / "core/pkg/release/keys.txt").read_bytes()
+        require(keys_blob in (work/"neeo-vpn.exe").read_bytes(), "Неверные ключи обновления Windows")
+        for name, src in [("neeo-vpn.exe",work), ("uninstall.exe",work), *[(d,ASSETS) for d in DLLS]]:
+            packed = (ASSETS/(name+".gz")).read_bytes()
+            require(packed in setup and gzip.decompress(packed) == (src/name).read_bytes(),
+                    "Установщик содержит другой компонент: " + name)
+        verify_dlls()
+        run("make","build-android-core")
+        apk = build_android(work, release)
+        check_apk(apk, version, code, release)
+        with zipfile.ZipFile(apk) as z:
+            require(keys_blob in z.read("lib/arm64-v8a/libneeocore.so"), "Неверные ключи обновления Android")
+        if release:
+            shutil.copyfile(work/SETUP, bundle/SETUP)
+            shutil.copyfile(apk, bundle/APK)
+            run("go","-C","core","run","./cmd/release","sign",version,bundle,*keys)
+            check_bundle(bundle,version,code)
+        else:
+            shutil.copyfile(work/SETUP,bundle/"neeo-vpn-setup-test.exe")
+            shutil.copyfile(apk,bundle/"neeo-vpn-android-arm64-debug.apk")
+        bundle.rename(folder)
+    print("Готово:", folder)
+
+
+if __name__ == "__main__":
+    if sys.platform == "darwin" and not os.getenv("JAVA_HOME"):
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            jdk = Path(prefix)/"opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
+            if (jdk/"bin/java").is_file():
+                os.environ["JAVA_HOME"] = str(jdk)
+                break
+    action = sys.argv[1]
+    if action == "dlls":
+        verify_dlls()
+    elif action == "gradle":
+        verify_gradle()
+    else:
+        version, code = version_info()
+        out = Path(os.getenv("NEEO_RELEASE_DIR", DIST/("test" if action=="test" else "release")/version)).resolve()
+        if action == "verify":
+            check_bundle(out,version,code)
+        elif action in ("build","test"):
+            build(action=="build",out,version,code)
+        else:
+            raise SystemExit("build | verify | test | dlls | gradle")

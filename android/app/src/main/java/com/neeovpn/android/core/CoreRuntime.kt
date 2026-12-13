@@ -21,11 +21,9 @@ import com.neeovpn.android.service.NeeoVpnService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -36,11 +34,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     }
 
     @Volatile
-    var uiUrl: String = ""
-        private set
-
-    @Volatile
-    var apiToken: String = ""
+    internal var uiSession: UiSession? = null
         private set
 
     @Volatile
@@ -80,43 +74,30 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     fun maybeAutoConnectOnLaunch() {
         if (autoConnectChecked) return
         autoConnectChecked = true
-        val url = uiUrl
-        if (url.isEmpty()) return
+        val session = uiSession ?: return
         // Only auto-connect without prompting if Android VPN consent was already granted earlier.
         if (VpnService.prepare(appContext) != null) return
         if (NeeoCoreBridge.nativeIsRunning()) return
         Thread {
             try {
-                val conn = (URL("$url/api/auto-connect").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 20000
-                    if (apiToken.isNotEmpty()) {
-                        setRequestProperty("X-Neeo-Token", apiToken)
-                    }
-                }
-                conn.responseCode
-                conn.disconnect()
+                session.autoConnect()
             } catch (e: Throwable) {
                 Log.w(TAG, "auto-connect on launch failed", e)
             }
         }.start()
     }
 
-    fun ensureStarted(): String {
-        if (uiUrl.isNotEmpty()) return uiUrl
+    internal fun ensureStarted(): UiSession {
+        uiSession?.let { return it }
         synchronized(startLock) {
-            if (uiUrl.isNotEmpty()) return uiUrl
+            uiSession?.let { return it }
             val dataDir = File(appContext.filesDir, "data")
             dataDir.mkdirs()
             val res = NeeoCoreBridge.nativeStartCore(dataDir.absolutePath, this)
             if (res.startsWith("ERROR:")) {
                 throw IllegalStateException(res.removePrefix("ERROR:"))
             }
-            val parts = res.split("|", limit = 2)
-            uiUrl = parts[0]
-            apiToken = if (parts.size > 1) parts[1] else ""
-            return uiUrl
+            return UiSession.fromNative(res).also { uiSession = it }
         }
     }
 
