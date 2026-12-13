@@ -13,27 +13,30 @@
 ### Возможности
 
 - **Поддержка современных протоколов**:
-  - `VLESS` (Vision, REALITY, XHTTP + ECH)
+  - `VLESS` (Vision, REALITY, XHTTP + ECH, `fm`/`finalmask`, `vcn`/`pcs`)
   - `Hysteria2`, `TUIC`, `NaiveProxy`, `VMess`, `Trojan`, `Shadowsocks`
+  - Импорт подписок в форматах Base64, plain-text и JSON-массивов `Xray-core`.
   - WireGuard пока не поддерживается. При импорте смешанной подписки клиент пропустит такие узлы и покажет предупреждение.
 - **Управление подписками и серверами**:
-  - Импорт подписок по ссылке (Base64 и plain-text, поддержка заголовков `Profile-Title` и `Content-Disposition`).
+  - Импорт подписок по ссылке (поддержка заголовков `Profile-Title` и `Content-Disposition`), индивидуальное добавление, точечное обновление отдельной подписки и удаление источников.
   - Ручное добавление серверов по URI.
   - Группировка серверов по подпискам и отдельная группа **«Локальные подключения»** для ручных узлов и NaiveProxy, с возможностью сворачивания групп.
-  - Проверка задержки (пинг) тремя методами (**TCP**, **ICMP**, **CONNECT**) — для всех серверов, отдельной группы или конкретного узла.
+  - Потоковая проверка задержки (пинг) тремя методами (**CONNECT** по умолчанию, **TCP**, **ICMP**) — для всех серверов, отдельной группы или конкретного узла, с цветовой шкалой (`≤ 180 мс` — зелёный, `181–350 мс` — оранжевый, `> 350 мс` — красный).
   - Кэширование списка узлов и автоматическое подключение к выбранному серверу при запуске.
 - **Гибкая маршрутизация и профили конфигов**:
-  - Три режима работы: **PROXY** (весь трафик через VPN), **CONFIG** (маршрутизация по правилам) и **DIRECT** (прямое подключение).
-  - Поддержка профилей конфигов `.conf` (формат Shadowrocket / Surge) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым конфигом.
+  - Три режима работы: **PROXY** (весь трафик через VPN с настраиваемым Proxy DNS), **CONFIG** (маршрутизация по правилам) и **DIRECT** (прямое подключение).
+  - Поддержка профилей конфигов `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым конфигом.
   - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и прямой текстовый редактор профиля.
-  - Поддержка баз GeoLite2 (`Country.mmdb`, `Country-asn.mmdb`) и раздельного туннелирования (Split Tunneling).
-  - Настраиваемое автообновление подписок, конфигов и баз GeoLite2.
-- **Диагностика и приватность**:
+  - Поддержка баз GeoLite2 (`Country.mmdb`, `Country-asn.mmdb`), защита от тихого изменения `FINAL`, неизменяемое хранилище правил с безопасным откатом и раздельное туннелирование (Split Tunneling).
+  - Настраиваемое автообновление подписок, конфигов и баз GeoLite2 (с фолбэком загрузки через активный VPN).
+- **Безопасность, диагностика и приватность**:
+  - Криптографически подписанные обновления (Ed25519 + SHA-256) из GitHub Releases.
+  - Политика HTTPS по умолчанию для внешних источников с явным подтверждением HTTP-ссылок и редиректов.
   - Интерактивные логи в реальном времени с разделением по категориям (прокси-маршруты, DNS, ядро).
   - Экспорт обезличенного debug-отчёта (ссылки на подписки, UUID, пароли и токены автоматически вырезаются).
 - **Удобство и оформление**:
   - Светлая, тёмная и системная темы оформления.
-  - Встроенная проверка и установка обновлений из GitHub Releases.
+  - Встроенная проверка и установка подписанных обновлений из GitHub Releases.
   - Быстрый доступ к поддержке (`@neeo_vpn_support_bot`) из бокового меню.
 - **Особенности платформ**:
   - **Windows**: установщик `neeo-vpn-setup.exe` с регистрацией в системе и деинсталлятором, системный трей с цветовой индикацией статуса (зелёная / красная рамка) и быстрым подключением, автозапуск с Windows, сворачивание в трей, опциональные пресеты маршрутизации для РФ (`RU-NET`, `RU-NET allVPN`).
@@ -41,7 +44,7 @@
 
 ### Структура приложения
 
-1. **Обзор** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Чтобы удалить подписку, нажмите корзину рядом с названием группы. Для ручного сервера корзина находится в его строке.
+1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Рядом с каждой подпиской доступны кнопки проверки пинга, обновления конкретной подписки и удаления; для ручного сервера кнопка удаления находится в его строке.
 2. **Конфиги** — выбор профиля маршрутизации, редактирование правил и управление модулями.
 3. **Логи** — журналы работы прокси, DNS и ядра, активные соединения.
 4. **Настройки** — оформление, автозапуск, подключение при запуске, обновления, выбор приложений для VPN, параметры сети и диагностика.
@@ -55,7 +58,8 @@ neeo-vpn/
 ├── installer/windows/    # Установщик и деинсталлятор для Windows
 ├── assets/               # Логотип и иконки приложения
 ├── proto/                # Protobuf / gRPC-контракты
-└── docs/                 # Документация по архитектуре и требованиям
+├── tools/                # Скрипты сборки и верификации подписанных релизов
+└── docs/                 # Документация по архитектуре, требованиям и релизам
 ```
 
 > Подробное описание архитектуры и инструкции по сборке находятся в [`AGENTS.md`](AGENTS.md) и [`docs/requirements_and_architecture.md`](docs/requirements_and_architecture.md).
@@ -81,27 +85,30 @@ neeo-vpn/
 ### Capabilities
 
 - **Modern Protocol Support**:
-  - `VLESS` (Vision, REALITY, XHTTP + ECH)
+  - `VLESS` (Vision, REALITY, XHTTP + ECH, `fm`/`finalmask`, `vcn`/`pcs`)
   - `Hysteria2`, `TUIC`, `NaiveProxy`, `VMess`, `Trojan`, `Shadowsocks`
+  - Subscription import in Base64, plain-text, and `Xray-core` JSON array formats.
   - WireGuard is currently unsupported. The client skips WireGuard entries in mixed subscriptions and shows a warning.
 - **Subscriptions & Server Management**:
-  - Import subscriptions via URL (Base64 and plain-text, with `Profile-Title` and `Content-Disposition` support).
+  - Import subscriptions via URL (with `Profile-Title` and `Content-Disposition` support), individual add/remove actions, and per-subscription refresh.
   - Manual server addition via URI.
   - Automatic grouping by subscription plus a dedicated **Local Connections** group for manual nodes and NaiveProxy, with collapsible groups.
-  - Latency testing (ping) using three methods (**TCP**, **ICMP**, **CONNECT**) — for all servers, a single group, or an individual node.
+  - Streaming latency testing (ping) using three methods (**CONNECT** by default, **TCP**, **ICMP**) — for all servers, a single group, or an individual node, with color indicators (`≤ 180 ms` green, `181–350 ms` orange, `> 350 ms` red).
   - Node list caching and automatic connection to the selected server on startup.
 - **Flexible Routing & Config Profiles**:
-  - Three routing modes: **PROXY** (all traffic via VPN), **CONFIG** (rule-based routing), and **DIRECT** (direct connection).
-  - Support for `.conf` routing profiles (Shadowrocket / Surge format) and additional modules (`.sgmodule` / `.conf`) with module priority over the base config.
+  - Three routing modes: **PROXY** (all traffic via VPN with configurable Proxy DNS), **CONFIG** (rule-based routing), and **DIRECT** (direct connection).
+  - Support for `.conf` routing profiles (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base config.
   - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text profile editor.
-  - GeoLite2 database support (`Country.mmdb`, `Country-asn.mmdb`) and Split Tunneling.
-  - Configurable auto-updates for subscriptions, configs, and GeoLite2 databases.
-- **Diagnostics & Privacy**:
+  - GeoLite2 database support (`Country.mmdb`, `Country-asn.mmdb`), protection against silent `FINAL` policy changes, immutable route storage with safe rollback, and Split Tunneling.
+  - Configurable auto-updates for subscriptions, configs, and GeoLite2 databases (with active VPN tunnel fallback).
+- **Security, Diagnostics & Privacy**:
+  - Cryptographically signed updates (Ed25519 + SHA-256) via GitHub Releases.
+  - HTTPS-by-default policy for external sources with explicit user consent for plain HTTP URLs and redirects.
   - Live interactive logs separated by category (proxy routes, DNS, core).
   - Anonymized debug report export (subscription URLs, UUIDs, passwords, and tokens are automatically stripped).
 - **Usability & Appearance**:
   - Light, dark, and system themes.
-  - Built-in update check and installation from GitHub Releases.
+  - Built-in signed update check and installation from GitHub Releases.
   - Quick support link (`@neeo_vpn_support_bot`) in the sidebar.
 - **Platform-Specific Features**:
   - **Windows**: `neeo-vpn-setup.exe` installer with system registration and uninstaller, system tray icon with connection status indicator (green / red border) and quick connect menu, launch on Windows startup, minimize to tray, and optional RF routing presets (`RU-NET`, `RU-NET allVPN`).
@@ -109,13 +116,12 @@ neeo-vpn/
 
 ### Application Structure
 
-The interface is organized into 5 main sections:
+The interface is organized into 4 main sections:
 
-1. **Overview** — connection toggle, routing mode selector (`PROXY` / `CONFIG` / `DIRECT`), active config and server, and quick server list.
-2. **Servers** — adding and updating subscriptions, manual node entry, server grouping, collapsible groups, and latency checks.
-3. **Configs** — managing routing profiles (`.conf`) and extra modules (`.sgmodule` / `.conf`), with a dedicated profile screen for editing rules and settings.
-4. **Logs** — viewing Proxy, DNS, and Core logs, configuring retention, and exporting an anonymized debug report.
-5. **Settings** — theme selection, default ping method, auto-connect, autostart, update checks, and platform-specific options.
+1. **Home** — connection toggle, server list, routing mode selector (`PROXY` / `CONFIG` / `DIRECT`), and latency checks. Click "+ Add" to add a subscription or manual server URI. Each subscription group provides ping, single-subscription refresh, and delete buttons; manual servers have a delete button in their row.
+2. **Configs** — selecting routing profiles (`.conf`), editing rules and `[General]` settings on a dedicated profile screen, and managing extra modules (`.sgmodule` / `.conf`).
+3. **Logs** — viewing live Proxy, DNS, and Core logs, active connections, and exporting an anonymized debug report.
+4. **Settings** — theme selection, autostart, auto-connect, signed updates, split tunneling / app picker, GeoLite2 databases, network options, and diagnostics.
 
 ### Repository Structure
 
@@ -126,7 +132,8 @@ neeo-vpn/
 ├── installer/windows/    # Windows installer and uninstaller
 ├── assets/               # Application logo and icons
 ├── proto/                # Protobuf / gRPC contracts
-└── docs/                 # Architecture and requirements documentation
+├── tools/                # Signed release build and verification scripts
+└── docs/                 # Architecture, requirements, and release documentation
 ```
 
 > For architecture details and build instructions, see [`AGENTS.md`](AGENTS.md) and [`docs/requirements_and_architecture.md`](docs/requirements_and_architecture.md).
