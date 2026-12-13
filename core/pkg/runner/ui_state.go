@@ -25,7 +25,21 @@ type serverRow struct {
 func (m *Manager) serveTray(w http.ResponseWriter, _ *http.Request) {
 	st := m.orch.Status()
 	m.mu.Lock()
-	cfg := map[string]any{"theme": m.cfg.Theme, "minimize_to_tray": m.cfg.MinimizeToTray, "active_node_name": m.cfg.ActiveNodeName}
+	cfg := map[string]any{
+		"theme":            m.cfg.Theme,
+		"minimize_to_tray": m.cfg.MinimizeToTray,
+		"active_node_name": m.cfg.ActiveNodeName,
+		"routing_mode":     m.cfg.RoutingMode,
+		"active_config_id": m.cfg.ActiveConfigID,
+	}
+	if m.cfg.ActiveConfigID != "" {
+		for _, p := range m.cfg.Configs {
+			if p.ID == m.cfg.ActiveConfigID {
+				cfg["configs"] = []map[string]string{{"id": p.ID, "name": p.Name}}
+				break
+			}
+		}
+	}
 	m.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"status": st, "config": cfg})
 }
@@ -49,6 +63,7 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	nr := m.uiSession + "-" + strconv.FormatUint(m.nodesRev, 10)
 	result["config_rev"], result["nodes_rev"] = cr, nr
 	result["warnings"], result["last_refresh"] = m.lastWarnings, m.lastRefresh
+	result["geo_migration_080_prompt"] = shouldPromptGeoMigration080(m.cfg)
 	nodes := m.nodes
 	nodesChanged := q.Get("nodes") != nr
 	changed := q.Get("config") != cr

@@ -435,6 +435,37 @@ func uiHandler(mgr *Manager, opts ServeOptions) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"warnings": insp.Warnings, "conf": insp})
 	})
 
+	mux.HandleFunc("/api/geo/migration-080", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		var req struct {
+			Action string `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неверный запрос"})
+			return
+		}
+		switch req.Action {
+		case "dismiss":
+			if err := mgr.DismissGeoMigration080(); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		case "apply":
+			insp, err := mgr.ApplyGeoMigration080(sourceContext(r))
+			if err != nil {
+				writeRouteError(w, err, map[string]any{"conf": insp})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warnings": insp.Warnings, "conf": insp})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неизвестное действие"})
+		}
+	})
+
 	mux.HandleFunc("/api/conf", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, mgr.InspectConf())
 	})
@@ -619,7 +650,13 @@ func uiHandler(mgr *Manager, opts ServeOptions) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		nodes, warnings, err := mgr.RefreshNodes(sourceContext(r))
+		var req struct {
+			SourceID string `json:"source_id"`
+		}
+		if r.ContentLength != 0 {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		nodes, warnings, err := mgr.RefreshSubscription(sourceContext(r), req.SourceID)
 		if err != nil {
 			writeRouteError(w, err, map[string]any{"warnings": warnings})
 			return
@@ -925,14 +962,14 @@ const desktopAppHTML = `<!doctype html>
   .sidebar-meta {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     padding: 8px 10px 10px;
-    font-size: 11px; color: var(--text-3);
+    font-size: 11px; color: var(--muted);
   }
   .sidebar-meta-links { display: flex; align-items: center; gap: 8px; }
   .meta-link {
     background: none; border: none; padding: 0; margin: 0;
     font-family: inherit; font-size: 11px; color: var(--text-2);
     cursor: pointer; text-decoration: none;
-    transition: color var(--ease);
+    transition: color 140ms ease;
   }
   .meta-link:hover { color: var(--accent); text-decoration: underline; }
   .about-head { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
@@ -1520,6 +1557,10 @@ const desktopAppHTML = `<!doctype html>
       </div>
     </div>
     <div class="mobile-actions">
+      <button class="btn accent sm" id="mobUpdateBtn" style="display:none;" onclick="applyUpdateFromSidebar()" aria-label="Обновить приложение" title="Доступно обновление">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span id="mobUpdateLabel">Обновить</span>
+      </button>
       <button class="btn sec sm" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')" aria-label="Поддержка" title="Поддержка">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
         <span>Поддержка</span>
@@ -1543,7 +1584,7 @@ const desktopAppHTML = `<!doctype html>
     <nav class="nav" aria-label="Основная навигация">
       <button class="nav-item active" aria-current="page" data-nav="home" onclick="go('home')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-        <span>Обзор</span>
+        <span>Главное</span>
       </button>
       <button class="nav-item" data-nav="configs" onclick="go('configs')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
@@ -1572,7 +1613,7 @@ const desktopAppHTML = `<!doctype html>
     </button>
 
     <div class="sidebar-meta">
-      <span class="mono" id="appVerLabel">v0.7.5</span>
+      <span class="mono" id="appVerLabel">v0.8.0</span>
       <div class="sidebar-meta-links">
         <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
         <span aria-hidden="true">·</span>
@@ -1597,7 +1638,7 @@ const desktopAppHTML = `<!doctype html>
       <div class="view-inner">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Обзор</h1>
+            <h1 class="page-title">Главное</h1>
           </div>
           <button class="btn sec" id="addSourceBtn" disabled onclick="openSourceModal()" aria-label="Добавить подписку или сервер"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Добавить</button>
         </div>
@@ -1955,7 +1996,7 @@ const desktopAppHTML = `<!doctype html>
           <h2 class="card-title">Обновления</h2>
           <div class="setting-row wrap-setting">
             <div>
-              <div class="setting-label">Neeo VPN <span class="tag" id="settingsVerTag">v0.7.5</span></div>
+              <div class="setting-label">Neeo VPN <span class="tag" id="settingsVerTag">v0.8.0</span></div>
               <div class="setting-desc" id="updateStatusText"></div>
             </div>
             <div class="row">
@@ -2134,6 +2175,24 @@ const desktopAppHTML = `<!doctype html>
   </div>
 </div>
 
+<div class="modal-backdrop" id="geoMigrationModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="geoMigrationTitle" aria-describedby="geoMigrationDesc">
+    <h2 class="modal-title" id="geoMigrationTitle">Обновление источников баз GeoLite2</h2>
+    <div id="geoMigrationDesc" style="font-size:13px; color:var(--text-2); line-height:1.5;">
+      В новой версии изменились источники баз по умолчанию для <strong>GeoLite2 Country</strong> и <strong>GeoLite2 ASN</strong>. Заменить текущие адреса и загрузить актуальные базы?
+    </div>
+    <div class="mono" style="font-size:11.5px; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:4px; word-break:break-all;">
+      <div>Country: ` + presetCountryMMDBURL + `</div>
+      <div>ASN: ` + presetASNMMDBURL + `</div>
+    </div>
+    <div id="geoMigrationStatus" style="display:none; font-size:12.5px; color:var(--text-2);"></div>
+    <div class="row" style="justify-content:flex-end;">
+      <button type="button" class="btn sec" id="geoMigrationCancelBtn" onclick="dismissGeoMigration()">Отмена</button>
+      <button type="button" class="btn accent" id="geoMigrationApplyBtn" onclick="applyGeoMigration()">Обновить и загрузить</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal: Android Apps Picker -->
 <div class="modal-backdrop" id="appsPickerModal" onclick="if(event.target===this)closeAppsPickerModal()">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="appsPickerTitle">
@@ -2165,7 +2224,7 @@ const desktopAppHTML = `<!doctype html>
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
         <div style="font-size:16px; font-weight:600; color:var(--text);">Neeo VPN</div>
-        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.7.5</div>
+        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.8.0</div>
       </div>
     </div>
     <div class="about-kv">
@@ -2242,7 +2301,12 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
     headers: Object.assign(body ? {'Content-Type':'application/json'} : {}, extraHeaders),
     body: body ? JSON.stringify(body) : null
   });
-  const data = await res.json();
+  const text = await res.text();
+  let data = {};
+  if (text) {
+    try { data = JSON.parse(text); }
+    catch (_) { data = { error: text.trim() }; }
+  }
   if (!res.ok) {
     if (res.status === 409 && (data.http_consent || data.choose_final)) {
       const choose = !!data.choose_final;
@@ -2368,6 +2432,10 @@ async function readState(fillInputs, force) {
   }
   renderUpdateUI(appState.update || {});
   updateStatusUI(st, cfg, nodes, conf);
+  if (appState.geo_migration_080_prompt && !geoMigrationShown) {
+    geoMigrationShown = true;
+    openGeoMigrationModal();
+  }
   if (next.config || oldProfile !== selectedProfileID()) renderConfigsList(cfg);
   updateGeoPills(conf);
 
@@ -2416,7 +2484,8 @@ async function readState(fillInputs, force) {
   const pending = (cfg.configs || []).filter(c => c.pending_id);
   pending.forEach(c => warns.push('«' + c.name + '» · FINAL ' + c.effective_final + ' → ' + c.pending_final + '. Подтвердите изменение в разделе «Конфиги».'));
   const current = (cfg.configs || []).find(c => c.id === cfg.active_config_id);
-  if (st.routing_mode === 'config') {
+  const effMode = (st.state === 'connected' && st.routing_mode) ? st.routing_mode : (cfg.routing_mode || 'config');
+  if (effMode === 'config') {
     (current?.diagnostics || []).forEach(w => { if (!warns.includes(w)) warns.push(w); });
   }
   if (current?.result?.startsWith('Обновление не применено')) warns.push(current.result);
@@ -2508,6 +2577,7 @@ function togglePickedApp(pkg, checked) {
   else androidAppsSelected.delete(pkg);
 }
 
+let appsPickerBound = false;
 function renderAppsPickerList() {
   const q = (document.getElementById('appsSearchInput').value || '').trim().toLowerCase();
   const list = androidAppsCache.filter(a => {
@@ -2515,6 +2585,13 @@ function renderAppsPickerList() {
     return (a.label || '').toLowerCase().includes(q) || (a.package_name || '').toLowerCase().includes(q);
   });
   const el = document.getElementById('appsPickerList');
+  if (!appsPickerBound) {
+    appsPickerBound = true;
+    el.addEventListener('change', (ev) => {
+      const cb = ev.target && ev.target.closest ? ev.target.closest('input[type="checkbox"][data-pkg]') : null;
+      if (cb) togglePickedApp(cb.dataset.pkg, cb.checked);
+    });
+  }
   if (!list.length) {
     el.innerHTML = '<div class="empty">Приложения не найдены</div>';
     return;
@@ -2523,7 +2600,7 @@ function renderAppsPickerList() {
     const chk = androidAppsSelected.has(a.package_name) ? 'checked' : '';
     const pkgEsc = esc(a.package_name);
     return '<label class="app-pick-row">'
-      + '<input type="checkbox" ' + chk + ' onchange="togglePickedApp(\'' + pkgEsc + '\',this.checked)" />'
+      + '<input type="checkbox" ' + chk + ' data-pkg="' + pkgEsc + '" />'
       + '<div class="app-pick-meta">'
       + '<div class="app-pick-name">' + esc(a.label || a.package_name) + '</div>'
       + '<div class="app-pick-pkg mono">' + pkgEsc + '</div>'
@@ -2545,6 +2622,8 @@ function renderUpdateUI(upd) {
   const checkBtn = document.getElementById('checkUpdateBtn');
   const sideBtn = document.getElementById('sideUpdateBtn');
   const sideLbl = document.getElementById('sideUpdateLabel');
+  const mobBtn = document.getElementById('mobUpdateBtn');
+  const mobLbl = document.getElementById('mobUpdateLabel');
 
   if (upd && upd.applying) {
     statusEl.textContent = 'Загрузка и установка обновления v' + (upd.latest_version || '') + '...';
@@ -2555,22 +2634,26 @@ function renderUpdateUI(upd) {
     sideBtn.style.display = 'inline-flex';
     sideBtn.disabled = true;
     sideLbl.textContent = 'Обновление...';
+    if (mobBtn) { mobBtn.style.display = 'inline-flex'; mobBtn.disabled = true; mobLbl.textContent = 'Обновление...'; }
     return;
   }
   applyBtn.disabled = false;
   applyBtn.textContent = 'Обновить';
   sideBtn.disabled = false;
+  if (mobBtn) mobBtn.disabled = false;
 
   if (!upd || (!upd.checked_at && !upd.error && !upd.available)) {
     statusEl.textContent = '';
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
+    if (mobBtn) mobBtn.style.display = 'none';
     return;
   }
   if (upd.error) {
     statusEl.textContent = 'Ошибка проверки: ' + upd.error;
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
+    if (mobBtn) mobBtn.style.display = 'none';
     return;
   }
   if (upd.available) {
@@ -2579,10 +2662,61 @@ function renderUpdateUI(upd) {
     applyBtn.style.display = hasAsset ? 'inline-flex' : 'none';
     sideLbl.textContent = 'Обновить до v' + upd.latest_version;
     sideBtn.style.display = hasAsset ? 'inline-flex' : 'none';
+    if (mobBtn) { mobLbl.textContent = 'v' + upd.latest_version; mobBtn.style.display = hasAsset ? 'inline-flex' : 'none'; }
   } else {
     statusEl.textContent = 'Установлена последняя версия';
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
+    if (mobBtn) mobBtn.style.display = 'none';
+  }
+}
+
+let geoMigrationShown = false;
+function openGeoMigrationModal() {
+  const st = document.getElementById('geoMigrationStatus');
+  st.style.display = 'none';
+  st.textContent = '';
+  document.getElementById('geoMigrationApplyBtn').disabled = false;
+  document.getElementById('geoMigrationCancelBtn').disabled = false;
+  document.getElementById('geoMigrationModal').classList.add('open');
+}
+function closeGeoMigrationModal() {
+  document.getElementById('geoMigrationModal').classList.remove('open');
+}
+async function dismissGeoMigration() {
+  const cancelBtn = document.getElementById('geoMigrationCancelBtn');
+  const applyBtn = document.getElementById('geoMigrationApplyBtn');
+  cancelBtn.disabled = true;
+  applyBtn.disabled = true;
+  try {
+    await api('/api/geo/migration-080', 'POST', { action: 'dismiss' });
+    if (appState) appState.geo_migration_080_prompt = false;
+    closeGeoMigrationModal();
+  } catch (e) {
+    cancelBtn.disabled = false;
+    applyBtn.disabled = false;
+    toast('Ошибка: ' + e.message);
+  }
+}
+async function applyGeoMigration() {
+  const cancelBtn = document.getElementById('geoMigrationCancelBtn');
+  const applyBtn = document.getElementById('geoMigrationApplyBtn');
+  const st = document.getElementById('geoMigrationStatus');
+  cancelBtn.disabled = true;
+  applyBtn.disabled = true;
+  st.style.display = 'block';
+  st.textContent = 'Загрузка и проверка новых баз GeoLite2...';
+  try {
+    const res = await api('/api/geo/migration-080', 'POST', { action: 'apply' });
+    if (appState) appState.geo_migration_080_prompt = false;
+    closeGeoMigrationModal();
+    await loadState(true, true);
+    toast(res.warnings?.length ? ('Базы обновлены. ' + res.warnings.join(' ')) : 'Базы GeoLite2 и GeoLite2 ASN обновлены');
+  } catch (e) {
+    cancelBtn.disabled = false;
+    applyBtn.disabled = false;
+    st.style.display = 'block';
+    st.textContent = 'Ошибка: ' + e.message;
   }
 }
 
@@ -2844,14 +2978,22 @@ function renderPingTag(nodeId) {
   const p = pingResults[nodeId];
   if (!p) return '';
   if (p.delay_ms < 0) return '<span class="tag err mono">Нет ответа</span>';
-  const cls = p.delay_ms < 120 ? 'direct' : (p.delay_ms < 300 ? 'warn' : 'err');
+  const cls = p.delay_ms <= 180 ? 'direct' : (p.delay_ms <= 350 ? 'warn' : 'err');
   return '<span class="tag ' + cls + ' mono">' + p.delay_ms + ' мс</span>';
 }
 
 const pingIcon = '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+const refreshSubIcon = '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
 const deleteIcon = '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7"/></svg>';
 const chevIcon = '<svg class="ic node-group-chev" aria-hidden="true" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>';
 const pingTags = new Map();
+
+function refreshSubButton(source, name) {
+  if (!source || source.source_id === 'manual') return '';
+  const title = 'Обновить подписку ' + name;
+  return '<button type="button" class="node-ping-btn refresh-sub-btn" aria-label="' + esc(title) + '" title="' + esc(title)
+    + '" data-refresh-sub="' + esc(source.source_id) + '">' + refreshSubIcon + '</button>';
+}
 
 function removeButton(source, name) {
   const title = (source.source_id === 'manual' ? 'Удалить сервер ' : 'Удалить подписку ') + name;
@@ -2897,6 +3039,7 @@ function renderNodes(nodes) {
       + chevIcon + '<span class="node-group-name">' + esc(grp.name) + '</span><span class="tag num">' + grp.nodes.length + '</span></button>'
       + '<button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="Проверить пинг группы ' + esc(grp.name) + '" '
       + (groupBusy ? 'disabled ' : '') + 'title="Проверить пинг группы">' + pingIcon + '</button>'
+      + (src ? refreshSubButton(src, grp.name) : '')
       + (src ? removeButton(src, grp.name) : '') + '</div><div class="list">' + rows + '</div></div>';
   }).join('');
 
@@ -2911,7 +3054,7 @@ function renderNodes(nodes) {
     const desc = src.source_id === 'manual' ? 'Ручной сервер' : count ? 'Подписка · локальные подключения' : 'Подписка без серверов';
     const name = src.source_id === 'manual' ? src.name : src.name + ' · №' + (index + 1);
     return '<div class="list-row server-row"><div class="list-main"><div class="node-name">' + esc(name)
-      + '</div><div class="list-meta">' + desc + '</div></div>' + removeButton(src, name) + '</div>';
+      + '</div><div class="list-meta">' + desc + '</div></div>' + refreshSubButton(src, name) + removeButton(src, name) + '</div>';
   }).join('');
   document.getElementById('homeNodes').innerHTML = html + (extra ? '<div class="list">' + extra + '</div>' : '');
   document.querySelector('.server-section').hidden = !nodes.length && !sources.length;
@@ -2968,6 +3111,7 @@ async function runPing(forceMode, nodeIds, label) {
       const lines = buffer.split('\n');
       buffer = lines.pop();
       for (const line of lines) {
+        if (!line.trim()) continue;
         const r = JSON.parse(line);
         if (r.done) { completed = true; continue; }
         pingResults[r.node_id] = r;
@@ -3012,7 +3156,7 @@ function updateSourceButtons() {
   refresh.hidden = !hasSubs;
   refresh.disabled = sourceBusy || busyConnecting;
   document.getElementById('addSourceBtn').disabled = sourceBusy || busyConnecting || !appState;
-  document.querySelectorAll('[data-remove]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
+  document.querySelectorAll('[data-remove], [data-refresh-sub]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
 }
 
 function openSourceModal() {
@@ -3138,11 +3282,37 @@ async function removeSource(button) {
   }
 }
 
+async function refreshOneSubscription(sourceId, button) {
+  if (!sourceId || sourceBusy || busyConnecting) return;
+  sourceBusy = true;
+  if (button) {
+    button.classList.add('refreshing');
+    button.setAttribute('aria-busy', 'true');
+  }
+  updateSourceButtons();
+  try {
+    await api('/api/refresh-nodes?compact=1', 'POST', { source_id: sourceId });
+    await loadState(false);
+    toast(appState.warnings?.length ? 'Проверьте предупреждения об обновлении' : 'Подписка обновлена');
+  } catch (e) {
+    toast(e.message);
+    await loadState(false).catch(() => {});
+  } finally {
+    sourceBusy = false;
+    if (button) {
+      button.classList.remove('refreshing');
+      button.removeAttribute('aria-busy');
+    }
+    updateSourceButtons();
+  }
+}
+
 document.getElementById('homeNodes').addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.disabled) return;
   const action = button.dataset;
   if (action.remove) removeSource(button);
+  else if (action.refreshSub) refreshOneSubscription(action.refreshSub, button);
   else if (action.select) selectNode(action.select);
   else if (action.testNode) runPingNode(action.testNode);
   else if (action.testGroup) runPingGroup(Number(action.testGroup));

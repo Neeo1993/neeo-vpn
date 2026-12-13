@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/engine"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/ruleset"
 )
 
@@ -207,6 +210,17 @@ func (m *Manager) beginBuild(cfg *UserConfig, a *downloadAccess) (*routeBuild, e
 	cache := ruleset.NewCacheManager(dir)
 	cache.Context = a.ctx
 	cache.DirectClient = a.client(m.cache.DirectClient)
+	if m.cache.ProxyClient != nil {
+		cache.ProxyClient = a.client(m.cache.ProxyClient)
+	} else if m.orch != nil && m.orch.HasProxyDialer() && m.orch.Status().State == engine.StateConnected {
+		cache.ProxyClient = a.client(&http.Client{
+			Timeout: 25 * time.Second,
+			Transport: &http.Transport{
+				DialContext:       m.orch.DialProxy,
+				ForceAttemptHTTP2: true,
+			},
+		})
+	}
 	return &routeBuild{m: m, cfg: cfg, access: a, dir: dir, cache: cache}, nil
 }
 
@@ -326,6 +340,9 @@ func (b *routeBuild) list(p *ConfigProfile, old ConfigProfile, raw string) (stri
 			}
 			path = b.m.stored(prev)
 			asns = stats.ASNs
+			if stats.Unsupported > 0 {
+				b.warnings = append(b.warnings, fmt.Sprintf("RULE-SET %s: пропущено неподдерживаемых директив — %d", key, stats.Unsupported))
+			}
 		}
 	}
 	p.Resources[key] = prev

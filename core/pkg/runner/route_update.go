@@ -127,6 +127,47 @@ func (m *Manager) RefreshGeoDatabases() []string {
 	return insp.Warnings
 }
 
+func shouldPromptGeoMigration080(cfg UserConfig) bool {
+	if cfg.GeoMigration080Prompted {
+		return false
+	}
+	country := strings.TrimSpace(cfg.CountryMMDBURL)
+	asn := strings.TrimSpace(cfg.ASNMMDBURL)
+	if country == presetCountryMMDBURL && asn == presetASNMMDBURL {
+		return false
+	}
+	return len(cfg.Configs) > 0 || country != "" || asn != ""
+}
+
+func (m *Manager) DismissGeoMigration080() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.GeoMigration080Prompted {
+		return nil
+	}
+	prev := m.cfg.GeoMigration080Prompted
+	m.cfg.GeoMigration080Prompted = true
+	if err := m.saveConfigLocked(); err != nil {
+		m.cfg.GeoMigration080Prompted = prev
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) ApplyGeoMigration080(ctx context.Context) (ConfInspection, error) {
+	insp, err := m.changeRoutes(ctx, routeEdit{
+		geo:       true,
+		addresses: &geoSources{Country: presetCountryMMDBURL, ASN: presetASNMMDBURL},
+	})
+	if err != nil {
+		return insp, err
+	}
+	if err := m.DismissGeoMigration080(); err != nil {
+		return insp, err
+	}
+	return insp, nil
+}
+
 var errProfileSize = errors.New("текст профиля превышает 8 МиБ")
 
 // Downloads and verification never hold opMu. Recheck the snapshot under
@@ -143,7 +184,7 @@ func (m *Manager) changeRoutes(ctx context.Context, op routeEdit) (insp ConfInsp
 		}
 		if sources.Country != "" || sources.ASN != "" {
 			key := geoKey(accessFor(ctx, before), sources.Country, sources.ASN, before.ActiveConfigID)
-			return m.geoUpdates.do(ctx, key, func() (ConfInspection, error) { return m.applyRoutes(ctx, op, before) })
+			return m.geoUpdates.do(ctx, key, func(runCtx context.Context) (ConfInspection, error) { return m.applyRoutes(runCtx, op, before) })
 		}
 	}
 	return m.applyRoutes(ctx, op, before)
@@ -258,6 +299,21 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		if op.addresses != nil {
 			cfg.CountryMMDBURL = strings.TrimSpace(op.addresses.Country)
 			cfg.ASNMMDBURL = strings.TrimSpace(op.addresses.ASN)
+			for _, pair := range []struct {
+				url    string
+				prefix string
+			}{
+				{cfg.CountryMMDBURL, "Country.mmdb"},
+				{cfg.ASNMMDBURL, "Country-asn.mmdb"},
+			} {
+				if pair.url == "" {
+					for k := range cfg.Databases {
+						if k == pair.prefix || strings.HasPrefix(k, pair.prefix+":") {
+							delete(cfg.Databases, k)
+						}
+					}
+				}
+			}
 		}
 		if err = a.check("", cfg.CountryMMDBURL, cfg.ASNMMDBURL); err != nil {
 			return insp, err

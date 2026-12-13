@@ -150,6 +150,7 @@ func (m *Manager) applyUpdate(ctx context.Context, client *http.Client) (err err
 	}
 
 	var dir string
+	cleanupStaleUpdateDirs(m.dataDir, hooks != nil)
 	if hooks != nil {
 		if hooks.InstallAPK == nil {
 			return errors.New("установщик APK недоступен")
@@ -345,9 +346,13 @@ func checkRelease(ctx context.Context, client *http.Client, apiURL, currentVer, 
 		info.Error = err.Error()
 		return info
 	}
+	if len(body) > 2<<20 {
+		info.Error = "ответ GitHub API слишком велик"
+		return info
+	}
 
 	var rel githubReleaseResp
-	if err := json.Unmarshal(body, &rel); err != nil || len(body) > 2<<20 {
+	if err := json.Unmarshal(body, &rel); err != nil {
 		info.Error = "ошибка ответа GitHub API: " + err.Error()
 		return info
 	}
@@ -432,4 +437,46 @@ func splitVersion(v string) ([]int, string) {
 		nums = append(nums, n)
 	}
 	return nums, pre
+}
+
+func cleanupStaleUpdateDirs(dataDir string, android bool) {
+	cutoff := time.Now().Add(-15 * time.Minute)
+	if android {
+		if dataDir == "" {
+			return
+		}
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), "update-") {
+				continue
+			}
+			info, err := e.Info()
+			if err == nil && info.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(filepath.Join(dataDir, e.Name()))
+			}
+		}
+		return
+	}
+	tmp := os.TempDir()
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "neeo-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		dir := filepath.Join(tmp, e.Name())
+		// Only remove directories created by ApplyUpdate (empty or containing neeo-vpn-setup.exe).
+		if _, err := os.Stat(filepath.Join(dir, release.WindowsName)); err == nil {
+			_ = os.RemoveAll(dir)
+		}
+	}
 }

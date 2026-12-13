@@ -66,7 +66,7 @@ func launchSelfUpdateInstaller(installerPath, installDir string) error {
 	// Otherwise request elevation via ShellExecuteW("runas")
 	verb, _ := syscall.UTF16PtrFromString("runas")
 	file, _ := syscall.UTF16PtrFromString(installerPath)
-	params, _ := syscall.UTF16PtrFromString(fmt.Sprintf(`--update-dir "%s"`, installDir))
+	params, _ := syscall.UTF16PtrFromString("--update-dir " + syscall.EscapeArg(installDir))
 	dir, _ := syscall.UTF16PtrFromString(filepath.Dir(installerPath))
 	procShellExecuteW := shell32Win.NewProc("ShellExecuteW")
 	ret, _, _ := procShellExecuteW.Call(

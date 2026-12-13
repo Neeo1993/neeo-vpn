@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	appVersion    = "0.7.5"
+	appVersion    = "0.8.0"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 )
@@ -107,16 +107,31 @@ func main() {
 	// Silent in-place self-update mode triggered by NeeoVPNService (runs under SYSTEM, zero UAC)
 	if updateDir != "" {
 		time.Sleep(600 * time.Millisecond)
-		if err := performInstall(updateDir, false, false, true); err != nil {
-			showMessageBox(0, "Neeo VPN", "Ошибка обновления:\n"+err.Error(), mbOK|mbIconError)
+		validDir, err := validateInstallDir(updateDir)
+		if err != nil {
+			_ = os.WriteFile(
+				filepath.Join(os.TempDir(), "neeo-update-error.log"),
+				[]byte(fmt.Sprintf("%s invalid update dir: %v\n", time.Now().Format(time.RFC3339), err)),
+				0o600,
+			)
+			os.Exit(1)
+		}
+		if err := performInstall(validDir, false, false, true); err != nil {
+			errLogDir := filepath.Join(validDir, "data")
+			_ = os.MkdirAll(errLogDir, 0o755)
+			_ = os.WriteFile(
+				filepath.Join(errLogDir, "update_error.log"),
+				[]byte(fmt.Sprintf("%s update failed: %v\n", time.Now().Format(time.RFC3339), err)),
+				0o644,
+			)
 			os.Exit(1)
 		}
 		// Give NeeoVPNService a moment to bind its Named Pipe before relaunching the user UI.
 		time.Sleep(450 * time.Millisecond)
-		exePath := filepath.Join(updateDir, "neeo-vpn.exe")
+		exePath := filepath.Join(validDir, "neeo-vpn.exe")
 		var launchErr error
 		for attempt := 0; attempt < 2; attempt++ {
-			launchErr = winutil.LaunchInActiveUserSession(exePath, updateDir)
+			launchErr = winutil.LaunchInActiveUserSession(exePath, validDir)
 			if launchErr == nil {
 				break
 			}
@@ -124,7 +139,7 @@ func main() {
 		}
 		if launchErr != nil {
 			_ = os.WriteFile(
-				filepath.Join(updateDir, "data", "update_relaunch.log"),
+				filepath.Join(validDir, "data", "update_relaunch.log"),
 				[]byte(fmt.Sprintf("%s relaunch failed: %v\n", time.Now().Format(time.RFC3339), launchErr)),
 				0o644,
 			)
@@ -848,7 +863,7 @@ const installerHTML = `<!doctype html>
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
       <h1>Установка Neeo VPN</h1>
-      <span class="ver" id="verTag">v0.7.5</span>
+      <span class="ver" id="verTag">v0.8.0</span>
     </div>
   </div>
 
@@ -978,6 +993,12 @@ async function doFinishAndClose() {
     }
   } catch (e) {
     btn.disabled = false;
+    const msg = document.getElementById('errMsg');
+    if (msg) {
+      msg.textContent = e.message || 'Ошибка финальной настройки';
+      showStep('step-error');
+      return;
+    }
     await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
   }
 }

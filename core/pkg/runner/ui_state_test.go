@@ -36,7 +36,8 @@ func TestRevisionAndPartialSettings(t *testing.T) {
 		t.Fatal("profile leaked to overview")
 	}
 	tray := call("GET", "tray", "")
-	if len(tray) != 2 || len(tray["config"].(map[string]any)) != 3 {
+	trayCfg := tray["config"].(map[string]any)
+	if len(tray) != 2 || len(trayCfg) > 6 || trayCfg["subscription_urls"] != nil {
 		t.Fatal("unexpected tray data")
 	}
 	call("POST", "config", `{"theme":"dark","auto_connect":false,"conf_refresh_hours":0,"active_config_id":"two"}`)

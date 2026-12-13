@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"path/filepath"
 	"sync"
@@ -18,32 +19,62 @@ type coalescer[T any] struct {
 	jobs map[string]*pendingGeo[T]
 }
 type pendingGeo[T any] struct {
-	done  chan struct{}
-	value T
-	err   error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	value   T
+	err     error
 }
 
-func (g *coalescer[T]) do(ctx context.Context, key string, fn func() (T, error)) (T, error) {
+func (g *coalescer[T]) do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
 	g.mu.Lock()
 	if job := g.jobs[key]; job != nil {
+		job.waiters++
 		g.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			var zero T
-			return zero, ctx.Err()
-		case <-job.done:
-			return job.value, job.err
-		}
+		return g.wait(ctx, job)
 	}
 	if g.jobs == nil {
 		g.jobs = make(map[string]*pendingGeo[T])
 	}
-	job := &pendingGeo[T]{done: make(chan struct{})}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	job := &pendingGeo[T]{done: make(chan struct{}), cancel: cancel, waiters: 1}
 	g.jobs[key] = job
 	g.mu.Unlock()
-	defer func() { g.mu.Lock(); delete(g.jobs, key); close(job.done); g.mu.Unlock() }()
-	job.value, job.err = fn()
-	return job.value, job.err
+
+	go func() {
+		completed := false
+		defer func() {
+			if !completed {
+				job.err = errors.New("внутренняя ошибка загрузки ресурсов")
+			}
+			cancel()
+			g.mu.Lock()
+			if g.jobs[key] == job {
+				delete(g.jobs, key)
+			}
+			close(job.done)
+			g.mu.Unlock()
+		}()
+		job.value, job.err = fn(runCtx)
+		completed = true
+	}()
+	return g.wait(ctx, job)
+}
+
+func (g *coalescer[T]) wait(ctx context.Context, job *pendingGeo[T]) (T, error) {
+	select {
+	case <-ctx.Done():
+		g.mu.Lock()
+		job.waiters--
+		if job.waiters <= 0 && job.cancel != nil {
+			job.cancel()
+		}
+		g.mu.Unlock()
+		var zero T
+		return zero, ctx.Err()
+	case <-job.done:
+		return job.value, job.err
+	}
 }
 
 // HTTP permissions (including redirect grants) must match. Never allow a
@@ -53,7 +84,7 @@ func geoKey(a *downloadAccess, keys ...string) string {
 	if len(grants) == 1 && grants[0] == "" {
 		grants = nil
 	}
-	data, _ := json.Marshal([]any{keys, a.approved, grants, a.options.final})
+	data, _ := json.Marshal([]any{keys, a.snapshotApproved(), grants, a.options.final})
 	return sourceKey("geo", string(data))
 }
 
@@ -63,13 +94,15 @@ type geoDownload struct {
 }
 
 func (b *routeBuild) downloadDatabase(raw, name string) (geoDownload, error) {
-	return b.m.geoFiles.do(b.access.ctx, geoKey(b.access, raw, name), func() (geoDownload, error) {
+	return b.m.geoFiles.do(b.access.ctx, geoKey(b.access, raw, name), func(runCtx context.Context) (geoDownload, error) {
 		path := filepath.Join(b.dir, name)
-		if _, err := b.cache.RefreshMMDB(raw, path, false); err != nil {
+		cacheCopy := *b.cache
+		cacheCopy.Context = runCtx
+		if _, err := cacheCopy.RefreshMMDB(raw, path, false); err != nil {
 			return geoDownload{}, err
 		}
 		ref, err := b.m.retain(path)
-		return geoDownload{ref, maps.Clone(b.access.approved)}, err
+		return geoDownload{ref, b.access.snapshotApproved()}, err
 	})
 }
 

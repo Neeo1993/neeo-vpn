@@ -94,7 +94,7 @@ func Verify(raw, sigs []byte, version string, trusted []ed25519.PublicKey) (Mani
 	for i, t := range Targets() {
 		f := m.Files[i]
 		hash, err := hex.DecodeString(f.SHA256)
-		if t.Platform != f.Platform || t.Arch != f.Arch || t.Name != f.Name || f.Size < 1<<20 || f.Size > MaxPackage || err != nil || len(hash) != sha256.Size {
+		if t.Platform != f.Platform || t.Arch != f.Arch || t.Name != f.Name || f.Size < 1<<20 || f.Size > MaxPackage || err != nil || len(hash) != sha256.Size || f.SHA256 != hex.EncodeToString(hash) {
 			return empty, errors.New("неверное описание пакета обновления")
 		}
 	}

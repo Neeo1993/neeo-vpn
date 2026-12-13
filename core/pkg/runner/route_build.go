@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -187,7 +188,7 @@ func (b *routeBuild) prepare(p *ConfigProfile, node *subparser.Node) (compiler.C
 			var header [256]byte
 			n, readErr := file.Read(header[:])
 			file.Close()
-			if readErr != nil {
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return in, readErr
 			}
 			in.IPOnlyRuleSets[raw] = !bytes.Contains(header[:n], []byte("\"domain"))

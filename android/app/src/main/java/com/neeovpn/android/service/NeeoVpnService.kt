@@ -140,6 +140,10 @@ class NeeoVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP_VPN -> {
                 startForegroundCompat("disconnected", rt.lastNode, rt.lastMode)
+                if (rt.uiSession == null) {
+                    closeTunAndStop()
+                    return START_NOT_STICKY
+                }
                 Thread {
                     try {
                         // The native AfterStop hook closes this TUN before releasing

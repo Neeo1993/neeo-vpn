@@ -161,6 +161,8 @@ if __name__ == "__main__":
             if (jdk/"bin/java").is_file():
                 os.environ["JAVA_HOME"] = str(jdk)
                 break
+    if len(sys.argv) < 2:
+        raise SystemExit("build | verify | test | dlls | gradle")
     action = sys.argv[1]
     if action == "dlls":
         verify_dlls()

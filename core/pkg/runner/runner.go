@@ -36,7 +36,7 @@ const (
 )
 
 // AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.7.5"
+const AppVersion = "0.8.0"
 
 // LocalConnectionsGroup is the display group name for NaiveProxy and manually added local servers.
 const LocalConnectionsGroup = "Локальные подключения"
@@ -129,6 +129,9 @@ type UserConfig struct {
 
 	// An empty selection after explicit removal must not fall back to the first node.
 	NodeSelectionRequired bool `json:"node_selection_required,omitempty"`
+
+	// One-time prompt on upgrade to 0.8.0 to switch GeoLite2 & GeoLite2-ASN to new default sources.
+	GeoMigration080Prompted bool `json:"geo_migration_080_prompted,omitempty"`
 }
 
 // RuleSetCacheInfo reports cache status for a single RULE-SET URL in the UI.
@@ -701,6 +704,7 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 	cfg.SourcePolicyVersion = 1
 	cfg.HTTPApproved = a.approved
 	cfg.NodeSelectionRequired = m.cfg.NodeSelectionRequired && cfg.ActiveNodeID == "" && cfg.ActiveNodeName == ""
+	cfg.GeoMigration080Prompted = m.cfg.GeoMigration080Prompted || cfg.GeoMigration080Prompted
 	sourcesChanged := !slices.Equal(cfg.SubscriptionURLs, m.cfg.SubscriptionURLs) || !slices.Equal(cfg.ManualNodeURIs, m.cfg.ManualNodeURIs)
 	var retained []*subparser.Node
 	disconnect := false
@@ -760,6 +764,33 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 	return err
 }
 
+func writeFileAtomicSync(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) saveConfigLocked() error {
 	if m.configCorrupt {
 		return errors.New("user_config.json повреждён; перезапись заблокирована до явного сохранения настроек")
@@ -768,11 +799,7 @@ func (m *Manager) saveConfigLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := m.configFilePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, m.configFilePath()); err != nil {
+	if err := writeFileAtomicSync(m.configFilePath(), data, 0o600); err != nil {
 		return err
 	}
 	m.configRev++
@@ -866,7 +893,7 @@ func (m *Manager) SelectNode(ctx context.Context, id string) (engine.StatusSnaps
 func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, reload bool) (engine.StatusSnapshot, error) {
 	st := m.orch.Status()
 	if reload && st.State == engine.StateConnected {
-		return m.startLocked(ctx, cfg)
+		return m.startLocked(ctx, cfg, true)
 	}
 	err := m.commitSelection(cfg)
 	m.notifyStatus()
@@ -1148,7 +1175,10 @@ func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, 
 // A node refresh publishes only if the selected sources are unchanged.
 type nodeRefresh struct {
 	version  uint64
+	key      string
 	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
 	nodes    []*subparser.Node
 	warnings []string
 	err      error
@@ -1157,34 +1187,68 @@ type nodeRefresh struct {
 // RefreshNodes shares a fetch among simultaneous callers for the same sources.
 // No manager lock is held during network I/O. A save invalidates older fetches.
 func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string, error) {
+	return m.RefreshSubscription(ctx, "")
+}
+
+// RefreshSubscription refreshes either all subscriptions (when targetSourceID == "")
+// or only the single subscription matching targetSourceID, preserving cached nodes of others.
+func (m *Manager) RefreshSubscription(ctx context.Context, targetSourceID string) ([]*subparser.Node, []string, error) {
+	targetSourceID = strings.TrimSpace(targetSourceID)
 	m.mu.Lock()
-	call := m.refresh
-	if call != nil && call.version == m.sourcesVersion {
-		m.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-call.done:
-			return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
-		}
+	cfg := UserConfig{
+		SubscriptionURLs: m.cfg.SubscriptionURLs,
+		ManualNodeURIs:   m.cfg.ManualNodeURIs,
+		HTTPApproved:     maps.Clone(m.cfg.HTTPApproved),
 	}
-	call = &nodeRefresh{version: m.sourcesVersion, done: make(chan struct{})}
+	key := geoKey(accessFor(ctx, cfg), "nodes", targetSourceID)
+	call := m.refresh
+	if call != nil && call.version == m.sourcesVersion && call.key == key {
+		call.waiters++
+		m.mu.Unlock()
+		return m.waitNodeRefresh(ctx, call)
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	call = &nodeRefresh{version: m.sourcesVersion, key: key, done: make(chan struct{}), cancel: cancel, waiters: 1}
 	m.refresh = call
-	cfg := UserConfig{SubscriptionURLs: m.cfg.SubscriptionURLs, ManualNodeURIs: m.cfg.ManualNodeURIs, HTTPApproved: m.cfg.HTTPApproved}
 	prevNodes := m.nodes
 	m.mu.Unlock()
 
-	call.nodes, call.warnings, call.err = m.refreshNodes(ctx, cfg, prevNodes, call.version)
-	m.mu.Lock()
-	if m.refresh == call {
-		m.refresh = nil
-	}
-	close(call.done)
-	m.mu.Unlock()
-	return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
+	go func() {
+		completed := false
+		defer func() {
+			if !completed {
+				call.err = errors.New("внутренняя ошибка обновления узлов")
+			}
+			cancel()
+			m.mu.Lock()
+			if m.refresh == call {
+				m.refresh = nil
+			}
+			close(call.done)
+			m.mu.Unlock()
+		}()
+		call.nodes, call.warnings, call.err = m.refreshNodes(runCtx, cfg, prevNodes, call.version, targetSourceID)
+		completed = true
+	}()
+	return m.waitNodeRefresh(ctx, call)
 }
 
-func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []*subparser.Node, version uint64) ([]*subparser.Node, []string, error) {
+func (m *Manager) waitNodeRefresh(ctx context.Context, call *nodeRefresh) ([]*subparser.Node, []string, error) {
+	select {
+	case <-ctx.Done():
+		m.mu.Lock()
+		call.waiters--
+		if call.waiters <= 0 && call.cancel != nil {
+			call.cancel()
+		}
+		m.mu.Unlock()
+		return nil, nil, ctx.Err()
+	case <-call.done:
+		return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
+	}
+}
+
+func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []*subparser.Node, version uint64, targetSourceID string) ([]*subparser.Node, []string, error) {
 	prevBySource := map[string][]*subparser.Node{}
 	for _, n := range prevNodes {
 		if n == nil || n.SourceID == "" || n.SourceID == manualSourceID {
@@ -1200,7 +1264,22 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []
 	)
 
 	access := accessFor(ctx, cfg)
-	if err := access.check("", cfg.SubscriptionURLs...); err != nil {
+	if targetSourceID != "" {
+		found := false
+		for _, subURL := range cfg.SubscriptionURLs {
+			subURL = strings.TrimSpace(subURL)
+			if subURL != "" && subscriptionSourceID(subURL) == targetSourceID {
+				found = true
+				if err := access.check("", subURL); err != nil {
+					return nil, nil, err
+				}
+				break
+			}
+		}
+		if !found {
+			return nil, nil, errors.New("подписка не найдена")
+		}
+	} else if err := access.check("", cfg.SubscriptionURLs...); err != nil {
 		return nil, nil, err
 	}
 	client := access.client(m.httpClient)
@@ -1225,7 +1304,9 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []
 		srcID := subscriptionSourceID(subURL)
 		safeURL := engine.RedactSecrets(subURL)
 		preserveCached := func(reason string) {
-			warnings = append(warnings, reason)
+			if reason != "" {
+				warnings = append(warnings, reason)
+			}
 			if cached := prevBySource[srcID]; len(cached) > 0 {
 				baseName := cached[0].Group
 				if baseName == "" || baseName == LocalConnectionsGroup {
@@ -1234,6 +1315,10 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []
 				baseTotals[baseName]++
 				fetched = append(fetched, fetchedSub{sourceID: srcID, baseName: baseName, nodes: cached})
 			}
+		}
+		if targetSourceID != "" && srcID != targetSourceID {
+			preserveCached("")
+			continue
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
@@ -1399,10 +1484,10 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 	if st := m.orch.Status(); st.State == engine.StateConnected {
 		return st, nil
 	}
-	return m.startLocked(ctx, m.GetConfig())
+	return m.startLocked(ctx, m.GetConfig(), false)
 }
 
-func (m *Manager) startLocked(ctx context.Context, cfg UserConfig) (engine.StatusSnapshot, error) {
+func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnected bool) (engine.StatusSnapshot, error) {
 	defer m.notifyStatus()
 	if cfg.NodeSelectionRequired {
 		return m.orch.Status(), errors.New("выберите сервер для подключения")
@@ -1416,16 +1501,42 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig) (engine.Statu
 	var planHash string
 	var warnings []string
 	if !strings.EqualFold(cfg.RoutingMode, "proxy") && !strings.EqualFold(cfg.RoutingMode, "direct") {
+		epoch := m.stopEpoch
+		opLocked := true
+		defer func() {
+			if !opLocked {
+				m.opMu.Lock()
+			}
+		}()
+		// Release opMu while preparing/fetching uncached RULE-SET, modules, or MMDB
+		// so Stop(), SelectNode(), and SaveConfig() remain responsive.
+		m.opMu.Unlock()
+		opLocked = false
 		b, err := m.beginBuild(&cfg, accessFor(ctx, cfg))
 		if err != nil {
+			m.opMu.Lock()
+			opLocked = true
 			return m.orch.Status(), err
 		}
 		defer b.close()
 		p := activeProfile(&cfg)
 		before := m.previousFinal(*p, cfg.Modules)
 		compileInput, err = b.prepare(p, activeNode)
+		m.opMu.Lock()
+		opLocked = true
 		if err != nil {
 			return m.orch.Status(), err
+		}
+		if epoch != m.stopEpoch {
+			return m.orch.Status(), context.Canceled
+		}
+		if ctx.Err() != nil {
+			return m.orch.Status(), ctx.Err()
+		}
+		if !allowConnected {
+			if st := m.orch.Status(); st.State == engine.StateConnected {
+				return st, nil
+			}
 		}
 		if before != "" && before != p.EffectiveFinal {
 			return m.orch.Status(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
@@ -1507,7 +1618,7 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	m.orch.Logs().Ingest("INFO", "service", "auto-connecting to last selected server on launch")
-	_, err := m.startLocked(ctx, cfg)
+	_, err := m.startLocked(ctx, cfg, false)
 	return true, err
 }
 

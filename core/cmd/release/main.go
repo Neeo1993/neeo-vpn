@@ -29,7 +29,7 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	b, rest := pem.Decode(data)
-	if b == nil || b.Type != "PRIVATE KEY" || len(rest) > 0 {
+	if b == nil || b.Type != "PRIVATE KEY" || len(bytes.TrimSpace(rest)) > 0 {
 		return nil, fmt.Errorf("expected a single PKCS#8 key")
 	}
 	v, err := x509.ParsePKCS8PrivateKey(b.Bytes)
@@ -73,11 +73,17 @@ func run(args []string) error {
 	path, sigPath := filepath.Join(dir, release.ManifestName), filepath.Join(dir, release.SignatureName)
 	if op == "sign" {
 		var sigs []byte
-		for _, path := range args[3:] {
-			key, err := readKey(path)
+		seen := make(map[string]struct{}, len(args[3:]))
+		for _, keyPath := range args[3:] {
+			key, err := readKey(keyPath)
 			if err != nil {
 				return err
 			}
+			pubKey := string(key.Public().(ed25519.PublicKey))
+			if _, dup := seen[pubKey]; dup {
+				return fmt.Errorf("duplicate signing key: %s", keyPath)
+			}
+			seen[pubKey] = struct{}{}
 			sigs = append(sigs, ed25519.Sign(key, encoded)...)
 		}
 		if _, err = release.Verify(encoded, sigs, version, release.TrustedKeys()); err != nil {

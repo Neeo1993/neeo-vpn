@@ -38,6 +38,7 @@ type Stats struct {
 	DomainKeywords int
 	IPCIDRs        int
 	Skipped        int
+	Unsupported    int
 	ASNs           []string
 	FirstSkipped   int
 }
@@ -64,6 +65,7 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 		seenSuffix  = map[string]bool{}
 		seenKeyword = map[string]bool{}
 		seenIPCIDR  = map[string]bool{}
+		seenASN     = map[string]bool{}
 	)
 
 	addDomain := func(v string) {
@@ -176,9 +178,15 @@ func ParseRuleSet(raw string) (*SingBoxRuleSet, Stats) {
 					stats.Skipped++
 					continue
 				}
-				stats.ASNs = append(stats.ASNs, strconv.FormatUint(num, 10))
+				asnStr := strconv.FormatUint(num, 10)
+				if !seenASN[asnStr] {
+					seenASN[asnStr] = true
+					stats.ASNs = append(stats.ASNs, asnStr)
+				}
 			case "IP-CIDR", "IP-CIDR6":
 				addCIDR(val)
+			case "DOMAIN-REGEX", "URL-REGEX", "USER-AGENT", "PROCESS-NAME", "PROCESS-PATH", "DEST-PORT", "SRC-IP-CIDR", "SRC-PORT", "PROTOCOL", "GEOIP", "AND", "OR", "NOT":
+				stats.Unsupported++
 			default:
 				stats.Skipped++
 			}

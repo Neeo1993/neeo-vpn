@@ -36,7 +36,7 @@ class NeeoTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val rt = NeeoApp.instance.runtime
-        val active = rt.lastState == "connected" || rt.lastState == "connecting"
+        val active = rt.lastState == "connected" || rt.lastState == "connecting" || rt.lastState == "reloading"
         if (active) {
             Thread {
                 try {

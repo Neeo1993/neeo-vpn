@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
@@ -33,9 +34,16 @@ type choices struct {
 }
 
 func sourceContext(r *http.Request) context.Context {
+	rawGrants := strings.Split(r.Header.Get("X-Neeo-Allow-HTTP"), ",")
+	grants := make([]string, 0, len(rawGrants))
+	for _, g := range rawGrants {
+		if g = strings.TrimSpace(g); g != "" {
+			grants = append(grants, g)
+		}
+	}
 	return context.WithValue(r.Context(), choiceKey{}, choices{
-		grants: strings.Split(r.Header.Get("X-Neeo-Allow-HTTP"), ","),
-		final:  confparser.Policy(r.Header.Get("X-Neeo-Final")),
+		grants: grants,
+		final:  confparser.Policy(strings.TrimSpace(r.Header.Get("X-Neeo-Final"))),
 	})
 }
 
@@ -51,9 +59,16 @@ func sourceKey(origin, raw string) string {
 }
 
 type downloadAccess struct {
+	mu       sync.Mutex
 	ctx      context.Context
 	options  choices
 	approved map[string]string
+}
+
+func (a *downloadAccess) snapshotApproved() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.approved)
 }
 
 func accessFor(ctx context.Context, cfg UserConfig) *downloadAccess {
@@ -66,6 +81,8 @@ func accessFor(ctx context.Context, cfg UserConfig) *downloadAccess {
 }
 
 func (a *downloadAccess) check(origin string, sources ...string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	var prompt sourceConsent
 	seen := map[string]bool{}
 	for _, s := range sources {

@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"syscall"
 
@@ -18,6 +20,7 @@ import (
 	sblog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 
 	xrayproxyman "github.com/xtls/xray-core/app/proxyman"
@@ -356,4 +359,18 @@ func (b *coreRuntimeBackend) Traffic() (up, down int64, count int) {
 		}
 	}
 	return
+}
+
+func (b *coreRuntimeBackend) DialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
+	b.mu.Lock()
+	sb := b.sbBox
+	b.mu.Unlock()
+	if sb == nil {
+		return nil, errors.New("vpn tunnel is not running")
+	}
+	out, ok := sb.Outbound().Outbound("proxy")
+	if !ok {
+		return nil, errors.New("proxy outbound not available")
+	}
+	return out.DialContext(ctx, network, M.ParseSocksaddr(addr))
 }

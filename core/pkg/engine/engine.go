@@ -388,3 +388,22 @@ func (o *Orchestrator) Traffic() (int64, int64, int) {
 	}
 	return 0, 0, 0
 }
+
+type proxyDialer interface {
+	DialProxy(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// HasProxyDialer reports whether the backend can dial through an active proxy outbound.
+func (o *Orchestrator) HasProxyDialer() bool {
+	_, ok := o.backend.(proxyDialer)
+	return ok
+}
+
+// DialProxy establishes a connection through the running VPN proxy outbound.
+func (o *Orchestrator) DialProxy(ctx context.Context, network, addr string) (net.Conn, error) {
+	d, ok := o.backend.(proxyDialer)
+	if !ok {
+		return nil, fmt.Errorf("proxy dialer unavailable")
+	}
+	return d.DialProxy(ctx, network, addr)
+}
