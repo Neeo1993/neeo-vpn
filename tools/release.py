@@ -67,17 +67,16 @@ def version_info():
     return version, code
 
 
-def check_apk(path, version, code, release):
+def check_apk(path, version, code):
     home = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT") or Path.home()/"Library/Android/sdk"
     tools = Path(home)/"build-tools"/"35.0.0"
     certs = subprocess.check_output([tools/"apksigner","verify","--print-certs",path], text=True)
     metadata = subprocess.check_output([tools/"aapt","dump","badging",path], text=True)
     require(f"package: name='com.neeovpn.android' versionCode='{code}' versionName='{version}'" in metadata
             and "native-code: 'arm64-v8a'" in metadata, "Неверная версия, архитектура или пакет APK")
-    if release:
-        require("application-debuggable" not in metadata and
-                re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)",certs) == [CERT],
-                "APK не подписан эталонным релизным сертификатом")
+    require("application-debuggable" not in metadata, "В APK включена отладка")
+    require(re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)",certs) == [CERT],
+            "APK не подписан эталонным релизным сертификатом")
 
 
 def check_bundle(folder, version, code):
@@ -85,7 +84,7 @@ def check_bundle(folder, version, code):
     require({f.name for f in folder.iterdir()} == names and
             all(f.is_file() and not f.is_symlink() for f in folder.iterdir()), "Неверный комплект релиза")
     subprocess.run(["go","run","./cmd/release","verify",version,folder],cwd=ROOT/"core",check=True)
-    check_apk(folder/APK, version, code, True)
+    check_apk(folder/APK, version, code)
 
 
 def build_android(work, release):
@@ -94,11 +93,13 @@ def build_android(work, release):
     init.write_text("""gradle.beforeProject { p ->
         p.layout.buildDirectory.set(new File(System.getenv('NEEO_BUILD_ROOT'), p.name))
     }""")
-    variant = "release" if release else "debug"
-    tasks = ["assembleRelease","testReleaseUnitTest","lintRelease"] if release else ["assembleDebug","testDebugUnitTest"]
+    # Both bundles must update the installed app without enabling debugging.
+    tasks = ["assembleRelease", "testReleaseUnitTest"]
+    if release:
+        tasks.append("lintRelease")
     subprocess.run(["./gradlew","--no-watch-fs","--project-cache-dir",work/"cache","-I",init,*tasks],
                    cwd=ANDROID, env=dict(os.environ, NEEO_BUILD_ROOT=str(work)), check=True)
-    apk = work/"app/outputs/apk"/variant/f"app-{variant}.apk"
+    apk = work/"app/outputs/apk/release/app-release.apk"
     with zipfile.ZipFile(apk) as z:
         lib = "arm64-v8a/libneeocore.so"
         require(z.read("lib/"+lib) == (ANDROID/"app/src/main/jniLibs"/lib).read_bytes(),
@@ -139,7 +140,7 @@ def build(release, folder, version, code):
         verify_dlls()
         run("make","build-android-core")
         apk = build_android(work, release)
-        check_apk(apk, version, code, release)
+        check_apk(apk, version, code)
         with zipfile.ZipFile(apk) as z:
             require(keys_blob in z.read("lib/arm64-v8a/libneeocore.so"), "Неверные ключи обновления Android")
         if release:
@@ -149,7 +150,7 @@ def build(release, folder, version, code):
             check_bundle(bundle,version,code)
         else:
             shutil.copyfile(work/SETUP,bundle/"neeo-vpn-setup-test.exe")
-            shutil.copyfile(apk,bundle/"neeo-vpn-android-arm64-debug.apk")
+            shutil.copyfile(apk,bundle/"neeo-vpn-android-arm64-test.apk")
         bundle.rename(folder)
     print("Готово:", folder)
 

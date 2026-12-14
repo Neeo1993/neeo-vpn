@@ -96,6 +96,6 @@ dependencies {
 // Allow debug builds without release credentials. Never silently sign a release with a debug key.
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
-        check(hasReleaseSigning) { "Для release требуется ключ подписи Neeo VPN. Для тестов используйте assembleDebug." }
+        check(hasReleaseSigning) { "Для release и make build-test требуется ключ подписи Neeo VPN. Для локальной отладки доступен assembleDebug." }
     }
 }
