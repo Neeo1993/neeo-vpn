@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -460,18 +461,18 @@ func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) s
 	sb.WriteString("=== NEEO VPN DEBUG REPORT ===\n")
 	sb.WriteString(fmt.Sprintf("Generated: %s\n", time.Now().Format(time.RFC3339)))
 	sb.WriteString(fmt.Sprintf("State: %s | Node: %s | Conf: %s | XrayBridge: %v\n",
-		st.State, st.ActiveNodeName, st.ActiveConfName, st.XrayBridgeActive))
+		st.State, RedactSecrets(st.ActiveNodeName), RedactSecrets(st.ActiveConfName), st.XrayBridgeActive))
 	if st.LastError != "" {
 		sb.WriteString("LastError: " + RedactSecrets(st.LastError) + "\n")
 	}
 
 	if sbJSON != "" {
 		sb.WriteString("\n--- COMPILED SING-BOX CONFIG (SECRETS MASKED) ---\n")
-		sb.WriteString(RedactSecrets(sbJSON) + "\n")
+		sb.WriteString(redactConfig(sbJSON) + "\n")
 	}
 	if xrayJSON != "" {
 		sb.WriteString("\n--- COMPILED XRAY-CORE CONFIG (SECRETS MASKED) ---\n")
-		sb.WriteString(RedactSecrets(xrayJSON) + "\n")
+		sb.WriteString(redactConfig(xrayJSON) + "\n")
 	}
 
 	if len(b.xray) > 0 {
@@ -500,8 +501,48 @@ func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) s
 	return sb.String()
 }
 
+// Configs are JSON objects. Replace entire credential values, including
+// escaped strings and arrays, before rendering the report. Never fall back
+// to the original bytes if decoding or re-encoding fails.
+func redactConfig(raw string) string {
+	const omitted = "[конфигурация скрыта]"
+	var config map[string]any
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || config == nil {
+		return omitted
+	}
+	redactValues(config)
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return omitted
+	}
+	return string(data)
+}
+
+func redactValues(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if secretKeyRegex.MatchString(key) {
+				v[key] = "***REDACTED***"
+			} else {
+				v[key] = redactValues(child)
+			}
+		}
+	case []any:
+		for i, child := range v {
+			v[i] = redactValues(child)
+		}
+	case string:
+		return RedactSecrets(v)
+	}
+	return value
+}
+
+const secretKeys = `(?:uuid|password|pass|id|private_key|pre_shared_key|secret|token|authorization|username|user|raw_uri|ech_config_list)`
+
 var (
-	secretFieldRegex = regexp.MustCompile(`(?i)("(?:uuid|password|pass|id|private_key|pre_shared_key|secret|token|authorization|username|user|raw_uri|ech_config_list)"\s*:\s*")([^"]+)(")`)
+	secretKeyRegex   = regexp.MustCompile(`(?i)^` + secretKeys + `$`)
+	secretFieldRegex = regexp.MustCompile(`(?i)("` + secretKeys + `"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 	proxyURIRegex    = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic|naive\+https|naive\+quic|wireguard|wg)://[^\s"'<>]+`)
 	urlCredsRegex    = regexp.MustCompile(`(?i)(https?://)([^/\s@"'<>]+)@`)
 	urlQueryRegex    = regexp.MustCompile(`(?i)(https?://[^\s?"'<>]+)\?[^\s"'<>]+`)

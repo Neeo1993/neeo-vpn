@@ -159,3 +159,22 @@ func TestWireGuardMixedSubscription(t *testing.T) {
 		t.Fatal(sub, err)
 	}
 }
+
+func TestXrayJSONTransportIdentity(t *testing.T) {
+	const profile = `{"remarks":"Node","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"192.0.2.1","port":443,"password":"dummy"}]},"streamSettings":{"network":"ws","wsSettings":{"path":"/a","host":"node.example"}}}]}`
+	other := strings.Replace(profile, "/a", "/b", 1)
+	reordered := strings.Replace(profile, `"path":"/a","host":"node.example"`, `"host":"node.example","path":"/a"`, 1)
+	parse := func(profiles ...string) []*Node {
+		t.Helper()
+		sub, err := ParseSubscription(nil, []byte("["+strings.Join(profiles, ",")+"]"))
+		if err != nil || len(sub.Nodes) != 2 || sub.Nodes[0].ID == sub.Nodes[1].ID {
+			t.Fatalf("expected two distinct transports: %v", err)
+		}
+		return sub.Nodes
+	}
+	a := parse(profile, other, reordered)
+	b := parse(other, reordered)
+	if a[0].ID != b[1].ID || a[1].ID != b[0].ID {
+		t.Fatal("profile order changed a node ID")
+	}
+}

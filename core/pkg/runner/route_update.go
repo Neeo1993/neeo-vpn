@@ -23,6 +23,18 @@ func sameRoutes(a, b UserConfig) bool {
 		slices.Equal(a.Modules, b.Modules) && reflect.DeepEqual(a.Configs, b.Configs) && reflect.DeepEqual(a.DefaultRoutes, b.DefaultRoutes)
 }
 
+// Compare the committed state, not the candidate being prepared. UI-only
+// changes (theme, collapsed groups, etc.) do not invalidate a running build.
+func sameConnectionSettings(a, b UserConfig) bool {
+	return a.ActiveNodeID == b.ActiveNodeID && a.ActiveNodeSourceID == b.ActiveNodeSourceID &&
+		a.ActiveNodeName == b.ActiveNodeName && a.NodeSelectionRequired == b.NodeSelectionRequired &&
+		a.ActiveConfigID == b.ActiveConfigID && a.RoutingMode == b.RoutingMode &&
+		a.AllowInsecureTLS == b.AllowInsecureTLS && a.KillSwitchEnabled == b.KillSwitchEnabled &&
+		a.ClashAPIAddr == b.ClashAPIAddr && a.SplitTunnelMode == b.SplitTunnelMode &&
+		slices.Equal(a.SplitTunnelProcesses, b.SplitTunnelProcesses) &&
+		slices.Equal(a.ProxyDNSServers, b.ProxyDNSServers) && sameRoutes(a, b)
+}
+
 func snapshot(p ConfigProfile) *ConfigProfile {
 	p.Pending, p.Previous = nil, nil
 	p.PendingID, p.PendingFinal = "", ""
@@ -409,9 +421,7 @@ func (b *routeBuild) publish(ctx context.Context, before, cfg UserConfig, p *Con
 		return ConfInspection{}, err
 	}
 	now := m.GetConfig()
-	if !sameRoutes(before, now) || before.ActiveConfigID != now.ActiveConfigID || before.ActiveNodeID != now.ActiveNodeID ||
-		before.RoutingMode != now.RoutingMode || before.AllowInsecureTLS != now.AllowInsecureTLS || before.SplitTunnelMode != now.SplitTunnelMode ||
-		!slices.Equal(before.SplitTunnelProcesses, now.SplitTunnelProcesses) || before.ClashAPIAddr != now.ClashAPIAddr {
+	if !sameConnectionSettings(before, now) {
 		return ConfInspection{}, errors.New("настройки изменились во время проверки, повторите обновление")
 	}
 	st := m.orch.Status()

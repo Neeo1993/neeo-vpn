@@ -174,7 +174,9 @@ type Manager struct {
 	sourcesVersion      uint64
 	uiSession           string
 	configRev, nodesRev uint64
-	refresh             *nodeRefresh
+	nodeRefreshes       coalescer[nodeResult]
+	refreshSeq          uint64
+	publishedRefresh    map[string]uint64 // latest successful request per source
 	mu                  sync.Mutex
 	dataDir             string
 	orch                *engine.Orchestrator
@@ -742,6 +744,7 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 	}
 	if sourcesChanged {
 		m.sourcesVersion++
+		m.publishedRefresh = nil
 		m.nodes = retained
 		m.nodesRev++
 		m.lastWarnings = nil
@@ -830,7 +833,7 @@ func cloneConfig(cfg UserConfig) UserConfig {
 	return cfg
 }
 
-// SetCollapsedGroups persists the user's collapsed server group names without touching other settings.
+// SetCollapsedGroups persists the user's collapsed server group keys without touching other settings.
 func (m *Manager) SetCollapsedGroups(groups []string) error {
 	seen := map[string]bool{}
 	clean := make([]string, 0, len(groups))
@@ -1172,291 +1175,6 @@ func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, 
 	return insp, err
 }
 
-// A node refresh publishes only if the selected sources are unchanged.
-type nodeRefresh struct {
-	version  uint64
-	key      string
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
-	nodes    []*subparser.Node
-	warnings []string
-	err      error
-}
-
-// RefreshNodes shares a fetch among simultaneous callers for the same sources.
-// No manager lock is held during network I/O. A save invalidates older fetches.
-func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string, error) {
-	return m.RefreshSubscription(ctx, "")
-}
-
-// RefreshSubscription refreshes either all subscriptions (when targetSourceID == "")
-// or only the single subscription matching targetSourceID, preserving cached nodes of others.
-func (m *Manager) RefreshSubscription(ctx context.Context, targetSourceID string) ([]*subparser.Node, []string, error) {
-	targetSourceID = strings.TrimSpace(targetSourceID)
-	m.mu.Lock()
-	cfg := UserConfig{
-		SubscriptionURLs: m.cfg.SubscriptionURLs,
-		ManualNodeURIs:   m.cfg.ManualNodeURIs,
-		HTTPApproved:     maps.Clone(m.cfg.HTTPApproved),
-	}
-	key := geoKey(accessFor(ctx, cfg), "nodes", targetSourceID)
-	call := m.refresh
-	if call != nil && call.version == m.sourcesVersion && call.key == key {
-		call.waiters++
-		m.mu.Unlock()
-		return m.waitNodeRefresh(ctx, call)
-	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	call = &nodeRefresh{version: m.sourcesVersion, key: key, done: make(chan struct{}), cancel: cancel, waiters: 1}
-	m.refresh = call
-	prevNodes := m.nodes
-	m.mu.Unlock()
-
-	go func() {
-		completed := false
-		defer func() {
-			if !completed {
-				call.err = errors.New("внутренняя ошибка обновления узлов")
-			}
-			cancel()
-			m.mu.Lock()
-			if m.refresh == call {
-				m.refresh = nil
-			}
-			close(call.done)
-			m.mu.Unlock()
-		}()
-		call.nodes, call.warnings, call.err = m.refreshNodes(runCtx, cfg, prevNodes, call.version, targetSourceID)
-		completed = true
-	}()
-	return m.waitNodeRefresh(ctx, call)
-}
-
-func (m *Manager) waitNodeRefresh(ctx context.Context, call *nodeRefresh) ([]*subparser.Node, []string, error) {
-	select {
-	case <-ctx.Done():
-		m.mu.Lock()
-		call.waiters--
-		if call.waiters <= 0 && call.cancel != nil {
-			call.cancel()
-		}
-		m.mu.Unlock()
-		return nil, nil, ctx.Err()
-	case <-call.done:
-		return slices.Clone(call.nodes), slices.Clone(call.warnings), call.err
-	}
-}
-
-func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, prevNodes []*subparser.Node, version uint64, targetSourceID string) ([]*subparser.Node, []string, error) {
-	prevBySource := map[string][]*subparser.Node{}
-	for _, n := range prevNodes {
-		if n == nil || n.SourceID == "" || n.SourceID == manualSourceID {
-			continue
-		}
-		prevBySource[n.SourceID] = append(prevBySource[n.SourceID], n)
-	}
-
-	var (
-		allNodes = make([]*subparser.Node, 0, len(prevNodes))
-		warnings []string
-		seenID   = make(map[string]bool, len(prevNodes))
-	)
-
-	access := accessFor(ctx, cfg)
-	if targetSourceID != "" {
-		found := false
-		for _, subURL := range cfg.SubscriptionURLs {
-			subURL = strings.TrimSpace(subURL)
-			if subURL != "" && subscriptionSourceID(subURL) == targetSourceID {
-				found = true
-				if err := access.check("", subURL); err != nil {
-					return nil, nil, err
-				}
-				break
-			}
-		}
-		if !found {
-			return nil, nil, errors.New("подписка не найдена")
-		}
-	} else if err := access.check("", cfg.SubscriptionURLs...); err != nil {
-		return nil, nil, err
-	}
-	client := access.client(m.httpClient)
-	var denied *sourceConsent
-	type fetchedSub struct {
-		sourceID string
-		baseName string
-		nodes    []*subparser.Node
-	}
-	var fetched []fetchedSub
-	baseTotals := map[string]int{}
-	subIndex := 0
-	for _, subURL := range cfg.SubscriptionURLs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		subURL = strings.TrimSpace(subURL)
-		if subURL == "" {
-			continue
-		}
-		subIndex++
-		srcID := subscriptionSourceID(subURL)
-		safeURL := engine.RedactSecrets(subURL)
-		preserveCached := func(reason string) {
-			if reason != "" {
-				warnings = append(warnings, reason)
-			}
-			if cached := prevBySource[srcID]; len(cached) > 0 {
-				baseName := cached[0].Group
-				if baseName == "" || baseName == LocalConnectionsGroup {
-					baseName = fmt.Sprintf("Подписка %d", subIndex)
-				}
-				baseTotals[baseName]++
-				fetched = append(fetched, fetchedSub{sourceID: srcID, baseName: baseName, nodes: cached})
-			}
-		}
-		if targetSourceID != "" && srcID != targetSourceID {
-			preserveCached("")
-			continue
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-		if err != nil {
-			preserveCached(fmt.Sprintf("subscription %s: %v", safeURL, err))
-			continue
-		}
-		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
-		resp, err := client.Do(req)
-		if err != nil {
-			err = safeDownloadError(err)
-			var consent *sourceConsent
-			if errors.As(err, &consent) {
-				denied = consent
-			}
-			preserveCached(fmt.Sprintf("Подписка %d. %v", subIndex, err))
-			continue
-		}
-		const maxSubBytes = 8 << 20
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes+1))
-		resp.Body.Close()
-		if readErr != nil {
-			preserveCached(fmt.Sprintf("read subscription %s: %v", safeURL, readErr))
-			continue
-		}
-		if len(body) > maxSubBytes {
-			preserveCached(fmt.Sprintf("subscription %s exceeds size limit", safeURL))
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			preserveCached(fmt.Sprintf("subscription %s returned HTTP %d", safeURL, resp.StatusCode))
-			continue
-		}
-		sub, err := subparser.ParseSubscription(resp.Header, body)
-		if err != nil {
-			preserveCached(fmt.Sprintf("parse subscription %s: %v", safeURL, err))
-			continue
-		}
-		warnings = append(warnings, sub.Warnings...)
-		baseName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
-		if strings.EqualFold(baseName, LocalConnectionsGroup) {
-			baseName = fmt.Sprintf("Подписка %d", subIndex)
-		}
-		baseTotals[baseName]++
-		fetched = append(fetched, fetchedSub{sourceID: srcID, baseName: baseName, nodes: sub.Nodes})
-	}
-
-	baseOrdinals := map[string]int{}
-	for _, item := range fetched {
-		groupName := item.baseName
-		if baseTotals[item.baseName] > 1 {
-			baseOrdinals[item.baseName]++
-			groupName = fmt.Sprintf("%s #%d", item.baseName, baseOrdinals[item.baseName])
-		}
-		for _, n := range item.nodes {
-			if !seenID[n.ID] {
-				seenID[n.ID] = true
-				// Cached nodes may still be in use by /api/state, ping or the compiler.
-				if n.SourceID != "" {
-					copied := *n
-					n = &copied
-				}
-				n.SourceID = item.sourceID
-				if n.Protocol == subparser.ProtocolNaive {
-					n.Group = LocalConnectionsGroup
-				} else {
-					n.Group = groupName
-				}
-				allNodes = append(allNodes, n)
-			}
-		}
-	}
-
-	sources := configuredSources(cfg)
-	warnings = append(warnings, sources.warnings...)
-	for _, node := range sources.manual {
-		if !seenID[node.ID] {
-			allNodes = append(allNodes, node)
-		}
-	}
-
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	m.mu.Lock()
-	if m.sourcesVersion != version {
-		m.mu.Unlock()
-		return nil, nil, errors.New("список источников изменился, результат обновления отменён")
-	}
-	if !maps.Equal(access.approved, cfg.HTTPApproved) {
-		old := m.cfg.HTTPApproved
-		m.cfg.HTTPApproved = maps.Clone(old)
-		if m.cfg.HTTPApproved == nil {
-			m.cfg.HTTPApproved = map[string]string{}
-		}
-		maps.Copy(m.cfg.HTTPApproved, access.approved)
-		if err := m.saveConfigLocked(); err != nil {
-			m.cfg.HTTPApproved = old
-			m.mu.Unlock()
-			return nil, nil, err
-		}
-	}
-	if denied != nil {
-		m.lastWarnings = warnings
-		m.mu.Unlock()
-		return nil, warnings, denied
-	}
-	if len(allNodes) == 0 && (len(sources.subscriptions) > 0 || len(warnings) > 0) {
-		m.lastWarnings = warnings
-		m.mu.Unlock()
-		return nil, warnings, errors.New("нет доступных серверов (обновите подписку или проверьте ручные узлы)")
-	}
-	var err error
-	if !reflect.DeepEqual(m.nodes, allNodes) {
-		m.nodes = allNodes
-		m.nodesRev++
-	}
-	m.lastWarnings = warnings
-	// Keep the user's last selected node pinned within the SAME source (H10).
-	if m.cfg.ActiveNodeID != "" || m.cfg.ActiveNodeName != "" {
-		if matched := selectNode(allNodes, m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID); matched != nil {
-			if matched.ID != m.cfg.ActiveNodeID || matched.Name != m.cfg.ActiveNodeName || matched.SourceID != m.cfg.ActiveNodeSourceID {
-				prev := m.cfg
-				m.cfg.chooseNode(matched)
-				if err = m.saveConfigLocked(); err != nil {
-					m.cfg = prev
-				}
-			}
-		}
-	}
-	err = errors.Join(err, m.saveNodesCacheLocked())
-	m.mu.Unlock()
-	m.notifyStatus()
-	return allNodes, warnings, err
-}
-
 // Start connects the VPN using the selected RoutingMode ("proxy" / "config" / "direct")
 // and cached .conf / RULE-SET / MMDB resources.
 func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
@@ -1501,7 +1219,8 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 	var planHash string
 	var warnings []string
 	if !strings.EqualFold(cfg.RoutingMode, "proxy") && !strings.EqualFold(cfg.RoutingMode, "direct") {
-		epoch := m.stopEpoch
+		epoch, sources := m.stopEpoch, m.sourcesVersion
+		before := m.GetConfig()
 		opLocked := true
 		defer func() {
 			if !opLocked {
@@ -1520,7 +1239,7 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 		}
 		defer b.close()
 		p := activeProfile(&cfg)
-		before := m.previousFinal(*p, cfg.Modules)
+		previousFinal := m.previousFinal(*p, cfg.Modules)
 		compileInput, err = b.prepare(p, activeNode)
 		m.opMu.Lock()
 		opLocked = true
@@ -1538,7 +1257,15 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 				return st, nil
 			}
 		}
-		if before != "" && before != p.EffectiveFinal {
+		m.mu.Lock()
+		current := selectNode(m.nodes, activeNode.ID, "", activeNode.SourceID)
+		stale := sources != m.sourcesVersion || !sameConnectionSettings(before, m.cfg) ||
+			!reflect.DeepEqual(activeNode, current)
+		m.mu.Unlock()
+		if stale {
+			return m.orch.Status(), errors.New("сервер или настройки изменились во время подготовки, повторите подключение")
+		}
+		if previousFinal != "" && previousFinal != p.EffectiveFinal {
 			return m.orch.Status(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
 		}
 		warnings = b.warnings

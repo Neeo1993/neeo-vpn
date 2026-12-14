@@ -76,15 +76,16 @@ type WireGuardConfig struct {
 
 // Node is the canonical internal representation of a proxy server.
 type Node struct {
-	ID           string           `json:"id"`
-	SourceID     string           `json:"source_id,omitempty"`
-	Name         string           `json:"name"`
-	Group        string           `json:"group,omitempty"`
-	Protocol     Protocol         `json:"protocol"`
-	Server       string           `json:"server"`
-	Port         uint16           `json:"port"`
-	RawURI       string           `json:"raw_uri,omitempty"`
-	RequiresXray bool             `json:"requires_xray"`
+	ID           string   `json:"id"`
+	SourceID     string   `json:"source_id,omitempty"`
+	Name         string   `json:"name"`
+	Group        string   `json:"group,omitempty"`
+	GroupBase    string   `json:"group_base,omitempty"` // subscription title before duplicate numbering
+	Protocol     Protocol `json:"protocol"`
+	Server       string   `json:"server"`
+	Port         uint16   `json:"port"`
+	RawURI       string   `json:"raw_uri,omitempty"`
+	RequiresXray bool     `json:"requires_xray"`
 
 	// Common credentials / protocol fields
 	UUID       string `json:"uuid,omitempty"`

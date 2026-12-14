@@ -2943,34 +2943,39 @@ function sortNodesByPing(nodes) {
 }
 
 function buildNodeGroups(nodes) {
-  const map = new Map();
+  const groups = new Map();
   for (const n of (nodes || [])) {
-    const g = getNodeGroupName(n);
-    if (!map.has(g)) map.set(g, []);
-    map.get(g).push(n);
+    const name = getNodeGroupName(n);
+    const key = name === LOCAL_CONNECTIONS_GROUP || !n.source_id ? name : 'source:' + n.source_id;
+    if (!groups.has(key)) groups.set(key, {key, name, nodes: []});
+    groups.get(key).nodes.push(n);
   }
-  const names = Array.from(map.keys());
-  // Keep every subscription group in original order; place "Локальные подключения" neatly after them.
-  const regular = names.filter(g => g !== LOCAL_CONNECTIONS_GROUP);
-  const ordered = [...regular];
-  if (map.has(LOCAL_CONNECTIONS_GROUP)) ordered.push(LOCAL_CONNECTIONS_GROUP);
-  return ordered.map(name => ({ name, nodes: sortNodesByPing(map.get(name)) }));
+  const ordered = Array.from(groups.values()).filter(g => g.key !== LOCAL_CONNECTIONS_GROUP);
+  if (groups.has(LOCAL_CONNECTIONS_GROUP)) ordered.push(groups.get(LOCAL_CONNECTIONS_GROUP));
+  for (const g of ordered) g.nodes = sortNodesByPing(g.nodes);
+  return ordered;
+}
+
+let collapsedSave = Promise.resolve();
+function saveCollapsedGroups() {
+  const list = Array.from(collapsedGroups);
+  try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(list)); } catch (_) {}
+  if (appState && appState.config) appState.config.collapsed_groups = list;
+  collapsedGroupsDirty = true;
+  const save = collapsedSave.then(() => api('/api/collapsed-groups', 'POST', { groups: list }))
+    .catch(() => {})
+    .finally(() => { if (save === collapsedSave) collapsedGroupsDirty = false; });
+  collapsedSave = save;
 }
 
 function toggleNodeGroup(groupIdx) {
   const grp = renderedNodeGroups[groupIdx];
   if (!grp) return;
-  if (collapsedGroups.has(grp.name)) collapsedGroups.delete(grp.name);
-  else collapsedGroups.add(grp.name);
-  const list = Array.from(collapsedGroups);
-  try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(list)); } catch (_) {}
-  if (appState && appState.config) appState.config.collapsed_groups = list;
-  collapsedGroupsDirty = true;
+  if (collapsedGroups.has(grp.key)) collapsedGroups.delete(grp.key);
+  else collapsedGroups.add(grp.key);
+  saveCollapsedGroups();
   renderNodes((appState && appState.nodes) || []);
   document.querySelector('[data-group="' + groupIdx + '"]')?.focus({preventScroll:true});
-  api('/api/collapsed-groups', 'POST', { groups: list })
-    .catch(() => {})
-    .finally(() => { collapsedGroupsDirty = false; });
 }
 
 function renderPingTag(nodeId) {
@@ -3011,8 +3016,17 @@ function renderNodes(nodes) {
     else subscriptions.set(src.source_id, src);
   }
   renderedNodeGroups = buildNodeGroups(nodes);
+  // 0.8.0 persisted display labels. Keep the same source collapsed after a rename.
+  let migrated = false;
+  for (const grp of renderedNodeGroups) {
+    if (grp.key !== grp.name && collapsedGroups.delete(grp.name)) {
+      collapsedGroups.add(grp.key);
+      migrated = true;
+    }
+  }
+  if (migrated) saveCollapsedGroups();
   const html = renderedNodeGroups.map((grp, gIdx) => {
-    const collapsed = collapsedGroups.has(grp.name);
+    const collapsed = collapsedGroups.has(grp.key);
     const groupBusy = grp.nodes.every(n => !!pingPending[n.id]);
     const src = grp.name !== LOCAL_CONNECTIONS_GROUP && subscriptions.get(grp.nodes[0].source_id);
     if (src) shown.add(src.key);

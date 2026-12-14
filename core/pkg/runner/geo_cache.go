@@ -13,12 +13,12 @@ import (
 const networkFormat = 1
 
 // Only concurrent callers share an operation. There is no success TTL and
-// no failed result survives the request. The leader owns its staging dir.
+// no failed result survives the request. A cancelled job cannot gain new waiters.
 type coalescer[T any] struct {
 	mu   sync.Mutex
-	jobs map[string]*pendingGeo[T]
+	jobs map[string]*pendingJob[T]
 }
-type pendingGeo[T any] struct {
+type pendingJob[T any] struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
@@ -28,23 +28,22 @@ type pendingGeo[T any] struct {
 
 func (g *coalescer[T]) do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
 	g.mu.Lock()
-	if job := g.jobs[key]; job != nil {
+	if job := g.jobs[key]; job != nil && job.waiters > 0 {
 		job.waiters++
 		g.mu.Unlock()
 		return g.wait(ctx, job)
 	}
 	if g.jobs == nil {
-		g.jobs = make(map[string]*pendingGeo[T])
+		g.jobs = make(map[string]*pendingJob[T])
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	job := &pendingGeo[T]{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	job := &pendingJob[T]{done: make(chan struct{}), cancel: cancel, waiters: 1}
 	g.jobs[key] = job
 	g.mu.Unlock()
 
 	go func() {
-		completed := false
 		defer func() {
-			if !completed {
+			if recover() != nil {
 				job.err = errors.New("внутренняя ошибка загрузки ресурсов")
 			}
 			cancel()
@@ -56,12 +55,11 @@ func (g *coalescer[T]) do(ctx context.Context, key string, fn func(context.Conte
 			g.mu.Unlock()
 		}()
 		job.value, job.err = fn(runCtx)
-		completed = true
 	}()
 	return g.wait(ctx, job)
 }
 
-func (g *coalescer[T]) wait(ctx context.Context, job *pendingGeo[T]) (T, error) {
+func (g *coalescer[T]) wait(ctx context.Context, job *pendingJob[T]) (T, error) {
 	select {
 	case <-ctx.Done():
 		g.mu.Lock()

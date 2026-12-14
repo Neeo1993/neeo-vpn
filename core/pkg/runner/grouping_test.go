@@ -163,3 +163,47 @@ func TestAutoConnectDefaultAndActiveNodePersistence(t *testing.T) {
 		t.Fatalf("expected ActiveNodeID remapped to %q, got %q (%q)", nodeBID, remapped.ActiveNodeID, remapped.ActiveNodeName)
 	}
 }
+
+func TestRefreshDuplicateLabelsAfterRestart(t *testing.T) {
+	m, _ := selectionManager(t, t.TempDir())
+	cfg := m.GetConfig()
+	cfg.AutoCheckUpdates = false
+	cfg.SubscriptionURLs = []string{"https://example.test/first", "https://example.test/second"}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := nodeA
+		if r.URL.Path == "/second" {
+			body = nodeB
+		}
+		resp := textResponse(r, body)
+		resp.Header.Set("Profile-Title", "Same")
+		return resp, nil
+	})}
+	m.httpClient = client
+	nodes, _, err := m.RefreshNodes(t.Context())
+	if err != nil || len(nodes) != 2 {
+		t.Fatal("initial load", err)
+	}
+	// Simulate a 0.8.0 cache with display labels only.
+	m.mu.Lock()
+	for i, n := range m.nodes {
+		copy := *n
+		copy.GroupBase = ""
+		m.nodes[i] = &copy
+	}
+	err = m.saveNodesCacheLocked()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, idx := range []int{0, 1, 0} {
+		restarted, _ := selectionManager(t, m.DataDir())
+		restarted.httpClient = client
+		got, _, err := restarted.RefreshSubscription(t.Context(), nodes[idx].SourceID)
+		if err != nil || len(got) != 2 || got[0].Group != "Same #1" || got[1].Group != "Same #2" {
+			t.Fatalf("duplicate group labels changed on partial refresh: %v", err)
+		}
+	}
+}

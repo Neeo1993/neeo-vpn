@@ -397,9 +397,22 @@ func convertXrayOutboundToNode(out xraySubOutbound, remarks string) (*Node, erro
 	if node.Name == "" {
 		node.Name = fmt.Sprintf("%s:%d", node.Server, node.Port)
 	}
-	// Stable deterministic ID for JSON-sourced nodes.
-	idSeed := fmt.Sprintf("xrayjson|%s|%s|%s|%d|%s|%s|%s|%s",
-		node.Name, node.Protocol, node.Server, node.Port, node.UUID, node.Password, node.Transport.Type, node.TLS.ServerName)
-	node.ID = stableNodeID(idSeed)
+	id, err := node.XrayJSONID()
+	if err != nil {
+		return nil, err
+	}
+	node.ID = id
 	return node, nil
+}
+
+// XrayJSONID hashes the normalized profile, including transport options and TLS.
+// Encoding maps in key order makes the ID independent of JSON property order.
+// Cache and display metadata must not change the identity of the profile.
+func (n Node) XrayJSONID() (string, error) {
+	n.ID, n.SourceID, n.Group, n.GroupBase = "", "", "", ""
+	data, err := json.Marshal(n)
+	if err != nil {
+		return "", err
+	}
+	return stableNodeID("xrayjson|" + string(data)), nil
 }
