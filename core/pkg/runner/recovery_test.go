@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -15,14 +16,23 @@ import (
 
 type recoveryBackend struct {
 	testTunnel
+	mu     sync.Mutex
 	online atomic.Bool
 	down   atomic.Int64
 	change chan<- struct{}
 }
 
 func (b *recoveryBackend) WatchNetwork(c chan<- struct{}) (func() bool, func()) {
+	b.mu.Lock()
 	b.change = c
-	return b.online.Load, func() { b.change = nil }
+	b.mu.Unlock()
+	return b.online.Load, func() {
+		b.mu.Lock()
+		if b.change == c {
+			b.change = nil
+		}
+		b.mu.Unlock()
+	}
 }
 func (b *recoveryBackend) Traffic() (int64, int64, int) { return 0, b.down.Load(), 0 }
 

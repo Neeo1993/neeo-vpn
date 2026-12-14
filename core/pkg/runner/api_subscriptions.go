@@ -80,6 +80,10 @@ func registerSubscriptionsAPI(mux *http.ServeMux, mgr *Manager) {
 			writeJSON(w, 200, map[string]int{"count": len(nodes)})
 			return
 		}
+		if mgr.IsAndroid() {
+			writeJSON(w, http.StatusOK, map[string]any{"nodes": compactServerRows(nodes), "warnings": warnings})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "warnings": warnings})
 	})
 }

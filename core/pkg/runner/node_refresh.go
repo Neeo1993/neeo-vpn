@@ -99,6 +99,22 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 		m.mu.Unlock()
 		return nil, warnings, errors.New("нет доступных серверов (обновите подписку или проверьте ручные узлы)")
 	}
+	if targetSourceID != "" {
+		if _, ok := fresh[targetSourceID]; !ok && len(batch.warnings) > 0 {
+			hasCached := false
+			for _, n := range allNodes {
+				if n != nil && n.SourceID == targetSourceID {
+					hasCached = true
+					break
+				}
+			}
+			if !hasCached {
+				m.lastWarnings = warnings
+				m.mu.Unlock()
+				return nil, warnings, errors.New(batch.warnings[0])
+			}
+		}
+	}
 	// A 0.8.0 cache can identify the exact transport even when several new
 	// JSON profiles share the same name. Try this before the name fallback.
 	selectedID := m.cfg.ActiveNodeID

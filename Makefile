@@ -78,7 +78,12 @@ check-core:
 check-windows:
 	$(GO) -C installer/windows mod verify
 	$(GO) -C installer/windows test -mod=readonly -count=1 .
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C installer/windows vet -mod=readonly ./winutil ./uninstaller
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		cp -R installer/windows/. "$$tmp/"; \
+		mkdir -p "$$tmp/assets"; \
+		touch "$$tmp/assets/neeo-vpn.exe.gz" "$$tmp/assets/wintun.dll.gz" "$$tmp/assets/libcronet.dll.gz" "$$tmp/assets/uninstall.exe.gz"; \
+		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C "$$tmp" vet -mod=readonly ./... && \
+		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C "$$tmp" build -mod=readonly -o /dev/null . ./uninstaller
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core vet -mod=readonly -tags "$(CORE_BUILD_TAGS)" ./...
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core build -mod=readonly -tags "$(CORE_BUILD_TAGS)" -o /dev/null ./cmd/neeo-service
 

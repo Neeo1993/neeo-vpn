@@ -34,6 +34,27 @@ func TestProblemCategories(t *testing.T) {
 	if diagnose(context.Canceled, "connection") != nil {
 		t.Fatal("cancellation became an error prompt")
 	}
+	if diagnose(errors.New("request failed: context canceled"), "update") != nil {
+		t.Fatal("string-wrapped cancellation became an error prompt")
+	}
+	if p := diagnose(errors.New("dial tcp: context deadline exceeded"), "connection"); p == nil || p.Stage != "Соединение с сервером" {
+		t.Fatalf("string-wrapped deadline exceeded misclassified: %+v", p)
+	}
+	if p := diagnose(errors.New("tls handshake failed"), "configuration"); p == nil || p.Category != "connection" || p.Stage != "Проверка TLS" {
+		t.Fatalf("TLS error during profile switch misclassified: %+v", p)
+	}
+	if p := diagnose(errors.New("загрузка .conf: HTTP 500"), "connection"); p == nil || p.Category != "routing" {
+		t.Fatalf(".conf load error during Start misclassified: %+v", p)
+	}
+	body := map[string]any{}
+	addUpdateProblem(body, UpdateInfo{Error: "context canceled"})
+	addStatusProblem(body, "context canceled")
+	if _, ok := body["update_problem"]; ok {
+		t.Fatal("expected update_problem to be omitted on cancellation")
+	}
+	if _, ok := body["problem"]; ok {
+		t.Fatal("expected problem to be omitted on cancellation")
+	}
 }
 
 func TestProblemDoesNotCopyCredentialsOrAlterConsent(t *testing.T) {

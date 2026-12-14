@@ -68,7 +68,11 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		started, err := mgr.AutoConnectIfEnabled(context.Background())
 		st, _, _ := mgr.Status()
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"started": started, "error": err.Error(), "problem": diagnose(err, "connection"), "status": st})
+			body := map[string]any{"started": started, "error": err.Error(), "status": st}
+			if p := diagnose(err, "connection"); p != nil {
+				body["problem"] = p
+			}
+			writeJSON(w, http.StatusBadRequest, body)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"started": started, "status": st})
@@ -81,7 +85,11 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		st, err := mgr.Stop()
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "problem": diagnose(err, "connection"), "status": st})
+			body := map[string]any{"error": err.Error(), "status": st}
+			if p := diagnose(err, "connection"); p != nil {
+				body["problem"] = p
+			}
+			writeJSON(w, http.StatusInternalServerError, body)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": st})

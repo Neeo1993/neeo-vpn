@@ -84,16 +84,23 @@ func (m *Manager) prefetchUnloadedPresets() {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	baseCtx := m.lifeCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
 	defer cancel()
 
 	for _, id := range unloadedIDs {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := m.changeRoutes(ctx, routeEdit{refresh: true, id: id, background: true}); err != nil {
 			m.orch.Logs().Ingest("WARN", "preset", fmt.Sprintf("prefetch config %s: %v", id, err))
 		}
 	}
-	if (needCountry || needASN) && len(unloadedIDs) == 0 {
-		if insp, _ := m.changeRoutes(context.Background(), routeEdit{geo: true, background: true}); len(insp.Warnings) > 0 {
+	if (needCountry || needASN) && len(unloadedIDs) == 0 && ctx.Err() == nil {
+		if insp, _ := m.changeRoutes(ctx, routeEdit{geo: true, background: true}); len(insp.Warnings) > 0 {
 			warns := insp.Warnings
 			m.orch.Logs().Ingest("WARN", "preset", "prefetch geoip: "+strings.Join(warns, "; "))
 		}

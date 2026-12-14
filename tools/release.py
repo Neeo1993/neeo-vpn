@@ -127,9 +127,9 @@ def build(release, folder, version, code):
             subprocess.run(cmd, cwd=ROOT, check=True)
         run("make","test-core")
         run("go","-C","installer/windows","test",".")
+        run("make","build-installer-windows",f"DIST_DIR={work}")
         subprocess.run(["go","vet","./..."],cwd=ROOT/"installer/windows",check=True,
                        env=dict(os.environ, GOOS="windows",GOARCH="amd64",CGO_ENABLED="0"))
-        run("make","build-installer-windows",f"DIST_DIR={work}")
         setup = (work/SETUP).read_bytes()
         keys_blob = (ROOT / "core/pkg/release/keys.txt").read_bytes()
         require(keys_blob in (work/"neeo-vpn.exe").read_bytes(), "Неверные ключи обновления Windows")

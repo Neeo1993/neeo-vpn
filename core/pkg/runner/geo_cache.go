@@ -93,7 +93,12 @@ type geoDownload struct {
 
 func (b *routeBuild) downloadDatabase(raw, name string) (geoDownload, error) {
 	return b.m.geoFiles.do(b.access.ctx, geoKey(b.access, raw, name), func(runCtx context.Context) (geoDownload, error) {
-		path := filepath.Join(b.dir, name)
+		stageDir, err := b.m.openStore()
+		if err != nil {
+			return geoDownload{}, err
+		}
+		defer b.m.closeStore(stageDir)
+		path := filepath.Join(stageDir, name)
 		cacheCopy := *b.cache
 		cacheCopy.Context = runCtx
 		if _, err := cacheCopy.RefreshMMDB(raw, path, false); err != nil {

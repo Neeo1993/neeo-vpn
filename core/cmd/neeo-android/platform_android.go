@@ -417,11 +417,15 @@ func (m *androidInterfaceMonitor) Start() error {
 
 func (m *androidInterfaceMonitor) Close() error {
 	m.platform.mu.Lock()
+	stopNative := false
 	if m.platform.monitor == m {
 		m.platform.monitor = nil
+		stopNative = true
 	}
 	m.platform.mu.Unlock()
-	C.android_stop_default_interface_monitor()
+	if stopNative {
+		C.android_stop_default_interface_monitor()
+	}
 	return nil
 }
 

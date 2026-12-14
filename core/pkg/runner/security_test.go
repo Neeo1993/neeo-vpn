@@ -102,6 +102,39 @@ func TestAndroidUIOriginAndDocument(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.String() != desktopAppHTML {
 		t.Fatal("desktop browser bootstrap changed")
 	}
+	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cache-Control") != "no-store" ||
+		w.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing desktop security headers: %v", w.Header())
+	}
+	w404 := httptest.NewRecorder()
+	uiPage(false).ServeHTTP(w404, httptest.NewRequest(http.MethodGet, "/unknown", nil))
+	if w404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown desktop path, got %d", w404.Code)
+	}
+	w405 := httptest.NewRecorder()
+	uiPage(false).ServeHTTP(w405, httptest.NewRequest(http.MethodPost, "/", nil))
+	if w405.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for POST /, got %d", w405.Code)
+	}
+}
+
+func TestAndroidNonCompactStateRedactsSecrets(t *testing.T) {
+	m, _ := setupSelection(t)
+	cfg := m.GetConfig()
+	cfg.SubscriptionURLs = []string{"https://panel.example/api/sub/PathTokenSecret999"}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.SetAndroidHooks(&AndroidHooks{})
+	w := httptest.NewRecorder()
+	uiMux(m, true).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "PathTokenSecret999") || strings.Contains(body, "vless://") {
+		t.Fatal("Android non-compact /api/state exposed subscription URL or raw node URI")
+	}
 }
 
 func TestAddConfigProfile_RejectsLocalFilePathAndHTML(t *testing.T) {

@@ -22,7 +22,11 @@ func registerUpdatesAPI(mux *http.ServeMux, mgr *Manager) {
 			return
 		}
 		if err := mgr.ApplyUpdate(r.Context()); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "problem": diagnose(err, "update"), "update": mgr.GetUpdateInfo()})
+			body := map[string]any{"error": err.Error(), "update": mgr.GetUpdateInfo()}
+			if p := diagnose(err, "update"); p != nil {
+				body["problem"] = p
+			}
+			writeJSON(w, http.StatusBadRequest, body)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true})

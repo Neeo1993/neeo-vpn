@@ -91,17 +91,24 @@ function updateStatusUI(st, cfg, nodes) {
 }
 
 let problemCategory = '';
-function showProblem(message, problem, nodeID) {
+let dismissedStatusError = '';
+let activeActionProblem = false;
+function showProblem(message, problem, nodeID, isAction = false) {
   const node = appState?.nodes?.find(n => n.id === nodeID);
   const title = [node?.name, node?.protocol?.toUpperCase()].filter(Boolean).join(' · ');
   const el = document.getElementById('problemText');
   const text = [title, message].filter(Boolean).join('\n');
   if (el.textContent !== text) el.textContent = text;
   problemCategory = problem?.category || '';
+  activeActionProblem = !!isAction;
   document.getElementById('errBanner').style.display = 'block';
 }
 
-function dismissProblem() {
+function dismissProblem(manual = true) {
+  if (manual && appState?.status?.last_error) {
+    dismissedStatusError = appState.status.last_error;
+  }
+  activeActionProblem = false;
   document.getElementById('errBanner').style.display = 'none';
   document.getElementById('problemText').textContent = '';
   problemCategory = '';
@@ -117,7 +124,8 @@ async function changeConnection(action, nodeID = selectedNodeID()) {
   busyConnecting = true;
   updateStatusUI(appState.status, appState.config, appState.nodes);
   let failure;
-  dismissProblem();
+  dismissedStatusError = '';
+  dismissProblem(false);
   try {
     await action();
   } catch (e) {
@@ -127,7 +135,7 @@ async function changeConnection(action, nodeID = selectedNodeID()) {
     try { await loadState(false); }
     catch (e) { toast('Не удалось получить состояние VPN. ' + e.message); }
     busyConnecting = false;
-    if (failure) showProblem(failure.message, failure.problem, nodeID);
+    if (failure) showProblem(failure.message, failure.problem, nodeID, true);
     updateStatusUI(appState.status, appState.config, appState.nodes);
   }
 }

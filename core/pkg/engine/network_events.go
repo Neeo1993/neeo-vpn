@@ -9,12 +9,37 @@ func (b *LogBus) signalFailureLocked(detail string) {
 		return
 	}
 	msg := strings.ToLower(detail)
-	for _, s := range []string{"certificate", "authentication", "unauthorized", "handshake failure", "invalid", "rejected", "context canceled"} {
+	for _, s := range []string{"certificate", "authentication", "unauthorized", "handshake failure", "invalid", "rejected", "context canceled", "use of closed network connection"} {
 		if strings.Contains(msg, s) {
 			return
 		}
 	}
-	for _, s := range []string{"network is unreachable", "no route to host", "connection timed out", "i/o timeout", "connection refused", "network is down", "wsarecv: an existing connection"} {
+	for _, s := range []string{
+		"network is unreachable",
+		"no route to host",
+		"connection timed out",
+		"i/o timeout",
+		"connection refused",
+		"network is down",
+		"wsarecv:",
+		"wsasend:",
+		"connectex:",
+		"unreachable network",
+		"did not properly respond",
+		"forcibly closed by the remote host",
+		"an established connection was aborted",
+		"actively refused",
+		"no recent network activity",
+		"handshake timeout",
+		"err_connection_timed_out",
+		"err_network_changed",
+		"err_internet_disconnected",
+		"err_address_unreachable",
+		"err_connection_reset",
+		"err_connection_closed",
+		"err_timed_out",
+		"err_connection_refused",
+	} {
 		if strings.Contains(msg, s) {
 			select {
 			case b.failures <- struct{}{}:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -243,6 +244,123 @@ func TestDebugReportEscapedPassword(t *testing.T) {
 	if strings.Contains(report, "testmarker") || !strings.Contains(report, "Sample") {
 		t.Fatal("expected a masked password and preserved node name")
 	}
+}
+
+func TestDebugReportRedactsPathTokenSubscriptionURL(t *testing.T) {
+	m, _ := setupSelection(t)
+	cfg := m.GetConfig()
+	const subURL = "https://panel.example/api/sub/PathSecretXYZ123"
+	cfg.SubscriptionURLs = []string{subURL}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.orch.Logs().Ingest("WARN", "updater", "failed fetching "+subURL)
+	report := m.DebugReport()
+	if strings.Contains(report, "PathSecretXYZ123") {
+		t.Fatalf("path-based subscription token leaked in debug report:\n%s", report)
+	}
+}
+
+func TestGeoDownloadLeaderCancelPreservesWaiterStageDir(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := setupSelection(t)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		const dbURL = "https://geo.example/Country.mmdb"
+		// Fake minimal valid MMDB? Even before MMDB validation, RefreshMMDB writes to stageDir;
+		// check that the waiter fails with an MMDB format error (or succeeds), never ENOENT on stageDir!
+		m.cache.DirectClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			close(started)
+			<-release
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("not-a-mmdb")), Header: http.Header{}, Request: r}, nil
+		})}
+		cfg := m.GetConfig()
+		leadCtx, leadCancel := context.WithCancel(t.Context())
+		leadBuild, err := m.beginBuild(&cfg, accessFor(leadCtx, cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitBuild, err := m.beginBuild(&cfg, accessFor(t.Context(), cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer waitBuild.close()
+
+		leadErr := make(chan error, 1)
+		go func() {
+			_, err := leadBuild.downloadDatabase(dbURL, "Country.mmdb")
+			leadBuild.close()
+			leadErr <- err
+		}()
+		<-started
+		waitErr := make(chan error, 1)
+		go func() {
+			_, err := waitBuild.downloadDatabase(dbURL, "Country.mmdb")
+			waitErr <- err
+		}()
+		synctest.Wait()
+		leadCancel()
+		if err := <-leadErr; !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader err = %v, want context.Canceled", err)
+		}
+		close(release)
+		err = <-waitErr
+		if err != nil && (errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file or directory")) {
+			t.Fatalf("waiter failed because leader deleted staging dir: %v", err)
+		}
+	})
+}
+
+func TestGeoForegroundRefreshDoesNotJoinStaleBackground(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := setupSelection(t)
+		cfg := m.GetConfig()
+		cfg.CountryMMDBURL = "https://geo.example/Country.mmdb"
+		cfg.ASNMMDBURL = ""
+		if err := m.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		var hits atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		m.cache.DirectClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			n := hits.Add(1)
+			if n == 1 {
+				close(started)
+				<-release
+			}
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("err")), Header: http.Header{}, Request: r}, nil
+		})}
+		bgDone := make(chan error, 1)
+		go func() {
+			_, err := m.changeRoutes(t.Context(), routeEdit{geo: true, background: true})
+			bgDone <- err
+		}()
+		<-started
+		// Mutate config while background geo refresh is in-flight.
+		cfg = m.GetConfig()
+		cfg.SplitTunnelMode = "exclude"
+		if err := m.SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		// Foreground refresh must run its own applyRoutes (not join bg's geoUpdates),
+		// even while sharing the underlying geoFiles download.
+		fgDone := make(chan error, 1)
+		go func() {
+			_, err := m.changeRoutes(t.Context(), routeEdit{geo: true, background: false})
+			fgDone <- err
+		}()
+		synctest.Wait()
+		close(release)
+		<-bgDone
+		fgErr := <-fgDone
+		if errors.Is(fgErr, context.Canceled) {
+			t.Fatalf("foreground refresh inherited background context.Canceled: %v", fgErr)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected geoFiles coalescing to share download, hits=%d", hits.Load())
+		}
+	})
 }
 
 func TestRefreshKeepsSelectedLegacyJSONTransport(t *testing.T) {

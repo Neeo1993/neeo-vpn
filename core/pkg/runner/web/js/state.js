@@ -87,9 +87,13 @@ async function readState(fillInputs, force) {
   }
 
   if (st.last_error) {
-    showProblem(problemMessage(next.problem, st.last_error), next.problem, selectedNodeID());
+    if (dismissedStatusError !== st.last_error) {
+      dismissedStatusError = '';
+      showProblem(problemMessage(next.problem, st.last_error), next.problem, selectedNodeID(), false);
+    }
   } else {
-    dismissProblem();
+    dismissedStatusError = '';
+    if (!activeActionProblem) dismissProblem(false);
   }
 
   const warnEl = document.getElementById('warnBanner');

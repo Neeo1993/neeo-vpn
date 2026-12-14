@@ -292,7 +292,11 @@ func TestLateRefreshCannotOverwriteEditor(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { _, err := m.RefreshConfigProfile(ctx, p.ID); done <- err }()
-	<-ready
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("refresh returned before reaching server: %v", err)
+	}
 	p.RawCache = "[Rule]\nFINAL,REJECT"
 	_, err := m.UpdateConfigProfile(ctx, p)
 	close(release)

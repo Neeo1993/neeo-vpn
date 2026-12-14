@@ -137,4 +137,31 @@ vm.runInContext(`
   renderSidebar('android',true);
   assert(!elements.get('appShell').classList['compact-sidebar']);
   assert(elements.get('toggleSidebar').hidden);
+
+  // Error banner dismissal persistence & rollback error preservation
+  appState.status = {state:'disconnected', last_error:'timeout error'};
+  showProblem('Timeout', {category:'connection'}, 'a', false);
+  dismissProblem();
+  assert.equal(dismissedStatusError, 'timeout error');
+  assert.equal(elements.get('errBanner').style.display, 'none');
+  showProblem('Rollback failed', {category:'connection'}, 'b', true);
+  assert.equal(activeActionProblem, true);
+  assert.equal(elements.get('errBanner').style.display, 'block');
+  dismissProblem(false);
+  assert.equal(activeActionProblem, false);
+
+  // Update button re-enabling after failed apply and mobile button disabling
+  renderUpdateUI({applying:true, latest_version:'0.9.0'});
+  assert.equal(elements.get('checkUpdateBtn').disabled, true);
+  assert.equal(elements.get('mobUpdateBtn').disabled, true);
+  renderUpdateUI({applying:false, error:'failed'});
+  assert.equal(elements.get('checkUpdateBtn').disabled, false);
+  assert.equal(elements.get('mobUpdateBtn').disabled, false);
+
+  // Log delta merge and reset handling
+  logsData = {proxy:[{seq:1}], dns:[], system:[]};
+  mergeLogs({reset:false, cursor:'c1', seq:2, counts:{proxy:2, dns:0, system:0}, proxy:[{seq:2}], dns:[], system:[]});
+  assert.deepEqual(logsData.proxy.map(e => e.seq), [2, 1]);
+  mergeLogs({reset:true, cursor:'c2', seq:5, counts:{proxy:1, dns:0, system:0}, proxy:[{seq:5}], dns:[], system:[]});
+  assert.deepEqual(logsData.proxy.map(e => e.seq), [5]);
 })()`, ctx).catch(err => { console.error(err); process.exitCode = 1; });

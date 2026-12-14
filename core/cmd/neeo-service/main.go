@@ -294,7 +294,7 @@ func runDryCompile(confPath, modPath, uri string, showSecrets bool) error {
 	}
 	text := string(out)
 	if !showSecrets {
-		text = engine.RedactSecrets(text)
+		text = engine.RedactConfig(text)
 	}
 	fmt.Println(text)
 	return nil

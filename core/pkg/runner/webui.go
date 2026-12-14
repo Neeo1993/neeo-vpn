@@ -156,24 +156,39 @@ func ServeOnListener(ctx context.Context, mgr *Manager, ln net.Listener) error {
 	return ServeOnListenerWithOptions(ctx, mgr, ln, ServeOptions{})
 }
 
+func setUISecurityHeaders(w http.ResponseWriter) {
+	// The UI contains inline styles and event handlers. No frames, external
+	// scripts, forms or connections outside the current core are needed.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
 func uiPage(android bool) http.HandlerFunc {
 	page := desktopAppHTML
 	if android {
 		page = strings.Replace(page, "<html ", "<html data-android ", 1)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if android {
-			if r.Method != http.MethodGet || r.URL.RequestURI() != "/" {
+		if r.Method != http.MethodGet {
+			if android {
 				http.NotFound(w, r)
 				return
 			}
-			// The UI contains inline styles and event handlers. No frames, external
-			// scripts, forms or connections outside the current core are needed.
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("X-Frame-Options", "DENY")
-			w.Header().Set("Referrer-Policy", "no-referrer")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		if android {
+			if r.URL.RequestURI() != "/" {
+				http.NotFound(w, r)
+				return
+			}
+		} else if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		setUISecurityHeaders(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, page)
 	}
@@ -228,9 +243,13 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 		}
 		st, warnings, lastRefresh := mgr.Status()
 		cfg, nodes := mgr.uiSnapshot()
+		var nodesOut any = nodes
 		plat := runtime.GOOS
 		if mgr.IsAndroid() {
 			plat = "android"
+			// Keep subscription URLs and raw node credentials out of the Android WebView.
+			cfg.SubscriptionURLs, cfg.ManualNodeURIs = nil, nil
+			nodesOut = compactServerRows(nodes)
 		}
 		update := mgr.GetUpdateInfo()
 		resp := map[string]any{
@@ -242,7 +261,7 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 			"warnings":             warnings,
 			"last_refresh":         lastRefresh,
 			"config":               cfg,
-			"nodes":                nodes,
+			"nodes":                nodesOut,
 			"conf":                 mgr.inspectConf(cfg, ""),
 			"data_dir":             mgr.DataDir(),
 		}

@@ -61,7 +61,9 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
 
     @Volatile
     private var defaultNetCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
     private var idleReceiver: BroadcastReceiver? = null
+    private var netMonitorThread: android.os.HandlerThread? = null
 
     @Volatile
     private var physicalSystemDns: String = ""
@@ -172,26 +174,25 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     }
 
     override fun getSystemDns(): String {
-        val cached = physicalSystemDns
-        if (cached.isNotEmpty() && !cached.startsWith("172.19.0.")) {
-            return cached
+        if (defaultNetCallback != null) {
+            val cached = physicalSystemDns
+            if (cached.isNotEmpty() && !cached.startsWith("172.19.0.")) {
+                return cached
+            }
         }
         return try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            // Prefer the active network only if it is NOT our own VPN TUN (which advertises 172.19.0.2).
-            val active = cm.activeNetwork
-            if (active != null) {
-                val activeCaps = cm.getNetworkCapabilities(active)
-                if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    val lp = cm.getLinkProperties(active)
-                    val addr = lp?.dnsServers?.let(::physicalDns)
-                    if (!addr.isNullOrEmpty()) {
+            val selected = selectCurrentPhysicalNetwork(cm)
+            if (selected != null) {
+                val addr = cm.getLinkProperties(selected)?.dnsServers?.let(::physicalDns)
+                if (!addr.isNullOrEmpty()) {
+                    if (defaultNetCallback != null) {
                         physicalSystemDns = addr
-                        return addr
                     }
+                    return addr
                 }
             }
-            // Fallback: scan physical non-VPN internet networks.
+            // Fallback: scan physical non-VPN internet networks with valid IPv4 DNS.
             @Suppress("DEPRECATION")
             for (net in cm.allNetworks) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
@@ -200,7 +201,9 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                 val lp = cm.getLinkProperties(net) ?: continue
                 val addr = physicalDns(lp.dnsServers)
                 if (!addr.isNullOrEmpty()) {
-                    physicalSystemDns = addr
+                    if (defaultNetCallback != null) {
+                        physicalSystemDns = addr
+                    }
                     return addr
                 }
             }
@@ -319,10 +322,15 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         }
     }
 
+    @Synchronized
     override fun startDefaultInterfaceMonitor() {
         stopDefaultInterfaceMonitor()
+        var registeredCb: ConnectivityManager.NetworkCallback? = null
+        var thread: android.os.HandlerThread? = null
         try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            thread = android.os.HandlerThread("neeo-net-monitor").apply { start() }
+            val handler = android.os.Handler(thread.looper)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = refreshPhysicalNetwork(cm, this, network)
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
@@ -331,27 +339,48 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                     refreshPhysicalNetwork(cm, this, network)
                 override fun onLost(network: Network) = refreshPhysicalNetwork(cm, this, lost = network)
             }
-            defaultNetCallback = cb
             val req = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
+            defaultNetCallback = cb
+            netMonitorThread = thread
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                cm.registerBestMatchingNetworkCallback(req, cb, android.os.Handler(android.os.Looper.getMainLooper()))
+                cm.registerBestMatchingNetworkCallback(req, cb, handler)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                cm.registerNetworkCallback(req, cb, handler)
             } else {
                 cm.registerNetworkCallback(req, cb)
             }
-            refreshPhysicalNetwork(cm, cb)
+            registeredCb = cb
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                    if (!power.isDeviceIdleMode) refreshPhysicalNetwork(cm, cb)
+                    handler.post {
+                        try {
+                            val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                            if (!power.isDeviceIdleMode) refreshPhysicalNetwork(cm, cb)
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
             }
             ContextCompat.registerReceiver(appContext, receiver,
                 IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
             idleReceiver = receiver
+            refreshPhysicalNetwork(cm, cb)
         } catch (e: Throwable) {
+            if (registeredCb != null) {
+                runCatching {
+                    val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                    cm.unregisterNetworkCallback(registeredCb)
+                }
+            }
+            defaultNetCallback = null
+            idleReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+            idleReceiver = null
+            thread?.quitSafely()
+            netMonitorThread = null
+            physicalSystemDns = ""
             Log.w(TAG, "startDefaultInterfaceMonitor failed", e)
         }
     }
@@ -359,6 +388,28 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     // activeNetwork can be our own VPN. On older Android versions callbacks
     // also arrive for standby mobile data while Wi-Fi is still the best link.
     @Suppress("DEPRECATION")
+    private fun selectCurrentPhysicalNetwork(
+        cm: ConnectivityManager,
+        preferred: Network? = null,
+        lost: Network? = null
+    ): Network? {
+        val active = cm.activeNetwork
+        val candidates = (listOfNotNull(preferred, active) + cm.allNetworks).distinct()
+        val links = candidates.mapNotNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+            if (cm.getLinkProperties(net)?.interfaceName.isNullOrEmpty()) return@mapNotNull null
+            PhysicalLink(
+                net,
+                vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            )
+        }
+        val best = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) preferred else null
+        return selectPhysicalLink(links, active, best, lost)
+    }
+
     @Synchronized
     private fun refreshPhysicalNetwork(
         cm: ConnectivityManager,
@@ -368,28 +419,14 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     ) {
         if (defaultNetCallback !== owner) return
         try {
-            val active = cm.activeNetwork
-            val candidates = (listOfNotNull(preferred, active) + cm.allNetworks).distinct()
-            val links = candidates.mapNotNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
-                if (cm.getLinkProperties(net)?.interfaceName.isNullOrEmpty()) return@mapNotNull null
-                PhysicalLink(
-                    net,
-                    vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-                    internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-                    unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                )
-            }
-            val best = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) preferred else null
-            val network = selectPhysicalLink(links, active, best, lost)
+            val network = selectCurrentPhysicalNetwork(cm, preferred, lost)
             if (network == null) {
                 physicalSystemDns = ""
                 NeeoCoreBridge.nativeUpdateDefaultInterface("", -1, false, false)
             } else {
                 emitNetwork(cm, network)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Cannot refresh physical network", e)
         }
     }
@@ -399,13 +436,13 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             val caps = cm.getNetworkCapabilities(network) ?: return
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val lp = cm.getLinkProperties(network) ?: return
-            physicalSystemDns = physicalDns(lp.dnsServers).orEmpty()
             val ifName = lp.interfaceName ?: return
             val nif = try {
                 NetworkInterface.getByName(ifName)
             } catch (_: Throwable) {
                 null
             } ?: return
+            physicalSystemDns = physicalDns(lp.dnsServers).orEmpty()
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             NeeoCoreBridge.nativeUpdateDefaultInterface(ifName, nif.index, metered, false)
         } catch (_: Throwable) {
@@ -416,14 +453,18 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
     override fun stopDefaultInterfaceMonitor() {
         idleReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
         idleReceiver = null
-        val cb = defaultNetCallback ?: return
+        val cb = defaultNetCallback
         defaultNetCallback = null
         physicalSystemDns = ""
-        try {
-            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.unregisterNetworkCallback(cb)
-        } catch (_: Throwable) {
+        if (cb != null) {
+            try {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Throwable) {
+            }
         }
+        netMonitorThread?.quitSafely()
+        netMonitorThread = null
     }
 
     override fun onStatusChanged(state: String, node: String, mode: String) {

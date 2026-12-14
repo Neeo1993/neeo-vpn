@@ -12,7 +12,7 @@ concurrency:
 jobs:
   go:
     name: ${{ matrix.target }}
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -46,12 +46,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
       - run: make check-android
 
   report:
     needs: [go, android]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: Summarize checks

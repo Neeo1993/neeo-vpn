@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -171,5 +172,45 @@ func TestGroupRefreshAPIAndPreferences(t *testing.T) {
 	if !restored.SidebarCollapsed || restored.SubscriptionNames[first.SourceID] != "Работа" ||
 		!slices.Equal(restored.SubscriptionURLs, cfg.SubscriptionURLs) {
 		t.Fatal("preferences or sources changed on restart")
+	}
+}
+
+func TestSingleSubscriptionRefreshFailureReportsError(t *testing.T) {
+	m, _ := selectionManager(t, t.TempDir())
+	cfg := m.GetConfig()
+	cfg.AutoCheckUpdates = false
+	cfg.SubscriptionURLs = []string{"https://example.test/ok", "https://example.test/broken"}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/broken" {
+			return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("bad gateway")), Header: http.Header{}, Request: r}, nil
+		}
+		return textResponse(r, nodeA), nil
+	})}
+	h := uiHandler(m, ServeOptions{})
+	okSrc := sourceRows(cfg)[0]
+	brokenSrc := sourceRows(cfg)[1]
+
+	// Refresh working subscription first so m.Nodes() is non-empty.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/refresh-nodes?compact=1&scope=single", strings.NewReader(`{"source_id":"`+okSrc.SourceID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || len(m.Nodes()) != 1 {
+		t.Fatalf("ok single refresh failed: %d", w.Code)
+	}
+
+	// Refresh newly added broken subscription must fail with 400 + problem, not 200 OK.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/refresh-nodes?compact=1&scope=single", strings.NewReader(`{"source_id":"`+brokenSrc.SourceID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"problem"`) {
+		t.Fatalf("expected 400 with problem for broken new subscription, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(m.Nodes()) != 1 {
+		t.Fatal("existing subscription nodes were lost")
 	}
 }

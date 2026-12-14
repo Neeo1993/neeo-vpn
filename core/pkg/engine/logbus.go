@@ -115,7 +115,6 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 		clean = strings.TrimSpace(clean[prefix[1]:])
 	}
 
-	now := time.Now().Format("15:04:05")
 	level = strings.ToUpper(strings.TrimSpace(level))
 	if level == "" {
 		level = "INFO"
@@ -123,26 +122,45 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 
 	latency := ""
 	body := clean
-	if m := connMetaRegex.FindStringSubmatch(clean); len(m) == 4 {
-		latency = m[2]
-		body = strings.TrimSpace(m[3])
+	if clean[0] == '[' {
+		if m := connMetaRegex.FindStringSubmatch(clean); len(m) == 4 {
+			latency = m[2]
+			body = strings.TrimSpace(m[3])
+		}
 	}
 
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.seq++
-	seq := b.seq
+	// Classify, parse, and drop noisy lines before taking b.mu.Lock() or calling time.Now().
+	if source == "xray" {
+		ts := time.Now()
+		entry := SystemLogEntry{
+			Time:    ts.Format("15:04:05"),
+			Level:   level,
+			Source:  source,
+			Message: body,
+			at:      ts,
+		}
+		b.mu.Lock()
+		b.seq++
+		entry.Seq = b.seq
+		b.appendSystemLocked(entry)
+		b.appendXrayLocked(entry)
+		if level == "ERROR" || level == "WARN" {
+			b.signalFailureLocked(body)
+		}
+		b.mu.Unlock()
+		return
+	}
 
 	// 1. DNS logs (exchanged / cached / exchange failed / lookup / dns errors)
 	if strings.Contains(body, "dns:") {
+		var entry DNSLogEntry
+		matched := false
 		if m := dnsExchRegex.FindStringSubmatch(body); len(m) == 5 {
 			status := "RESOLVED"
 			if strings.EqualFold(m[1], "cached") {
 				status = "CACHED"
 			}
-			b.appendDNSLocked(DNSLogEntry{
-				Seq:     seq,
-				Time:    now,
+			entry = DNSLogEntry{
 				Level:   level,
 				Status:  status,
 				QType:   m[2],
@@ -150,13 +168,10 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 				Answer:  strings.TrimSpace(m[4]),
 				Latency: latency,
 				Detail:  body,
-			})
-			return
-		}
-		if m := dnsExchFailRegex.FindStringSubmatch(body); len(m) == 4 {
-			b.appendDNSLocked(DNSLogEntry{
-				Seq:     seq,
-				Time:    now,
+			}
+			matched = true
+		} else if m := dnsExchFailRegex.FindStringSubmatch(body); len(m) == 4 {
+			entry = DNSLogEntry{
 				Level:   "ERROR",
 				Status:  "ERROR",
 				QType:   m[2],
@@ -164,17 +179,14 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 				Answer:  strings.TrimSpace(m[3]),
 				Latency: latency,
 				Detail:  body,
-			})
-			return
-		}
-		if m := dnsLookupRegex.FindStringSubmatch(body); len(m) == 3 {
+			}
+			matched = true
+		} else if m := dnsLookupRegex.FindStringSubmatch(body); len(m) == 3 {
 			status := "RESOLVED"
 			if level == "ERROR" || strings.Contains(strings.ToLower(m[2]), "fail") || strings.Contains(strings.ToLower(m[2]), "error") {
 				status = "ERROR"
 			}
-			b.appendDNSLocked(DNSLogEntry{
-				Seq:     seq,
-				Time:    now,
+			entry = DNSLogEntry{
 				Level:   level,
 				Status:  status,
 				QType:   "LOOKUP",
@@ -182,84 +194,40 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 				Answer:  strings.TrimSpace(m[2]),
 				Latency: latency,
 				Detail:  body,
-			})
+			}
+			matched = true
+		} else {
+			// Skip noisy intermediate debug lines and NOERROR summary headers
+			// (concrete A/AAAA/CNAME answer lines follow immediately).
+			lower := strings.ToLower(body)
+			if strings.Contains(body, "inbound DNS packet") ||
+				strings.HasPrefix(body, "dns: exchange ") ||
+				strings.HasPrefix(body, "dns: match[") ||
+				strings.HasPrefix(body, "dns: lookup_domain") ||
+				strings.Contains(lower, "noerror") {
+				return
+			}
+			if level == "ERROR" || strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
+				entry = DNSLogEntry{
+					Level:   "ERROR",
+					Status:  "ERROR",
+					Detail:  body,
+					Latency: latency,
+				}
+				matched = true
+			}
+		}
+		if !matched {
 			return
 		}
-		// Skip noisy intermediate debug lines and NOERROR summary headers
-		// (concrete A/AAAA/CNAME answer lines follow immediately).
-		lower := strings.ToLower(body)
-		if strings.Contains(body, "inbound DNS packet") ||
-			strings.HasPrefix(body, "dns: exchange ") ||
-			strings.HasPrefix(body, "dns: match[") ||
-			strings.HasPrefix(body, "dns: lookup_domain") ||
-			strings.Contains(lower, "noerror") {
-			return
-		}
-		if level == "ERROR" || strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
-			b.appendDNSLocked(DNSLogEntry{
-				Seq:     seq,
-				Time:    now,
-				Level:   "ERROR",
-				Status:  "ERROR",
-				Detail:  body,
-				Latency: latency,
-			})
-		}
-		return
-	}
-
-	// 2. Proxy route logs (outbound connections & errors)
-	if m := connErrRegex.FindStringSubmatch(body); len(m) == 6 {
-		if source == "sing-box" && m[4] == "proxy" {
-			b.signalFailureLocked(m[5])
-		}
-		proto := "TCP"
-		if strings.TrimSpace(m[1]) != "" {
-			proto = "UDP"
-		}
-		b.appendProxyLocked(ProxyLogEntry{
-			Seq:      seq,
-			Time:     now,
-			Level:    "ERROR",
-			Route:    tagToRoute(m[4]),
-			Protocol: proto,
-			Outbound: m[3],
-			Target:   m[2],
-			Latency:  latency,
-			Detail:   m[5],
-		})
-		return
-	}
-
-	if m := outboundRegex.FindStringSubmatch(body); len(m) == 5 {
-		proto := "TCP"
-		if strings.TrimSpace(m[3]) != "" {
-			proto = "UDP"
-		}
-		b.appendProxyLocked(ProxyLogEntry{
-			Seq:      seq,
-			Time:     now,
-			Level:    level,
-			Route:    tagToRoute(m[2]),
-			Protocol: proto,
-			Outbound: m[1],
-			Target:   m[4],
-			Latency:  latency,
-			Detail:   body,
-		})
-		return
-	}
-
-	if strings.Contains(body, "rejected") {
-		b.appendProxyLocked(ProxyLogEntry{
-			Seq:      seq,
-			Time:     now,
-			Level:    level,
-			Route:    "REJECT",
-			Protocol: "TCP",
-			Detail:   body,
-			Latency:  latency,
-		})
+		ts := time.Now()
+		entry.Time = ts.Format("15:04:05")
+		entry.at = ts
+		b.mu.Lock()
+		b.seq++
+		entry.Seq = b.seq
+		b.appendDNSLocked(entry)
+		b.mu.Unlock()
 		return
 	}
 
@@ -269,21 +237,98 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 		return
 	}
 
-	// 3. System / Xray / Debug logs
+	// 2. Proxy route logs (outbound connections & errors)
+	if strings.Contains(body, "connection:") {
+		if m := connErrRegex.FindStringSubmatch(body); len(m) == 6 {
+			proto := "TCP"
+			if strings.TrimSpace(m[1]) != "" {
+				proto = "UDP"
+			}
+			ts := time.Now()
+			entry := ProxyLogEntry{
+				Time:     ts.Format("15:04:05"),
+				Level:    "ERROR",
+				Route:    tagToRoute(m[4]),
+				Protocol: proto,
+				Outbound: m[3],
+				Target:   m[2],
+				Latency:  latency,
+				Detail:   m[5],
+				at:       ts,
+			}
+			signalProxyFailure := source == "sing-box" && m[4] == "proxy"
+			b.mu.Lock()
+			if signalProxyFailure {
+				b.signalFailureLocked(m[5])
+			}
+			b.seq++
+			entry.Seq = b.seq
+			b.appendProxyLocked(entry)
+			b.mu.Unlock()
+			return
+		}
+	}
+
+	if strings.Contains(body, "outbound/") {
+		if m := outboundRegex.FindStringSubmatch(body); len(m) == 5 {
+			proto := "TCP"
+			if strings.TrimSpace(m[3]) != "" {
+				proto = "UDP"
+			}
+			ts := time.Now()
+			entry := ProxyLogEntry{
+				Time:     ts.Format("15:04:05"),
+				Level:    level,
+				Route:    tagToRoute(m[2]),
+				Protocol: proto,
+				Outbound: m[1],
+				Target:   m[4],
+				Latency:  latency,
+				Detail:   body,
+				at:       ts,
+			}
+			b.mu.Lock()
+			b.seq++
+			entry.Seq = b.seq
+			b.appendProxyLocked(entry)
+			b.mu.Unlock()
+			return
+		}
+	}
+
+	if strings.Contains(body, "rejected") {
+		ts := time.Now()
+		entry := ProxyLogEntry{
+			Time:     ts.Format("15:04:05"),
+			Level:    level,
+			Route:    "REJECT",
+			Protocol: "TCP",
+			Detail:   body,
+			Latency:  latency,
+			at:       ts,
+		}
+		b.mu.Lock()
+		b.seq++
+		entry.Seq = b.seq
+		b.appendProxyLocked(entry)
+		b.mu.Unlock()
+		return
+	}
+
+	// 3. System / Debug logs
+	ts := time.Now()
 	entry := SystemLogEntry{
-		Seq:     seq,
-		Time:    now,
+		Time:    ts.Format("15:04:05"),
 		Level:   level,
 		Source:  source,
 		Message: body,
+		at:      ts,
 	}
+	b.mu.Lock()
+	b.seq++
+	entry.Seq = b.seq
 	b.appendSystemLocked(entry)
-	if source == "xray" {
-		b.appendXrayLocked(entry)
-		if level == "ERROR" || level == "WARN" {
-			b.signalFailureLocked(body)
-		}
-	}
+	b.mu.Unlock()
 }
 
 func tagToRoute(tag string) string {
@@ -453,9 +498,15 @@ func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) s
 	sb.WriteString(fmt.Sprintf("\n--- DNS LOGS (%d) ---\n", len(dns)))
 	for _, e := range dns {
 		sb.WriteString(fmt.Sprintf("[%s] %-8s %-6s %s -> %s (%s) %s\n",
-			e.Time, e.Status, e.QType, e.Domain, e.Answer, e.Latency, RedactSecrets(e.Detail)))
+			e.Time, e.Status, e.QType, RedactSecrets(e.Domain), RedactSecrets(e.Answer), e.Latency, RedactSecrets(e.Detail)))
 	}
 	return sb.String()
+}
+
+// RedactConfig masks credential fields in a JSON configuration object using
+// AST traversal, failing closed if the payload cannot be decoded.
+func RedactConfig(raw string) string {
+	return redactConfig(raw)
 }
 
 // Configs are JSON objects. Replace entire credential values, including
@@ -481,6 +532,10 @@ func redactValues(value any) any {
 		for key, child := range v {
 			if secretKeyRegex.MatchString(key) {
 				v[key] = "***REDACTED***"
+			} else if strings.EqualFold(key, "encryption") {
+				if s, ok := child.(string); !ok || (strings.TrimSpace(s) != "" && !strings.EqualFold(strings.TrimSpace(s), "none")) {
+					v[key] = "***REDACTED***"
+				}
 			} else {
 				v[key] = redactValues(child)
 			}
@@ -495,15 +550,15 @@ func redactValues(value any) any {
 	return value
 }
 
-const secretKeys = `(?:uuid|password|pass|id|private_key|pre_shared_key|secret|token|authorization|username|user|raw_uri|ech_config_list)`
+const secretKeys = `(?:uuid|password|pass|id|private_key|privatekey|pre_shared_key|presharedkey|secret|secret_key|secretkey|token|authorization|proxy-authorization|cookie|x-api-key|x-auth-token|x-neeo-token|username|user|raw_uri|ech_config_list|echconfiglist|short_id|shortid|obfs_password|obfspassword)`
 
 var (
 	secretKeyRegex   = regexp.MustCompile(`(?i)^` + secretKeys + `$`)
 	secretFieldRegex = regexp.MustCompile(`(?i)("` + secretKeys + `"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 	proxyURIRegex    = regexp.MustCompile(`(?i)\b(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic|naive\+https|naive\+quic|wireguard|wg)://[^\s"'<>]+`)
-	urlCredsRegex    = regexp.MustCompile(`(?i)(https?://)([^/\s@"'<>]+)@`)
+	urlCredsRegex    = regexp.MustCompile(`(?i)((?:https?|socks5?)://)([^/\s@"'<>]+)@`)
 	urlQueryRegex    = regexp.MustCompile(`(?i)(https?://[^\s?"'<>]+)\?[^\s"'<>]+`)
-	bearerRegex      = regexp.MustCompile(`(?i)\b(Bearer\s+|X-Neeo-Token:\s*)([^\s"'<>]+)`)
+	bearerRegex      = regexp.MustCompile(`(?i)\b((?:(?:Proxy-)?Authorization:\s*(?:Bearer|Basic)|Bearer|X-Neeo-Token:)\s+)([^\s"'<>]+)`)
 	uuidRegex        = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 )
 

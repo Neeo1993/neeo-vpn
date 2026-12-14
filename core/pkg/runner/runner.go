@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +42,8 @@ type Manager struct {
 	connectionController
 	updateManager
 	jobs         scheduler
+	lifeCtx      context.Context
+	lifeCancel   context.CancelFunc
 	uiSession    string
 	lastWarnings []string
 	lastRefresh  time.Time
@@ -67,11 +72,14 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 		orch = engine.NewOrchestrator(nil, nil)
 	}
 
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	m := &Manager{
 		settingsStore:        settingsStore{dataDir: dataDir, cfg: defaultConfig()},
 		subscriptionCatalog:  subscriptionCatalog{cachePath: filepath.Join(dataDir, "nodes_cache.json")},
 		routingManager:       routingManager{routingDir: filepath.Join(dataDir, "routing"), cache: ruleset.NewCacheManager(filepath.Join(dataDir, "rulesets"))},
 		connectionController: connectionController{orch: orch, clashAPISecret: GenerateSessionToken()},
+		lifeCtx:              lifeCtx,
+		lifeCancel:           lifeCancel,
 		uiSession:            GenerateSessionToken()[:16],
 		updateManager:        updateManager{updateInfo: UpdateInfo{CurrentVersion: AppVersion}},
 	}
@@ -91,7 +99,7 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 	}
 	if m.needsSubscriptionGroupRefresh() {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(m.lifeCtx, 25*time.Second)
 			defer cancel()
 			_, _, _ = m.refreshSubscription(ctx, "", true)
 		}()
@@ -154,7 +162,22 @@ func (m *Manager) ClearLogs() {
 
 // DebugReport returns a sanitized diagnostic bundle of active configs and logs.
 func (m *Manager) DebugReport() string {
-	return m.orch.DebugReport()
+	report := m.orch.DebugReport()
+	m.mu.Lock()
+	subs := slices.Clone(m.cfg.SubscriptionURLs)
+	m.mu.Unlock()
+	for _, raw := range subs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		report = strings.ReplaceAll(report, raw, "***REDACTED_SUBSCRIPTION***")
+		if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" && u.EscapedPath() != "" && u.EscapedPath() != "/" {
+			base := u.Scheme + "://" + u.Host + u.EscapedPath()
+			report = strings.ReplaceAll(report, base, u.Scheme+"://"+u.Host+"/***REDACTED_SUBSCRIPTION***")
+		}
+	}
+	return report
 }
 
 // DataDir returns the directory where settings and caches are stored.

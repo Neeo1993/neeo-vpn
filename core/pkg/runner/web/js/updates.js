@@ -1,3 +1,4 @@
+let checkingUpdates = false;
 function renderUpdateUI(upd, problem) {
   const statusEl = document.getElementById('updateStatusText');
   const applyBtn = document.getElementById('applyUpdateBtn');
@@ -21,6 +22,7 @@ function renderUpdateUI(upd, problem) {
   }
   applyBtn.disabled = false;
   applyBtn.textContent = 'Обновить';
+  checkBtn.disabled = checkingUpdates;
   sideBtn.disabled = false;
   if (mobBtn) mobBtn.disabled = false;
 
@@ -110,6 +112,7 @@ async function applyUpdateFromSidebar() {
 
 async function checkForUpdates() {
   const btn = document.getElementById('checkUpdateBtn');
+  checkingUpdates = true;
   btn.disabled = true; btn.textContent = 'Проверка...';
   try {
     const res = await api('/api/updates/check', 'POST');
@@ -122,7 +125,9 @@ async function checkForUpdates() {
   } catch (e) {
     toast('Ошибка: ' + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = 'Проверить';
+    checkingUpdates = false;
+    btn.disabled = !!(appState && appState.update && appState.update.applying);
+    btn.textContent = 'Проверить';
   }
 }
 
@@ -131,12 +136,16 @@ async function applyUpdate() {
   const checkBtn = document.getElementById('checkUpdateBtn');
   const sideBtn = document.getElementById('sideUpdateBtn');
   const sideLbl = document.getElementById('sideUpdateLabel');
+  const mobBtn = document.getElementById('mobUpdateBtn');
+  const mobLbl = document.getElementById('mobUpdateLabel');
   const statusEl = document.getElementById('updateStatusText');
   btn.disabled = true;
   btn.textContent = 'Обновление...';
   checkBtn.disabled = true;
   if (sideBtn) { sideBtn.disabled = true; }
   if (sideLbl) { sideLbl.textContent = 'Обновление...'; }
+  if (mobBtn) { mobBtn.disabled = true; }
+  if (mobLbl) { mobLbl.textContent = 'Обновление...'; }
   statusEl.textContent = 'Загрузка и установка обновления, приложение перезапустится автоматически...';
   try {
     await api('/api/updates/apply', 'POST');
@@ -145,8 +154,9 @@ async function applyUpdate() {
     toast('Ошибка обновления: ' + e.message);
     btn.disabled = false;
     btn.textContent = 'Обновить';
-    checkBtn.disabled = false;
+    checkBtn.disabled = checkingUpdates;
     if (sideBtn) { sideBtn.disabled = false; }
+    if (mobBtn) { mobBtn.disabled = false; }
     await loadState(false);
   }
 }

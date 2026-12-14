@@ -187,14 +187,21 @@ func (m *Manager) changeRoutes(ctx context.Context, op routeEdit) (insp ConfInsp
 	if op.edit != nil && len(op.edit.RawCache) > maxTextBytes {
 		return insp, errProfileSize
 	}
-	before := m.GetConfig()
+	m.mu.Lock()
+	before := cloneConfig(m.cfg)
+	cfgRev := m.configRev
+	m.mu.Unlock()
 	if op.geo && !op.refresh {
 		sources := geoSources{before.CountryMMDBURL, before.ASNMMDBURL}
 		if op.addresses != nil {
 			sources = *op.addresses
 		}
 		if sources.Country != "" || sources.ASN != "" {
-			key := geoKey(accessFor(ctx, before), sources.Country, sources.ASN, before.ActiveConfigID)
+			modeKey := "fg"
+			if op.background {
+				modeKey = "bg"
+			}
+			key := geoKey(accessFor(ctx, before), sources.Country, sources.ASN, before.ActiveConfigID, modeKey, fmt.Sprintf("%d", cfgRev))
 			return m.geoUpdates.do(ctx, key, func(runCtx context.Context) (ConfInspection, error) { return m.applyRoutes(runCtx, op, before) })
 		}
 	}

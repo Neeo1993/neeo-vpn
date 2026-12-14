@@ -51,6 +51,16 @@ func (m *Manager) serveLive(w http.ResponseWriter, _ *http.Request) {
 
 // Revision tokens are scoped to this process. A restarted Windows service
 // must invalidate cached data even if both revision numbers happen to match.
+func compactServerRows(nodes []*subparser.Node) []serverRow {
+	rows := make([]serverRow, 0, len(nodes))
+	for _, n := range nodes {
+		if n != nil {
+			rows = append(rows, serverRow{n.ID, n.SourceID, n.Name, n.Group, n.Protocol, n.Server, n.Port, n.RequiresXray, n.Transport.Type})
+		}
+	}
+	return rows
+}
+
 func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	platform := runtime.GOOS
 	if m.IsAndroid() {
@@ -75,13 +85,7 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	}
 	m.mu.Unlock()
 	if nodesChanged {
-		rows := make([]serverRow, 0, len(nodes))
-		for _, n := range nodes {
-			if n != nil {
-				rows = append(rows, serverRow{n.ID, n.SourceID, n.Name, n.Group, n.Protocol, n.Server, n.Port, n.RequiresXray, n.Transport.Type})
-			}
-		}
-		result["nodes"] = rows
+		result["nodes"] = compactServerRows(nodes)
 	}
 	if changed {
 		// The full parsed profile and rules are fetched by the editor on demand.
