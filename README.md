@@ -8,7 +8,9 @@
 
 ## Русский
 
-**Neeo VPN** — нативный VPN-клиент для **Windows (x64)** и **Android (7.0+, arm64-v8a)** с единым набором возможностей, гибкой маршрутизацией по правилам и удобным интерфейсом.
+**Neeo VPN** — VPN-клиент для **Windows (x64)** и **Android (7.0+, arm64-v8a)** с общим ядром на Go, встроенным интерфейсом и маршрутизацией по правилам.
+
+README описывает текущую ветку. Список изменений опубликованных сборок доступен в [Releases](https://github.com/Neeo1993/neeo-vpn/releases).
 
 ### Возможности
 
@@ -27,15 +29,15 @@
   - Три режима работы: **PROXY** (весь трафик через VPN с настраиваемым Proxy DNS), **CONFIG** (маршрутизация по правилам) и **DIRECT** (прямое подключение).
   - Поддержка наборов правил `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым набором правил.
   - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и текстовый редактор набора правил.
-  - Поддержка баз GeoLite2 (`Country.mmdb`, `Country-asn.mmdb`), защита от тихого изменения `FINAL`, неизменяемое хранилище правил с безопасным откатом и раздельное туннелирование (Split Tunneling).
-  - Автовосстановление соединения с тем же сервером включено по умолчанию. Его можно отключить в настройках. Ручное отключение прекращает попытки восстановления.
-  - Настраиваемое автообновление подписок, наборов правил и баз GeoLite2 (с фолбэком загрузки через активный VPN).
+  - Базы GeoLite2 Country и ASN, подтверждение изменения `FINAL`, возврат к предыдущему набору правил и раздельное туннелирование.
+  - Автовосстановление соединения с тем же сервером включено по умолчанию. Ручное отключение прекращает попытки. Восстановление можно выключить независимо от автоподключения при запуске. Во время разрыва VPN эта функция не блокирует трафик.
+  - Настраиваемое автообновление подписок, наборов правил и баз GeoLite2. Для списков `RULE-SET` и баз MMDB предусмотрена резервная загрузка через активный VPN.
 - **Безопасность, диагностика и приватность**:
   - Криптографически подписанные обновления (Ed25519 + SHA-256) из GitHub Releases.
   - Политика HTTPS по умолчанию для внешних источников с явным подтверждением HTTP-ссылок и редиректов.
   - Интерактивные логи в реальном времени с разделением по категориям (прокси-маршруты, DNS, ядро).
   - При ошибке подключения клиент показывает этап сбоя, подсказывает, что проверить, и открывает нужный раздел логов по кнопке.
-  - Экспорт обезличенного debug-отчёта (ссылки на подписки, UUID, пароли и токены автоматически вырезаются).
+  - В отчёте для поддержки скрываются ссылки на подписки, UUID, пароли и токены. Домены, IP-адреса, имена узлов и ответы DNS остаются видимыми. Проверьте отчёт перед отправкой.
 - **Удобство и оформление**:
   - Светлая, тёмная и системная темы оформления.
   - Встроенная проверка и установка подписанных обновлений из GitHub Releases.
@@ -50,7 +52,7 @@
 1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
 2. **Правила** — выбор набора правил маршрутизации (`.conf`), редактирование правил и параметров `[General]` на отдельном экране и управление модулями (`.sgmodule` / `.conf`).
 3. **Логи** — журналы работы прокси, DNS и ядра, активные соединения.
-4. **Настройки** — оформление, автозапуск, подключение при запуске, обновления, выбор приложений для VPN, параметры сети и диагностика.
+4. **Настройки** — оформление, автозапуск, автоподключение, восстановление, обновления, выбор приложений для VPN, базы GeoLite2 и параметры сети. Отчёт для поддержки доступен в разделе «Логи и диагностика».
 
 ### Структура репозитория
 
@@ -60,12 +62,12 @@ neeo-vpn/
 ├── android/              # Нативный Android-клиент (Kotlin)
 ├── installer/windows/    # Установщик и деинсталлятор для Windows
 ├── assets/               # Логотип и иконки приложения
-├── proto/                # Protobuf / gRPC-контракты
+├── proto/                # Схема Protobuf вне рабочего API клиентов
 ├── tools/                # Скрипты сборки и верификации подписанных релизов
-└── docs/                 # Документация по архитектуре, требованиям и релизам
+└── docs/                 # Архитектура, тестирование и выпуск
 ```
 
-> Подробное описание архитектуры и инструкции по сборке находятся в [`AGENTS.md`](AGENTS.md) и [`docs/requirements_and_architecture.md`](docs/requirements_and_architecture.md).
+Для разработчиков — [архитектура](docs/requirements_and_architecture.md), [инженерные правила](AGENTS.md), [тестирование](docs/testing.md), [сборка и выпуск](docs/releases.md).
 
 ### Установка
 
@@ -83,7 +85,9 @@ neeo-vpn/
 
 ## English
 
-**Neeo VPN** is a native VPN client for **Windows (x64)** and **Android (7.0+, arm64-v8a)** featuring unified functionality, flexible rule-based routing, and a clean native interface.
+**Neeo VPN** is a VPN client for **Windows (x64)** and **Android (7.0+, arm64-v8a)** with a shared Go core, an embedded interface, and rule-based routing.
+
+This README describes the current branch. See [Releases](https://github.com/Neeo1993/neeo-vpn/releases) for changes in published builds.
 
 ### Capabilities
 
@@ -102,15 +106,15 @@ neeo-vpn/
   - Three routing modes: **PROXY** (all traffic via VPN with configurable Proxy DNS), **CONFIG** (rule-based routing), and **DIRECT** (direct connection).
   - Support for `.conf` rule sets (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base rule set.
   - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text rule set editor.
-  - GeoLite2 database support (`Country.mmdb`, `Country-asn.mmdb`), protection against silent `FINAL` policy changes, immutable route storage with safe rollback, and Split Tunneling.
-  - Automatic recovery uses the same server and is enabled by default. You can turn it off in Settings. Disconnecting manually cancels recovery.
-  - Configurable auto-updates for subscriptions, rule sets, and GeoLite2 databases (with active VPN tunnel fallback).
+  - GeoLite2 Country and ASN databases, confirmation of `FINAL` changes, rollback to the previous rule set, and split tunneling.
+  - Automatic recovery uses the same server and is enabled by default. Disconnecting manually cancels recovery. You can disable recovery independently of auto-connect on launch. Recovery does not block traffic while the VPN is down.
+  - Configurable automatic updates for subscriptions, rule sets, and GeoLite2 databases. Downloads of `RULE-SET` lists and MMDB databases can fall back to the active VPN.
 - **Security, Diagnostics & Privacy**:
   - Cryptographically signed updates (Ed25519 + SHA-256) via GitHub Releases.
   - HTTPS-by-default policy for external sources with explicit user consent for plain HTTP URLs and redirects.
   - Live interactive logs separated by category (proxy routes, DNS, core).
   - When a connection fails, the client shows which step failed, suggests what to check, and offers a shortcut to the relevant logs.
-  - Anonymized debug report export (subscription URLs, UUIDs, passwords, and tokens are automatically stripped).
+  - Support reports mask subscription URLs, UUIDs, passwords, and tokens. Domains, IP addresses, node names, and DNS responses remain visible. Review the report before sharing it.
 - **Usability & Appearance**:
   - Light, dark, and system themes.
   - Built-in signed update check and installation from GitHub Releases.
@@ -126,8 +130,8 @@ The interface is organized into 4 main sections:
 
 1. **Home** — connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
 2. **Rules** — select a routing rule set (`.conf`), edit rules and `[General]` settings on a dedicated screen, and manage extra modules (`.sgmodule` / `.conf`).
-3. **Logs** — viewing live Proxy, DNS, and Core logs, active connections, and exporting an anonymized debug report.
-4. **Settings** — theme selection, autostart, auto-connect, signed updates, split tunneling / app picker, GeoLite2 databases, network options, and diagnostics.
+3. **Logs** — live Proxy, DNS, and Core logs and active connections.
+4. **Settings** — theme, autostart, auto-connect, recovery, updates, app selection, GeoLite2 databases, and network options. The support report is available under Logs and Diagnostics.
 
 ### Repository Structure
 
@@ -137,12 +141,12 @@ neeo-vpn/
 ├── android/              # Native Android client (Kotlin)
 ├── installer/windows/    # Windows installer and uninstaller
 ├── assets/               # Application logo and icons
-├── proto/                # Protobuf / gRPC contracts
+├── proto/                # Protobuf schema outside the clients' runtime API
 ├── tools/                # Signed release build and verification scripts
-└── docs/                 # Architecture, requirements, and release documentation
+└── docs/                 # Architecture, testing, and releases
 ```
 
-> For architecture details and build instructions, see [`AGENTS.md`](AGENTS.md) and [`docs/requirements_and_architecture.md`](docs/requirements_and_architecture.md).
+Developer resources include [architecture](docs/requirements_and_architecture.md), [engineering guidelines](AGENTS.md), [testing](docs/testing.md), and [builds and releases](docs/releases.md).
 
 ### Installation
 
