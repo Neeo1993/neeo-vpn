@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -204,6 +205,8 @@ func (p *androidPlatform) CreateDefaultInterfaceMonitor(l logger.Logger) tun.Def
 	}
 	p.mu.Lock()
 	p.monitor = m
+	p.defaultInterface = nil
+	p.defaultInterfaceInitialized = false
 	p.mu.Unlock()
 	return m
 }
@@ -211,10 +214,11 @@ func (p *androidPlatform) CreateDefaultInterfaceMonitor(l logger.Logger) tun.Def
 func (p *androidPlatform) UpdateDefaultInterface(ifName string, ifIndex int, isExpensive, isConstrained bool) {
 	p.mu.Lock()
 	m := p.monitor
-	p.mu.Unlock()
 	if m != nil {
-		go m.update(ifName, ifIndex, isExpensive, isConstrained)
+		m.revision++
+		go m.update(m.revision, ifName, ifIndex, isExpensive, isConstrained)
 	}
+	p.mu.Unlock()
 }
 
 func (p *androidPlatform) UsePlatformNetworkInterfaces() bool {
@@ -307,10 +311,10 @@ func unixFlagsToNetFlags(raw uint32) net.Flags {
 	return f
 }
 
-func (p *androidPlatform) UnderNetworkExtension() bool               { return false }
-func (p *androidPlatform) NetworkExtensionIncludeAllNetworks() bool  { return false }
-func (p *androidPlatform) ClearDNSCache()                            {}
-func (p *androidPlatform) RequestPermissionForWIFIState() error      { return nil }
+func (p *androidPlatform) UnderNetworkExtension() bool              { return false }
+func (p *androidPlatform) NetworkExtensionIncludeAllNetworks() bool { return false }
+func (p *androidPlatform) ClearDNSCache()                           {}
+func (p *androidPlatform) RequestPermissionForWIFIState() error     { return nil }
 func (p *androidPlatform) ReadWIFIState(ctx context.Context) adapter.WIFIState {
 	return adapter.WIFIState{}
 }
@@ -371,21 +375,25 @@ func (p *androidPlatform) MyInterfaceAddress() []netip.Addr {
 	return cp
 }
 
-func (p *androidPlatform) UsePlatformNeighborResolver() bool                                   { return false }
-func (p *androidPlatform) StartNeighborMonitor(listener adapter.NeighborUpdateListener) error  { return nil }
-func (p *androidPlatform) CloseNeighborMonitor(listener adapter.NeighborUpdateListener) error  { return nil }
-func (p *androidPlatform) UsePlatformShell() bool                                              { return false }
-func (p *androidPlatform) CheckPlatformShell() error                                           { return E.New("unsupported") }
+func (p *androidPlatform) UsePlatformNeighborResolver() bool { return false }
+func (p *androidPlatform) StartNeighborMonitor(listener adapter.NeighborUpdateListener) error {
+	return nil
+}
+func (p *androidPlatform) CloseNeighborMonitor(listener adapter.NeighborUpdateListener) error {
+	return nil
+}
+func (p *androidPlatform) UsePlatformShell() bool    { return false }
+func (p *androidPlatform) CheckPlatformShell() error { return E.New("unsupported") }
 func (p *androidPlatform) OpenShellSession(user *adapter.PlatformUser, command string, env []string, term string, rows int32, cols int32) (adapter.ShellSession, error) {
 	return nil, E.New("unsupported")
 }
 func (p *androidPlatform) LookupUser(username string) (*adapter.PlatformUser, error) {
 	return nil, E.New("unsupported")
 }
-func (p *androidPlatform) LookupSFTPServer() (string, error)    { return "", E.New("unsupported") }
+func (p *androidPlatform) LookupSFTPServer() (string, error)     { return "", E.New("unsupported") }
 func (p *androidPlatform) ReadSystemSSHHostKey() ([]byte, error) { return nil, E.New("unsupported") }
-func (p *androidPlatform) TailscaleHostname() string            { return "" }
-func (p *androidPlatform) UsePlatformBridge() bool              { return false }
+func (p *androidPlatform) TailscaleHostname() string             { return "" }
+func (p *androidPlatform) UsePlatformBridge() bool               { return false }
 func (p *androidPlatform) CreateBridge(options adapter.BridgeOptions) (adapter.BridgeSession, error) {
 	return nil, E.New("unsupported")
 }
@@ -393,6 +401,9 @@ func (p *androidPlatform) CreateBridge(options adapter.BridgeOptions) (adapter.B
 /* ---------- DefaultInterfaceMonitor ---------- */
 
 type androidInterfaceMonitor struct {
+	updateMu     sync.Mutex
+	revision     uint64
+	dns          []string
 	platform     *androidPlatform
 	logger       logger.Logger
 	callbacks    list.List[tun.DefaultInterfaceUpdateCallback]
@@ -405,6 +416,11 @@ func (m *androidInterfaceMonitor) Start() error {
 }
 
 func (m *androidInterfaceMonitor) Close() error {
+	m.platform.mu.Lock()
+	if m.platform.monitor == m {
+		m.platform.monitor = nil
+	}
+	m.platform.mu.Unlock()
 	C.android_stop_default_interface_monitor()
 	return nil
 }
@@ -442,9 +458,15 @@ func (m *androidInterfaceMonitor) MyInterfaces() []string {
 	return m.myInterfaces
 }
 
-func (m *androidInterfaceMonitor) update(ifName string, ifIndex int, isExpensive, isConstrained bool) {
+func (m *androidInterfaceMonitor) update(revision uint64, ifName string, ifIndex int, isExpensive, isConstrained bool) {
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
 	p := m.platform
 	p.mu.Lock()
+	if p.monitor != m || revision != m.revision {
+		p.mu.Unlock()
+		return
+	}
 	nm := p.networkManager
 	p.isExpensive = isExpensive
 	p.isConstrained = isConstrained
@@ -456,8 +478,22 @@ func (m *androidInterfaceMonitor) update(ifName string, ifIndex int, isExpensive
 		}
 	}
 
+	var dns []string
+	if nm != nil && ifIndex >= 0 {
+		for _, iface := range nm.NetworkInterfaces() {
+			if iface.Index == ifIndex {
+				dns = iface.DNSServers
+				break
+			}
+		}
+	}
 	p.mu.Lock()
+	if p.monitor != m || revision != m.revision {
+		p.mu.Unlock()
+		return
+	}
 	if ifIndex == -1 {
+		m.dns = nil
 		p.defaultInterface = nil
 		p.defaultInterfaceInitialized = true
 		cbs := m.callbacks.Array()
@@ -481,7 +517,9 @@ func (m *androidInterfaceMonitor) update(ifName string, ifIndex int, isExpensive
 		return
 	}
 	p.defaultInterface = newIf
-	if p.defaultInterfaceInitialized && oldIf != nil && oldIf.Name == newIf.Name && oldIf.Index == newIf.Index {
+	sameDNS := slices.Equal(m.dns, dns)
+	m.dns = slices.Clone(dns)
+	if p.defaultInterfaceInitialized && oldIf != nil && oldIf.Name == newIf.Name && oldIf.Index == newIf.Index && slices.Equal(oldIf.Addresses, newIf.Addresses) && sameDNS {
 		p.mu.Unlock()
 		return
 	}

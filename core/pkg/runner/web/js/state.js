@@ -65,6 +65,7 @@ async function readState(fillInputs, force) {
     document.getElementById('allowInsecureTls').checked = !!cfg.allow_insecure_tls;
     document.getElementById('autoStart').checked = !!cfg.auto_start;
     document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
+    document.getElementById('autoRecover').checked = cfg.auto_recover !== false;
     document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
     document.getElementById('autoCheckUpdates').checked = cfg.auto_check_updates !== false;
     document.getElementById('updateCheckInterval').value = cfg.update_check_interval || 'daily';

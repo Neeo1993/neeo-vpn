@@ -15,6 +15,7 @@ type settingsPatch struct {
 	AllowInsecureTLS     *bool       `json:"allow_insecure_tls"`
 	AutoStart            *bool       `json:"auto_start"`
 	AutoConnect          *bool       `json:"auto_connect"`
+	AutoRecover          *bool       `json:"auto_recover"`
 	MinimizeToTray       *bool       `json:"minimize_to_tray"`
 	AutoCheckUpdates     *bool       `json:"auto_check_updates"`
 	UpdateCheckInterval  *string     `json:"update_check_interval,omitempty"`
@@ -67,6 +68,9 @@ func (p settingsPatch) apply(cfg *UserConfig) error {
 	}
 	if p.AutoConnect != nil {
 		cfg.AutoConnect = *p.AutoConnect
+	}
+	if p.AutoRecover != nil {
+		cfg.AutoRecover = *p.AutoRecover
 	}
 	if p.MinimizeToTray != nil {
 		cfg.MinimizeToTray = *p.MinimizeToTray

@@ -19,6 +19,7 @@ import (
 	"github.com/sagernet/sing-box/include"
 	sblog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/control"
 	sjson "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
@@ -373,4 +374,25 @@ func (b *coreRuntimeBackend) DialProxy(ctx context.Context, network, addr string
 		return nil, errors.New("proxy outbound not available")
 	}
 	return out.DialContext(ctx, network, M.ParseSocksaddr(addr))
+}
+
+// sing-box already handles interface resets and Windows power transitions.
+// Use its physical interface monitor rather than opening a second monitor.
+func (b *coreRuntimeBackend) WatchNetwork(changed chan<- struct{}) (func() bool, func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sbBox == nil {
+		return nil, nil
+	}
+	monitor := b.sbBox.Network().InterfaceMonitor()
+	if monitor == nil {
+		return nil, nil
+	}
+	token := monitor.RegisterCallback(func(_ *control.Interface, _ int) {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	return func() bool { return monitor.DefaultInterface() != nil }, func() { monitor.UnregisterCallback(token) }
 }

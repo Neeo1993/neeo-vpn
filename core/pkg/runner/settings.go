@@ -42,6 +42,7 @@ func defaultConfig() UserConfig {
 		DefaultPingMode:     "connect",
 		ProxyDNSServers:     append([]string{}, compiler.DefaultProxyDNSServers...),
 		AutoConnect:         true,
+		AutoRecover:         true,
 		MinimizeToTray:      true,
 		AutoCheckUpdates:    true,
 		UpdateCheckInterval: "daily",
@@ -120,6 +121,7 @@ type UserConfig struct {
 	AllowInsecureTLS     bool              `json:"allow_insecure_tls"`          // optional user opt-in to skip TLS cert verification globally (default false)
 	AutoStart            bool              `json:"auto_start"`
 	AutoConnect          bool              `json:"auto_connect"`
+	AutoRecover          bool              `json:"auto_recover"`
 	MinimizeToTray       bool              `json:"minimize_to_tray"`
 	AutoCheckUpdates     bool              `json:"auto_check_updates"`
 	UpdateCheckInterval  string            `json:"update_check_interval,omitempty"` // "daily" (default), "weekly", "monthly"
@@ -166,6 +168,9 @@ func (m *settingsStore) loadConfig() error {
 		}
 		if _, ok := rawFields["auto_connect"]; !ok {
 			cfg.AutoConnect = true
+		}
+		if _, ok := rawFields["auto_recover"]; !ok {
+			cfg.AutoRecover = true
 		}
 		if _, ok := rawFields["auto_check_updates"]; !ok {
 			cfg.AutoCheckUpdates = true
@@ -464,6 +469,10 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 		m.invalidateConnection()
 	}
 
+	if prev.AutoRecover != cfg.AutoRecover && !disconnect {
+		m.stopRecoveryLocked()
+		m.watchRecoveryLocked(0, false)
+	}
 	if disconnect {
 		_, stopErr := m.stopLocked()
 		err = errors.Join(err, stopErr)

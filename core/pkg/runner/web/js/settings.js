@@ -67,6 +67,7 @@ function collectConfig() {
   cfg.allow_insecure_tls = document.getElementById('allowInsecureTls').checked;
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.auto_connect = document.getElementById('autoConnect').checked;
+  cfg.auto_recover = document.getElementById('autoRecover').checked;
   cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;
   cfg.auto_check_updates = document.getElementById('autoCheckUpdates').checked;
   cfg.update_check_interval = document.getElementById('updateCheckInterval').value || 'daily';

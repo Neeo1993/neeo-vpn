@@ -28,6 +28,7 @@
   - Поддержка профилей конфигов `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым конфигом.
   - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и прямой текстовый редактор профиля.
   - Поддержка баз GeoLite2 (`Country.mmdb`, `Country-asn.mmdb`), защита от тихого изменения `FINAL`, неизменяемое хранилище правил с безопасным откатом и раздельное туннелирование (Split Tunneling).
+  - Автовосстановление соединения с тем же сервером включено по умолчанию. Его можно отключить в настройках. Ручное отключение прекращает попытки восстановления.
   - Настраиваемое автообновление подписок, конфигов и баз GeoLite2 (с фолбэком загрузки через активный VPN).
 - **Безопасность, диагностика и приватность**:
   - Криптографически подписанные обновления (Ed25519 + SHA-256) из GitHub Releases.
@@ -100,6 +101,7 @@ neeo-vpn/
   - Support for `.conf` routing profiles (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base config.
   - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text profile editor.
   - GeoLite2 database support (`Country.mmdb`, `Country-asn.mmdb`), protection against silent `FINAL` policy changes, immutable route storage with safe rollback, and Split Tunneling.
+  - Automatic recovery uses the same server and is enabled by default. You can turn it off in Settings. Disconnecting manually cancels recovery.
   - Configurable auto-updates for subscriptions, configs, and GeoLite2 databases (with active VPN tunnel fallback).
 - **Security, Diagnostics & Privacy**:
   - Cryptographically signed updates (Ed25519 + SHA-256) via GitHub Releases.

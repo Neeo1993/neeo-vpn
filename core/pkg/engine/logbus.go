@@ -61,6 +61,7 @@ type LogSnapshot struct {
 // dedicated Proxy Routing, DNS, and System ring buffers.
 type LogBus struct {
 	mu       sync.RWMutex
+	failures chan<- struct{}
 	cursorID string
 	seq      uint64
 	maxSize  int
@@ -204,6 +205,9 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 
 	// 2. Proxy route logs (outbound connections & errors)
 	if m := connErrRegex.FindStringSubmatch(body); len(m) == 6 {
+		if source == "sing-box" && m[4] == "proxy" {
+			b.signalFailureLocked(m[5])
+		}
 		proto := "TCP"
 		if strings.TrimSpace(m[1]) != "" {
 			proto = "UDP"
@@ -271,6 +275,9 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 	b.appendSystemLocked(entry)
 	if source == "xray" {
 		b.appendXrayLocked(entry)
+		if level == "ERROR" || level == "WARN" {
+			b.signalFailureLocked(body)
+		}
 	}
 }
 

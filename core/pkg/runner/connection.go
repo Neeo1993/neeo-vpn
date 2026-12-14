@@ -20,6 +20,8 @@ type connectionController struct {
 	orch           *engine.Orchestrator
 	clashAPISecret string
 	activePlanHash string
+	appliedInput   compiler.CompileInput
+	recovery       *recoverySession
 	stopEpoch      uint64
 	operationID    uint64
 	pending        *connectionOperation
@@ -29,6 +31,7 @@ func (c *connectionController) startPlan(ctx context.Context, input compiler.Com
 	st, err := c.orch.StartWithCommit(ctx, input, killSwitch, commit)
 	if err == nil {
 		c.activePlanHash = hash
+		c.appliedInput = input
 	}
 	return st, err
 }
@@ -284,6 +287,8 @@ func (m *Manager) activate(ctx context.Context, cfg UserConfig, compileInput com
 		cfg.ActiveConfigID = compileInput.ConfigID
 		activeProfile(&cfg).Started = true
 	}
+	m.stopRecoveryLocked()
+	defer m.watchRecoveryLocked(0, false)
 	st, err := m.startPlan(ctx, compileInput, ksEnable, planHash, func() error {
 		return m.commitSelection(cfg)
 	})
@@ -341,6 +346,8 @@ func (m *Manager) Stop() (engine.StatusSnapshot, error) {
 }
 
 func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
+	m.stopRecoveryLocked()
+	m.appliedInput = compiler.CompileInput{}
 	m.stopEpoch++
 	m.invalidateConnection()
 	st, err := m.orch.Stop()

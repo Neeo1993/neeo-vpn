@@ -81,6 +81,9 @@ func (s *scheduler) close() {
 
 // Close stops all background auto-refresh schedulers cleanly.
 func (m *Manager) Close() {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.stopRecoveryLocked()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.jobs.close()
