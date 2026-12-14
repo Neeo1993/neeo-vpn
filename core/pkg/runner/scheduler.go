@@ -94,6 +94,7 @@ func (m *Manager) scheduledRoutes(ctx context.Context, op routeEdit) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	op.background = true
 	_, err := m.changeRoutes(ctx, op)
 	return err
 }
@@ -114,7 +115,7 @@ func (m *Manager) syncSchedulersLocked() {
 	}
 	refresh(&s.profiles, m.cfg.ConfRefreshHours, "config", "periodic config refresh failed: ", func(ctx context.Context) error { return m.scheduledRoutes(ctx, routeEdit{refresh: true}) })
 	refresh(&s.subscriptions, m.cfg.SubRefreshHours, "subscription", "periodic subscription refresh failed: ", func(ctx context.Context) error {
-		nodes, _, err := m.RefreshNodes(ctx)
+		nodes, _, err := m.refreshSubscription(ctx, "", true)
 		if err == nil {
 			m.orch.Logs().Ingest("INFO", "updater", fmt.Sprintf("subscriptions refreshed: %d nodes", len(nodes)))
 		}

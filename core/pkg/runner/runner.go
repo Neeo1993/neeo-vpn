@@ -93,7 +93,7 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			_, _, _ = m.RefreshNodes(ctx)
+			_, _, _ = m.refreshSubscription(ctx, "", true)
 		}()
 	}
 	return m, nil
@@ -130,12 +130,12 @@ func (m *Manager) notifyStatus() {
 	cb := m.onStatusSync
 	m.mu.Unlock()
 	if cb != nil {
-		cb(m.orch.Status(), m.GetConfig())
+		cb(m.applied(), m.GetConfig())
 	}
 }
 
 func (m *Manager) Status() (engine.StatusSnapshot, []string, time.Time) {
-	st := m.orch.Status()
+	st := m.applied()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := append([]string{}, m.lastWarnings...)

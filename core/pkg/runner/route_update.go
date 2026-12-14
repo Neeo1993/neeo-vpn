@@ -26,9 +26,7 @@ func sameRoutes(a, b UserConfig) bool {
 // Compare the committed state, not the candidate being prepared. UI-only
 // changes (theme, collapsed groups, etc.) do not invalidate a running build.
 func sameConnectionSettings(a, b UserConfig) bool {
-	return a.ActiveNodeID == b.ActiveNodeID && a.ActiveNodeSourceID == b.ActiveNodeSourceID &&
-		a.ActiveNodeName == b.ActiveNodeName && a.NodeSelectionRequired == b.NodeSelectionRequired &&
-		a.ActiveConfigID == b.ActiveConfigID && a.RoutingMode == b.RoutingMode &&
+	return a.desired() == b.desired() &&
 		a.AllowInsecureTLS == b.AllowInsecureTLS && a.KillSwitchEnabled == b.KillSwitchEnabled &&
 		a.ClashAPIAddr == b.ClashAPIAddr && a.SplitTunnelMode == b.SplitTunnelMode &&
 		slices.Equal(a.SplitTunnelProcesses, b.SplitTunnelProcesses) &&
@@ -91,6 +89,7 @@ func (m *Manager) previousFinal(p ConfigProfile, mods []ModuleEntry) confparser.
 
 type geoSources struct{ Country, ASN string }
 type routeEdit struct {
+	background        bool
 	addresses         *geoSources
 	id                string
 	add, refresh, geo bool
@@ -218,7 +217,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 	if (op.refresh || op.geo) && !op.add && p.ID != "" {
 		defer func() {
 			if retErr != nil && !errors.Is(retErr, context.Canceled) {
-				m.recordAttempt(before, old, retErr)
+				m.recordAttempt(ctx, op.background, before, old, retErr)
 			}
 		}()
 	}
@@ -228,6 +227,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		return insp, err
 	}
 	defer b.close()
+	b.background = op.background
 	b.refresh, b.geo = op.refresh, op.geo
 	if op.edit != nil {
 		if !op.add && (op.edit.Revision != "" && op.edit.Revision != p.Revision || op.edit.Revision == "" && op.edit.LastUpdated != "" && op.edit.LastUpdated != p.LastUpdated) {
@@ -415,16 +415,18 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 
 func (b *routeBuild) publish(ctx context.Context, before, cfg UserConfig, p *ConfigProfile, in compiler.CompileInput, changed bool) (ConfInspection, error) {
 	m := b.m
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := m.lockPublication(ctx, b.background); err != nil {
 		return ConfInspection{}, err
 	}
+	defer m.opMu.Unlock()
 	now := m.GetConfig()
 	if !sameConnectionSettings(before, now) {
+		if b.background {
+			return ConfInspection{}, context.Canceled
+		}
 		return ConfInspection{}, errors.New("настройки изменились во время проверки, повторите обновление")
 	}
-	st := m.orch.Status()
+	st := m.applied()
 	if changed && st.State == engine.StateConnected && st.RoutingMode == "config" && p.ID == cfg.ActiveConfigID {
 		if in.ActiveNode == nil || st.ActiveNodeID != in.ActiveNode.ID {
 			return ConfInspection{}, errors.New("активный сервер изменился, выберите сервер заново")
@@ -448,8 +450,10 @@ func (b *routeBuild) publish(ctx context.Context, before, cfg UserConfig, p *Con
 	return m.InspectConfByID(p.ID), nil
 }
 
-func (m *Manager) recordAttempt(before UserConfig, old ConfigProfile, reason error) {
-	m.opMu.Lock()
+func (m *Manager) recordAttempt(ctx context.Context, background bool, before UserConfig, old ConfigProfile, reason error) {
+	if err := m.lockPublication(ctx, background); err != nil {
+		return
+	}
 	defer m.opMu.Unlock()
 	cfg := m.GetConfig()
 	if !sameRoutes(before, cfg) {

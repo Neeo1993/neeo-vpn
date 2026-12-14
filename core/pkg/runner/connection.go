@@ -21,6 +21,8 @@ type connectionController struct {
 	clashAPISecret string
 	activePlanHash string
 	stopEpoch      uint64
+	operationID    uint64
+	pending        *connectionOperation
 }
 
 func (c *connectionController) startPlan(ctx context.Context, input compiler.CompileInput, killSwitch bool, hash string, commit func() error) (engine.StatusSnapshot, error) {
@@ -38,14 +40,17 @@ func (m *Manager) SetRoutingMode(ctx context.Context, mode string) (engine.Statu
 	switch norm {
 	case string(compiler.RoutingModeProxy), string(compiler.RoutingModeConfig), string(compiler.RoutingModeDirect):
 	default:
-		return m.orch.Status(), fmt.Errorf("неизвестный режим маршрутизации: %s", mode)
+		return m.applied(), fmt.Errorf("неизвестный режим маршрутизации: %s", mode)
 	}
 
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	cfg := m.GetConfig()
 	if cfg.RoutingMode == norm {
-		return m.orch.Status(), nil
+		if m.pending != nil && m.pending.target.mode != norm {
+			m.invalidateConnection()
+		}
+		return m.applied(), nil
 	}
 	cfg.RoutingMode = norm
 	return m.applySelectionLocked(ctx, cfg, true)
@@ -57,12 +62,15 @@ func (m *Manager) SelectNode(ctx context.Context, id string) (engine.StatusSnaps
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 	cfg := m.GetConfig()
-	st := m.orch.Status()
+	st := m.applied()
 	node := selectNode(m.Nodes(), id, "", "")
 	if id == "" || node == nil {
 		return st, errors.New("сервер недоступен, обновите список")
 	}
 	if st.State == engine.StateConnected && st.ActiveNodeID == id && st.ActiveNodeSourceID == node.SourceID && cfg.ActiveNodeID == id {
+		if m.pending != nil && (m.pending.target.nodeID != id || m.pending.target.sourceID != node.SourceID) {
+			m.invalidateConnection()
+		}
 		return st, nil
 	}
 	cfg.chooseNode(node)
@@ -70,9 +78,11 @@ func (m *Manager) SelectNode(ctx context.Context, id string) (engine.StatusSnaps
 }
 
 func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, reload bool) (engine.StatusSnapshot, error) {
-	st := m.orch.Status()
+	ctx, op := m.beginConnection(ctx, cfg, false)
+	defer m.finishConnection(op)
+	st := m.applied()
 	if reload && st.State == engine.StateConnected {
-		return m.startLocked(ctx, cfg, true)
+		return m.startLocked(ctx, cfg, op, true)
 	}
 	err := m.commitSelection(cfg)
 	m.notifyStatus()
@@ -88,21 +98,18 @@ func (m *Manager) commitRoutes(cfg UserConfig, selection bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev := m.cfg
+	target := cfg.desired()
 	if !selection {
-		cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID = prev.ActiveNodeID, prev.ActiveNodeName, prev.ActiveNodeSourceID
-		cfg.NodeSelectionRequired, cfg.RoutingMode = prev.NodeSelectionRequired, prev.RoutingMode
+		target = prev.desired()
+		target.profileID = cfg.ActiveConfigID
 	}
-	if prev.ActiveNodeID == cfg.ActiveNodeID && prev.ActiveNodeName == cfg.ActiveNodeName &&
-		prev.ActiveNodeSourceID == cfg.ActiveNodeSourceID && prev.NodeSelectionRequired == cfg.NodeSelectionRequired &&
-		prev.RoutingMode == cfg.RoutingMode && prev.ActiveConfigID == cfg.ActiveConfigID && sameRoutes(prev, cfg) {
+	if prev.desired() == target && sameRoutes(prev, cfg) {
 		return nil
 	}
 	m.cfg.Configs, m.cfg.Modules, m.cfg.DefaultRoutes = cfg.Configs, cfg.Modules, cfg.DefaultRoutes
 	m.cfg.Databases, m.cfg.HTTPApproved = cfg.Databases, cfg.HTTPApproved
 	m.cfg.CountryMMDBURL, m.cfg.ASNMMDBURL = cfg.CountryMMDBURL, cfg.ASNMMDBURL
-	m.cfg.ActiveNodeID, m.cfg.ActiveNodeName, m.cfg.ActiveNodeSourceID = cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID
-	m.cfg.NodeSelectionRequired = cfg.NodeSelectionRequired
-	m.cfg.RoutingMode, m.cfg.ActiveConfigID = cfg.RoutingMode, cfg.ActiveConfigID
+	target.store(&m.cfg)
 	if err := m.saveConfigLocked(); err != nil {
 		m.cfg = prev
 		return err
@@ -121,54 +128,80 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 			return m.applySelectionLocked(ctx, cfg, cfg.RoutingMode == string(compiler.RoutingModeConfig))
 		}
 	}
-	return m.orch.Status(), errors.New("конфиг не найден")
+	return m.applied(), errors.New("конфиг не найден")
 }
 
 // Start connects the VPN using the selected RoutingMode ("proxy" / "config" / "direct")
 // and cached .conf / RULE-SET / MMDB resources.
 func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 	m.opMu.Lock()
-	if st := m.orch.Status(); st.State == engine.StateConnected {
-		m.opMu.Unlock()
+	defer m.opMu.Unlock()
+	if st := m.applied(); st.State == engine.StateConnected {
 		return st, nil
 	}
-	m.mu.Lock()
-	needsNodes := len(m.nodes) == 0 && !m.cfg.NodeSelectionRequired
-	m.mu.Unlock()
-	if needsNodes {
-		epoch := m.stopEpoch
+	// Repeated manual starts wait for the in-flight attempt. A newer action
+	// (including Stop) also supersedes callers that were waiting on this one.
+	if running := m.pending; running != nil && !running.automatic {
 		m.opMu.Unlock()
-		if _, _, err := m.RefreshNodes(ctx); err != nil {
-			return m.orch.Status(), err
+		select {
+		case <-running.done:
+		case <-ctx.Done():
 		}
 		m.opMu.Lock()
-		if epoch != m.stopEpoch {
-			m.opMu.Unlock()
-			return m.orch.Status(), context.Canceled
+		if m.operationID != running.id {
+			return m.applied(), context.Canceled
+		}
+		if err := ctx.Err(); err != nil {
+			return m.applied(), err
+		}
+		if st := m.applied(); st.State == engine.StateConnected {
+			return st, nil
 		}
 	}
-	defer m.opMu.Unlock()
-	if st := m.orch.Status(); st.State == engine.StateConnected {
-		return st, nil
+	cfg := m.GetConfig()
+	ctx, op := m.beginConnection(ctx, cfg, false)
+	defer m.finishConnection(op)
+	m.mu.Lock()
+	needsNodes := len(m.nodes) == 0 && !cfg.NodeSelectionRequired
+	m.mu.Unlock()
+	if needsNodes {
+		err := func() error {
+			m.opMu.Unlock()
+			defer m.opMu.Lock()
+			_, _, err := m.RefreshNodes(ctx)
+			return err
+		}()
+		if stale := m.checkConnection(ctx, op); stale != nil {
+			return m.applied(), stale
+		}
+		if err != nil {
+			return m.applied(), err
+		}
+		if st := m.applied(); st.State == engine.StateConnected {
+			return st, nil
+		}
+		cfg = m.GetConfig()
 	}
-	return m.startLocked(ctx, m.GetConfig(), false)
+	return m.startLocked(ctx, cfg, op, false)
 }
 
-func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnected bool) (engine.StatusSnapshot, error) {
+func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, op *connectionOperation, allowConnected bool) (engine.StatusSnapshot, error) {
 	defer m.notifyStatus()
 	if cfg.NodeSelectionRequired {
-		return m.orch.Status(), errors.New("выберите сервер для подключения")
+		return m.applied(), errors.New("выберите сервер для подключения")
 	}
 	activeNode := selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
 	if activeNode == nil {
-		return m.orch.Status(), errors.New("выбранный сервер недоступен (обновите подписку или выберите другой сервер)")
+		return m.applied(), errors.New("выбранный сервер недоступен (обновите подписку или выберите другой сервер)")
 	}
 	cfg.chooseNode(activeNode)
+	op.target = cfg.desired()
 	var compileInput compiler.CompileInput
 	var planHash string
 	var warnings []string
 	if !strings.EqualFold(cfg.RoutingMode, "proxy") && !strings.EqualFold(cfg.RoutingMode, "direct") {
-		epoch, sources := m.stopEpoch, m.sourcesVersion
+		op.preparing = true
+		sources := m.sourcesVersion
 		before := m.GetConfig()
 		opLocked := true
 		defer func() {
@@ -184,7 +217,7 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 		if err != nil {
 			m.opMu.Lock()
 			opLocked = true
-			return m.orch.Status(), err
+			return m.applied(), err
 		}
 		defer b.close()
 		p := activeProfile(&cfg)
@@ -192,17 +225,14 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 		compileInput, err = b.prepare(p, activeNode)
 		m.opMu.Lock()
 		opLocked = true
+		if stale := m.checkConnection(ctx, op); stale != nil {
+			return m.applied(), stale
+		}
 		if err != nil {
-			return m.orch.Status(), err
-		}
-		if epoch != m.stopEpoch {
-			return m.orch.Status(), context.Canceled
-		}
-		if ctx.Err() != nil {
-			return m.orch.Status(), ctx.Err()
+			return m.applied(), err
 		}
 		if !allowConnected {
-			if st := m.orch.Status(); st.State == engine.StateConnected {
+			if st := m.applied(); st.State == engine.StateConnected {
 				return st, nil
 			}
 		}
@@ -212,10 +242,10 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 			!reflect.DeepEqual(activeNode, current)
 		m.mu.Unlock()
 		if stale {
-			return m.orch.Status(), errors.New("сервер или настройки изменились во время подготовки, повторите подключение")
+			return m.applied(), errors.New("сервер или настройки изменились во время подготовки, повторите подключение")
 		}
 		if previousFinal != "" && previousFinal != p.EffectiveFinal {
-			return m.orch.Status(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
+			return m.applied(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
 		}
 		warnings = b.warnings
 		planHash = b.planHash
@@ -223,19 +253,23 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, allowConnecte
 		compileInput = m.baseInput(cfg, activeNode)
 		plan, err := compiler.Compile(compileInput)
 		if err != nil {
-			return m.orch.Status(), err
+			return m.applied(), err
 		}
 		warnings = plan.Warnings
 	}
+	if err := m.checkConnection(ctx, op); err != nil {
+		return m.applied(), err
+	}
 	return m.activate(ctx, cfg, compileInput, warnings, planHash)
 }
+
 func (m *Manager) activate(ctx context.Context, cfg UserConfig, compileInput compiler.CompileInput, warnings []string, planHash string) (engine.StatusSnapshot, error) {
 	m.mu.Lock()
 	hooks := m.androidHooks
 	m.mu.Unlock()
 	if hooks != nil && hooks.BeforeStart != nil {
 		if err := hooks.BeforeStart(ctx); err != nil {
-			return m.orch.Status(), err
+			return m.applied(), err
 		}
 	}
 
@@ -278,14 +312,14 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	corrupt := m.configCorrupt
 	m.mu.Unlock()
-	if corrupt {
+	if corrupt || m.pending != nil {
 		return false, nil
 	}
 	cfg := m.GetConfig()
 	if !cfg.AutoConnect || cfg.NodeSelectionRequired {
 		return false, nil
 	}
-	st := m.orch.Status()
+	st := m.applied()
 	if st.State == engine.StateConnected || st.State == engine.StateConnecting || st.State == engine.StateReloading {
 		return false, nil
 	}
@@ -293,7 +327,9 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	m.orch.Logs().Ingest("INFO", "service", "auto-connecting to last selected server on launch")
-	_, err := m.startLocked(ctx, cfg, false)
+	ctx, op := m.beginConnection(ctx, cfg, true)
+	defer m.finishConnection(op)
+	_, err := m.startLocked(ctx, cfg, op, false)
 	return true, err
 }
 
@@ -306,6 +342,7 @@ func (m *Manager) Stop() (engine.StatusSnapshot, error) {
 
 func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
 	m.stopEpoch++
+	m.invalidateConnection()
 	st, err := m.orch.Stop()
 	m.mu.Lock()
 	hooks := m.androidHooks

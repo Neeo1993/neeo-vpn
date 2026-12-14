@@ -29,6 +29,9 @@ func (m *Manager) RefreshNodes(ctx context.Context) ([]*subparser.Node, []string
 // RefreshSubscription refreshes either all subscriptions (when targetSourceID == "")
 // or only the single subscription matching targetSourceID, preserving cached nodes of others.
 func (m *Manager) RefreshSubscription(ctx context.Context, targetSourceID string) ([]*subparser.Node, []string, error) {
+	return m.refreshSubscription(ctx, targetSourceID, false)
+}
+func (m *Manager) refreshSubscription(ctx context.Context, targetSourceID string, background bool) ([]*subparser.Node, []string, error) {
 	targetSourceID = strings.TrimSpace(targetSourceID)
 	m.mu.Lock()
 	cfg := UserConfig{
@@ -43,7 +46,7 @@ func (m *Manager) RefreshSubscription(ctx context.Context, targetSourceID string
 
 	key := geoKey(accessFor(ctx, cfg), "nodes", strconv.FormatUint(version, 10), targetSourceID)
 	result, err := m.nodeRefreshes.do(ctx, key, func(runCtx context.Context) (nodeResult, error) {
-		nodes, warnings, err := m.refreshNodes(runCtx, cfg, version, seq, targetSourceID)
+		nodes, warnings, err := m.refreshNodes(runCtx, cfg, version, seq, targetSourceID, background)
 		return nodeResult{nodes, warnings}, err
 	})
 	return slices.Clone(result.nodes), slices.Clone(result.warnings), err
@@ -54,7 +57,7 @@ type subscriptionGroup struct {
 	nodes []*subparser.Node
 }
 
-func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq uint64, targetSourceID string) ([]*subparser.Node, []string, error) {
+func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq uint64, targetSourceID string, background bool) ([]*subparser.Node, []string, error) {
 	access := accessFor(ctx, cfg)
 	batch, err := m.fetchSubscriptions(ctx, cfg.SubscriptionURLs, targetSourceID, access)
 	if err != nil {
@@ -63,11 +66,10 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 	fresh, warnings, denied := batch.fresh, batch.warnings, batch.denied
 	sources := configuredSources(cfg)
 	warnings = append(warnings, sources.warnings...)
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := m.lockPublication(ctx, background); err != nil {
 		return nil, nil, err
 	}
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	if m.sourcesVersion != version {
 		m.mu.Unlock()

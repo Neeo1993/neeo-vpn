@@ -315,7 +315,7 @@ var errConfirmDisconnect = errors.New("Удаление текущего сер�
 func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode *string, patch *settingsPatch) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	st := m.orch.Status()
+	st := m.applied()
 	m.mu.Lock()
 	if patch != nil {
 		cfg = cloneConfig(m.cfg)
@@ -458,7 +458,11 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 		}
 	}
 	m.syncSchedulersLocked()
+	invalidate := m.pending != nil && (sourcesChanged || !sameConnectionSettings(prev, cfg) || (m.pending.automatic && !cfg.AutoConnect))
 	m.mu.Unlock()
+	if invalidate {
+		m.invalidateConnection()
+	}
 
 	if disconnect {
 		_, stopErr := m.stopLocked()

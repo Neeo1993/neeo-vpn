@@ -88,12 +88,13 @@ func (m *Manager) prefetchUnloadedPresets() {
 	defer cancel()
 
 	for _, id := range unloadedIDs {
-		if _, err := m.RefreshConfigProfile(ctx, id); err != nil {
+		if _, err := m.changeRoutes(ctx, routeEdit{refresh: true, id: id, background: true}); err != nil {
 			m.orch.Logs().Ingest("WARN", "preset", fmt.Sprintf("prefetch config %s: %v", id, err))
 		}
 	}
 	if (needCountry || needASN) && len(unloadedIDs) == 0 {
-		if warns := m.RefreshGeoDatabases(); len(warns) > 0 {
+		if insp, _ := m.changeRoutes(context.Background(), routeEdit{geo: true, background: true}); len(insp.Warnings) > 0 {
+			warns := insp.Warnings
 			m.orch.Logs().Ingest("WARN", "preset", "prefetch geoip: "+strings.Join(warns, "; "))
 		}
 	}
@@ -104,7 +105,7 @@ func (m *Manager) DeleteConfigProfile(id string) error {
 	defer m.closeStore("")
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	st := m.orch.Status()
+	st := m.applied()
 	if st.State == engine.StateConnected && st.ActiveConfigID == id {
 		return errors.New("перед удалением активного конфига выберите другой конфиг или отключите VPN")
 	}

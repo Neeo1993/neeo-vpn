@@ -190,16 +190,17 @@ func (m *Manager) databasePath(cfg UserConfig, asn bool) string {
 }
 
 type routeBuild struct {
-	planHash string
-	m        *Manager
-	cfg      *UserConfig
-	access   *downloadAccess
-	dir      string
-	cache    *ruleset.CacheManager
-	refresh  bool
-	geo      bool
-	pinned   bool
-	warnings []string
+	background bool
+	planHash   string
+	m          *Manager
+	cfg        *UserConfig
+	access     *downloadAccess
+	dir        string
+	cache      *ruleset.CacheManager
+	refresh    bool
+	geo        bool
+	pinned     bool
+	warnings   []string
 }
 
 func (m *Manager) beginBuild(cfg *UserConfig, a *downloadAccess) (*routeBuild, error) {
@@ -212,7 +213,7 @@ func (m *Manager) beginBuild(cfg *UserConfig, a *downloadAccess) (*routeBuild, e
 	cache.DirectClient = a.client(m.cache.DirectClient)
 	if m.cache.ProxyClient != nil {
 		cache.ProxyClient = a.client(m.cache.ProxyClient)
-	} else if m.orch != nil && m.orch.HasProxyDialer() && m.orch.Status().State == engine.StateConnected {
+	} else if m.orch != nil && m.orch.HasProxyDialer() && m.applied().State == engine.StateConnected {
 		cache.ProxyClient = a.client(&http.Client{
 			Timeout: 25 * time.Second,
 			Transport: &http.Transport{
