@@ -8,6 +8,32 @@ function closeAboutModal() {
 let androidAppsCache = [];
 let androidAppsSelected = new Set();
 
+function renderSidebar(platform, collapsed) {
+  const button = document.getElementById('toggleSidebar');
+  button.hidden = platform !== 'windows';
+  document.getElementById('appShell').classList.toggle('compact-sidebar', !button.hidden && collapsed);
+  button.title = collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-expanded', String(!collapsed));
+}
+
+async function toggleSidebar() {
+  const button = document.getElementById('toggleSidebar');
+  if (button.disabled || appState?.platform !== 'windows') return;
+  button.disabled = true;
+  const collapsed = !appState.config.sidebar_collapsed;
+  renderSidebar('windows', collapsed);
+  try {
+    await api('/api/config', 'POST', {sidebar_collapsed:collapsed});
+    await loadState(false);
+  } catch (e) {
+    renderSidebar('windows', !!appState.config.sidebar_collapsed);
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function applyPlatformUI(platform, batteryUnrestricted) {
   const isAndroid = platform === 'android';
   document.getElementById('exportReport').textContent = isAndroid ? 'Поделиться' : 'Скачать';

@@ -14,9 +14,9 @@ async function readState(fillInputs, force) {
   const query = prior && !force ? '&config=' + prior.config_rev + '&nodes=' + prior.nodes_rev : '';
   const next = await api('/api/state?compact=1' + query);
   const oldNode = selectedNodeID(), oldProfile = selectedProfileID();
+  const preserveGroups = !pingJob && !fillInputs && !next.sources && !!refreshingSource;
   if (prior && prior.nodes_rev !== next.nodes_rev) {
-    cancelPing();
-    pingResults = {};
+    reconcilePing(prior.nodes || [], next.nodes || []);
   }
   appState = Object.assign({}, prior, next, {problem: next.problem, update_problem: next.update_problem});
   if (!fillInputs && inputsLoaded && !next.config && !('nodes' in next) &&
@@ -30,6 +30,7 @@ async function readState(fillInputs, force) {
   const conf = appState.conf || {};
 
   applyTheme(cfg.theme || 'light');
+  if (next.config) renderSidebar(appState.platform, !!cfg.sidebar_collapsed);
   applyPlatformUI(appState.platform || '', !!appState.battery_unrestricted);
   if (appState.version) {
     const vStr = 'v' + appState.version;
@@ -81,7 +82,9 @@ async function readState(fillInputs, force) {
     formBaseline = collectConfig();
   }
 
-  if ('nodes' in next || 'sources' in next || oldNode !== selectedNodeID() || fillInputs) renderNodes(nodes);
+  if ('nodes' in next || 'sources' in next || oldNode !== selectedNodeID() || fillInputs) {
+    renderNodes(nodes, preserveGroups ? {oldNode} : null);
+  }
 
   if (st.last_error) {
     showProblem(problemMessage(next.problem, st.last_error), next.problem, selectedNodeID());
@@ -92,7 +95,7 @@ async function readState(fillInputs, force) {
   const warnEl = document.getElementById('warnBanner');
   const warns = [...(appState.warnings || [])];
   const pending = (cfg.configs || []).filter(c => c.pending_id);
-  pending.forEach(c => warns.push('«' + c.name + '» · FINAL ' + c.effective_final + ' → ' + c.pending_final + '. Подтвердите изменение в разделе «Конфиги».'));
+  pending.forEach(c => warns.push('«' + c.name + '» · FINAL ' + c.effective_final + ' → ' + c.pending_final + '. Подтвердите изменение в разделе «Правила».'));
   const current = (cfg.configs || []).find(c => c.id === cfg.active_config_id);
   const effMode = (st.state === 'connected' && st.routing_mode) ? st.routing_mode : (cfg.routing_mode || 'config');
   if (effMode === 'config') {

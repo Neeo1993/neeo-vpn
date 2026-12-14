@@ -60,13 +60,18 @@ func registerSubscriptionsAPI(mux *http.ServeMux, mgr *Manager) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var req struct {
-			SourceID string `json:"source_id"`
+		// A damaged or missing single-group request must never expand to
+		// every source. Older clients refresh all with an empty body or {}.
+		body, err := io.ReadAll(r.Body)
+		var req map[string]string
+		scope := r.URL.Query().Get("scope")
+		if err != nil || (len(body) > 0 && (json.Unmarshal(body, &req) != nil || req == nil)) ||
+			(scope != "" && scope != "single") || len(req) > 1 ||
+			((scope == "single" || len(req) != 0) && strings.TrimSpace(req["source_id"]) == "") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Укажите подписку для обновления"})
+			return
 		}
-		if r.ContentLength != 0 {
-			_ = json.NewDecoder(r.Body).Decode(&req)
-		}
-		nodes, warnings, err := mgr.RefreshSubscription(sourceContext(r), req.SourceID)
+		nodes, warnings, err := mgr.RefreshSubscription(sourceContext(r), req["source_id"])
 		if err != nil {
 			writeOperationError(w, "subscription", err, map[string]any{"warnings": warnings})
 			return

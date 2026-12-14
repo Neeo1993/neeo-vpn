@@ -36,7 +36,7 @@ function renderConfigsList(cfg) {
     });
   }
   if (!list.length) {
-    el.innerHTML = '<div class="empty">Нет сохранённых конфигов. Нажмите «Добавить конфиг», чтобы загрузить .conf по ссылке или создать свой.</div>';
+    el.innerHTML = '<div class="empty">Пока нет наборов правил. Нажмите «Добавить набор правил», чтобы загрузить файл .conf по ссылке или создать набор с нуля.</div>';
     return;
   }
   el.innerHTML = list.map(c => {
@@ -62,18 +62,18 @@ function renderConfigsList(cfg) {
       + (isAct ? '<span class="tag proxy">Активный</span>' : '')
       + (crCount > 0 ? '<span class="tag direct">+' + crCount + ' правил</span>' : '')
       + '</div>'
-      + '<div class="list-meta">' + esc(c.source || 'Локальный конфиг') + (c.last_updated ? (' · обновлён ' + esc(c.last_updated)) : '') + '</div>'
+      + '<div class="list-meta">' + esc(c.source || 'Локальный набор правил') + (c.last_updated ? (' · обновлён ' + esc(c.last_updated)) : '') + '</div>'
       + '</div>'
       + '<div class="row">'
       + '<button class="btn sec sm" data-cfg-action="detail" data-cfg-id="' + safeId + '">Настроить</button>'
-      + '<button class="btn ghost sm icon-only" title="Обновить конфиг и зависимости" aria-label="Обновить" data-cfg-action="refresh" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>'
-      + '<button class="btn ghost sm icon-only" title="Удалить конфиг" aria-label="Удалить" data-cfg-action="delete" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" title="Обновить набор правил и зависимости" aria-label="Обновить" data-cfg-action="refresh" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" title="Удалить набор правил" aria-label="Удалить" data-cfg-action="delete" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
       + '</div></div>' + report;
   }).join('');
 }
 
 async function decideConfig(id, action, token) {
-  if (action === 'restore' && !await confirmDisconnect('Текущие правила и связанные списки будут заменены предыдущей версией.', 'Восстановить конфиг?', 'Восстановить')) return;
+  if (action === 'restore' && !await confirmDisconnect('Текущие правила и связанные списки будут заменены предыдущей версией.', 'Восстановить набор правил?', 'Восстановить')) return;
   try {
     const res = await api('/api/configs/decision', 'POST', { id, action, token });
     if (editingConf?.id === id && action !== 'keep') renderConfigDetail(res.conf);
@@ -110,8 +110,8 @@ function renderConfigDetail(conf) {
   editingCustomRules = (conf.custom_rules || []).map(r => Object.assign({}, r));
 
   const isActive = selectedProfileID() === conf.id;
-  document.getElementById('detailTitle').textContent = conf.name || 'Конфиг';
-  document.getElementById('detailSubtitle').textContent = (conf.source || 'Локальный конфиг') + (conf.last_updated ? (' · обновлён ' + conf.last_updated) : '');
+  document.getElementById('detailTitle').textContent = conf.name || 'Набор правил';
+  document.getElementById('detailSubtitle').textContent = (conf.source || 'Локальный набор правил') + (conf.last_updated ? (' · обновлён ' + conf.last_updated) : '');
   document.getElementById('detailMakeActiveBtn').style.display = isActive ? 'none' : 'inline-flex';
   document.getElementById('detailRefreshBtn').textContent = conf.source ? 'Обновить из URL' : 'Обновить зависимости';
 
@@ -153,7 +153,7 @@ async function addNewConfig() {
     const res = await api('/api/configs/add', 'POST', { name, source });
     closeAddConfigModal();
     await loadState(false);
-    toast('Конфиг «' + res.profile.name + '» добавлен');
+    toast('Набор правил «' + res.profile.name + '» добавлен');
     renderConfigDetail(res.conf);
     setDetailTab('rules');
     previousNavBeforeDetail = 'configs';
@@ -168,7 +168,7 @@ async function addNewConfig() {
 async function selectConfigProfile(id) {
   await changeConnection(async () => {
     await api('/api/configs/select', 'POST', { id });
-    toast('Активный конфиг изменён');
+    toast('Активный набор правил изменён');
     if (editingConf && editingConf.id === id) {
       document.getElementById('detailMakeActiveBtn').style.display = 'none';
     }
@@ -181,13 +181,13 @@ async function activateEditedConfig() {
 }
 
 async function refreshConfigProfile(id) {
-  toast('Обновляю конфиг и RULE-SET...');
+  toast('Обновляю набор правил и RULE-SET...');
   try {
     const res = await api('/api/configs/refresh', 'POST', { id });
     if (editingConf && editingConf.id === id) renderConfigDetail(res.conf);
     await loadState(false);
     const c = appState.config.configs.find(c => c.id === id);
-    toast(c?.pending_id ? 'Изменилась политика FINAL. Подтвердите её в разделе «Конфиги»' : 'Конфиг обновлён');
+    toast(c?.pending_id ? 'Изменилась политика FINAL. Подтвердите её в разделе «Правила»' : 'Набор правил обновлён');
   } catch (e) { toast('Ошибка обновления: ' + e.message); }
 }
 
@@ -199,7 +199,7 @@ async function refreshEditedConfig() {
 async function deleteConfigProfile(id) {
   try {
     await api('/api/configs/delete', 'POST', { id });
-    toast('Конфиг удалён');
+    toast('Набор правил удалён');
     await loadState(false);
   } catch (e) { toast('Ошибка: ' + e.message); }
 }

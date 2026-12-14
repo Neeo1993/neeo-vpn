@@ -131,7 +131,7 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 			return m.applySelectionLocked(ctx, cfg, cfg.RoutingMode == string(compiler.RoutingModeConfig))
 		}
 	}
-	return m.applied(), errors.New("конфиг не найден")
+	return m.applied(), errors.New("набор правил не найден")
 }
 
 // Start connects the VPN using the selected RoutingMode ("proxy" / "config" / "direct")
@@ -248,7 +248,7 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, op *connectio
 			return m.applied(), errors.New("сервер или настройки изменились во время подготовки, повторите подключение")
 		}
 		if previousFinal != "" && previousFinal != p.EffectiveFinal {
-			return m.applied(), errors.New("изменилась политика FINAL. Обновите конфиг и подтвердите изменение в разделе «Конфиги»")
+			return m.applied(), errors.New("изменилась политика FINAL. Обновите набор правил и подтвердите изменение в разделе «Правила»")
 		}
 		warnings = b.warnings
 		planHash = b.planHash

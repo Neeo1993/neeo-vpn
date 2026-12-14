@@ -107,7 +107,7 @@ func (m *Manager) DeleteConfigProfile(id string) error {
 	defer m.opMu.Unlock()
 	st := m.applied()
 	if st.State == engine.StateConnected && st.ActiveConfigID == id {
-		return errors.New("перед удалением активного конфига выберите другой конфиг или отключите VPN")
+		return errors.New("перед удалением активного набора правил выберите другой набор или отключите VPN")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -245,7 +245,7 @@ func (m *Manager) SaveRawConf(raw string) (ConfInspection, error) {
 func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, error) {
 	cfg := m.GetConfig()
 	if cfg.ActiveConfigID == "" {
-		_, insp, err := m.AddConfigProfile(ctx, "Мой конфиг", "", raw)
+		_, insp, err := m.AddConfigProfile(ctx, "Мой набор правил", "", raw)
 		return insp, err
 	}
 	for _, c := range cfg.Configs {
@@ -254,7 +254,7 @@ func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, 
 			return m.UpdateConfigProfile(ctx, c)
 		}
 	}
-	_, insp, err := m.AddConfigProfile(ctx, "Мой конфиг", "", raw)
+	_, insp, err := m.AddConfigProfile(ctx, "Мой набор правил", "", raw)
 	return insp, err
 }
 

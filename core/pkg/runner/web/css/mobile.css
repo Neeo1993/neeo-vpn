@@ -72,6 +72,8 @@
     .stat-val { font-size:14px; }
     .stat-label { font-size:12px; }
     .server-row, .node-group-head { padding:2px 4px 2px 12px; gap:4px; }
+    #view-configs .page-head { gap:12px; }
+    #openAddConfBtn { min-height:44px; }
     .server-row .select-node, .node-group-title { gap:8px; min-height:48px; }
     .server-row .tag { padding:1px 5px; font-size:11px; }
     .server-head .btn, #addSourceBtn, .preferences .btn { padding-inline:10px; }
@@ -99,6 +101,11 @@
     .modal { padding: 16px; }
   }
 
+  @media(max-width:440px) {
+    .subscription-head { flex-wrap:wrap; gap:0; }
+    .subscription-head .node-group-title { flex-basis:auto; gap:6px; }
+    .subscription-head .node-ping-btn { width:44px; }
+  }
   @media(max-width:370px) {
     .mobile-actions .btn span, .server-head .tag { display:none; }
     .mobile-actions .btn { width:48px; }

@@ -25,6 +25,21 @@
   .brand-name { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.2; }
   .brand-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
 
+  #toggleSidebar { margin-left:auto; flex:none; }
+  @media (min-width:821px) {
+    .app.compact-sidebar { grid-template-columns:68px minmax(0,1fr); }
+    .compact-sidebar .brand { padding-inline:0; justify-content:center; }
+    .compact-sidebar #toggleSidebar { margin:0; }
+    .compact-sidebar #toggleSidebar .ic { transform:scaleX(-1); }
+    .compact-sidebar .brand > div, .compact-sidebar .brand img,
+    .compact-sidebar .nav-item span, .compact-sidebar .sidebar-support span,
+    .compact-sidebar #sideUpdateLabel, .compact-sidebar .sidebar-meta,
+    .compact-sidebar .foot-sub, .compact-sidebar #sideState { display:none; }
+    .compact-sidebar .nav-item, .compact-sidebar .sidebar-support,
+    .compact-sidebar .live-row { justify-content:center; }
+    .compact-sidebar #sideUpdateBtn { margin:0 0 6px !important; justify-content:center !important; }
+  }
+
   .sidebar-support {
     display: flex; align-items: center; gap: 8px;
     height: 32px; padding: 0 10px; margin: 0 0 2px;

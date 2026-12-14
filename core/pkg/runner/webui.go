@@ -262,7 +262,7 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 }
 
 func tooLarge(w http.ResponseWriter) {
-	writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Превышен допустимый размер данных. Уменьшите размер запроса или текста профиля (до 8 МиБ)."})
+	writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Превышен допустимый размер данных. Уменьшите размер запроса или текста набора правил (до 8 МиБ)."})
 }
 
 func writeRouteError(w http.ResponseWriter, err error, body map[string]any) {

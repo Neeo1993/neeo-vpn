@@ -25,7 +25,7 @@ console.log(refs.size, 'IDs,', handlers.size, 'handlers');
 
 const writes = [];
 const storage = new Map();
-const home = {addEventListener() {}};
+const home = {addEventListener(type, cb) {this[type] = cb;}};
 const elements = new Map();
 const ctx = vm.createContext({
   assert, writes, storage, home, elements, setTimeout, clearTimeout,
@@ -34,7 +34,9 @@ const ctx = vm.createContext({
     documentElement: {hasAttribute: () => true},
     getElementById(id) {
       if (id === 'homeNodes') return home;
-      if (!elements.has(id)) elements.set(id, {style:{}, addEventListener() {}});
+      if (!elements.has(id)) elements.set(id, {style:{}, addEventListener() {},
+        classList:{toggle(name, on) {this[name] = on;}, add() {}, remove() {}},
+        setAttribute(name, val) {this[name] = val;}, removeAttribute(name) {delete this[name];}});
       return elements.get(id);
     },
     querySelector: () => ({focus() {}}),
@@ -95,4 +97,44 @@ vm.runInContext(`
   assert(home.innerHTML.includes('Beta') && !home.innerHTML.includes('Alpha'));
   assert(home.innerHTML.includes('data-refresh-sub="sub-a"'));
   assert(home.innerHTML.includes('data-remove="key-a"'));
+  assert(home.innerHTML.includes('data-rename="key-a"'));
+  appState.config.subscription_names = {'sub-a':'<Work>', 'sub-b':'<Work>'};
+  renderNodes(nodes);
+  assert(home.innerHTML.includes('&lt;Work&gt; #1') && home.innerHTML.includes('&lt;Work&gt; #2'));
+  assert(!home.innerHTML.includes('Alpha') && home.innerHTML.includes('Beta'));
+  assert.equal(renderedNodeGroups[0].key, 'source:sub-a');
+  assert.equal(renderedNodeGroups[2].name, LOCAL_CONNECTIONS_GROUP);
+
+  const requests = [];
+  api = async (path, method, body) => {requests.push({path,method,body}); return {};};
+  loadState = async () => {
+    if (refreshingSource !== 'sub-a') return;
+    home.children = [{}, {outerHTML:'unchanged'}, {}];
+    renderNodes(nodes, {oldNode:selectedNodeID()});
+  };
+  toast = () => {};
+  await home.click({target:{closest: () => ({dataset:{refreshSub:'sub-a'}})}});
+  assert.equal(home.children[1].outerHTML, 'unchanged');
+  assert(home.children[0].outerHTML.includes('data-refresh-sub="sub-a"'));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, '/api/refresh-nodes?compact=1&scope=single');
+  assert.equal(requests[0].body.source_id, 'sub-a');
+  await refreshSubscriptions();
+  assert.equal(requests[1].path, '/api/refresh-nodes?compact=1');
+  assert.equal(requests[1].body, undefined);
+  pingResults = {a:{delay_ms:50},b:{delay_ms:20},c:{delay_ms:90}};
+  reconcilePing(nodes,[{...nodes[0],server:'new.test'},...nodes.slice(1)]);
+  assert(!pingResults.a && pingResults.b.delay_ms===20 && pingResults.c.delay_ms===90);
+  setPingAction(true);
+  assert(elements.get('homePingBtn').innerHTML.includes('<rect'));
+  setPingAction(false);
+  assert.equal(elements.get('homePingBtn').innerHTML, pingIcon);
+  appState.platform = 'windows';
+  renderSidebar('windows', false);
+  await toggleSidebar();
+  assert.equal(requests.at(-1).body.sidebar_collapsed,true);
+  assert(elements.get('appShell').classList['compact-sidebar']);
+  renderSidebar('android',true);
+  assert(!elements.get('appShell').classList['compact-sidebar']);
+  assert(elements.get('toggleSidebar').hidden);
 })()`, ctx).catch(err => { console.error(err); process.exitCode = 1; });

@@ -23,13 +23,13 @@
   - Группировка серверов по подпискам и отдельная группа **«Локальные подключения»** для ручных узлов и NaiveProxy, с возможностью сворачивания групп.
   - Потоковая проверка задержки (пинг) тремя методами (**CONNECT** по умолчанию, **TCP**, **ICMP**) — для всех серверов, отдельной группы или конкретного узла, с цветовой шкалой (`≤ 180 мс` — зелёный, `181–350 мс` — оранжевый, `> 350 мс` — красный).
   - Кэширование списка узлов и автоматическое подключение к выбранному серверу при запуске.
-- **Гибкая маршрутизация и профили конфигов**:
+- **Гибкая маршрутизация и наборы правил**:
   - Три режима работы: **PROXY** (весь трафик через VPN с настраиваемым Proxy DNS), **CONFIG** (маршрутизация по правилам) и **DIRECT** (прямое подключение).
-  - Поддержка профилей конфигов `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым конфигом.
-  - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и прямой текстовый редактор профиля.
+  - Поддержка наборов правил `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым набором правил.
+  - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и текстовый редактор набора правил.
   - Поддержка баз GeoLite2 (`Country.mmdb`, `Country-asn.mmdb`), защита от тихого изменения `FINAL`, неизменяемое хранилище правил с безопасным откатом и раздельное туннелирование (Split Tunneling).
   - Автовосстановление соединения с тем же сервером включено по умолчанию. Его можно отключить в настройках. Ручное отключение прекращает попытки восстановления.
-  - Настраиваемое автообновление подписок, конфигов и баз GeoLite2 (с фолбэком загрузки через активный VPN).
+  - Настраиваемое автообновление подписок, наборов правил и баз GeoLite2 (с фолбэком загрузки через активный VPN).
 - **Безопасность, диагностика и приватность**:
   - Криптографически подписанные обновления (Ed25519 + SHA-256) из GitHub Releases.
   - Политика HTTPS по умолчанию для внешних источников с явным подтверждением HTTP-ссылок и редиректов.
@@ -39,6 +39,7 @@
 - **Удобство и оформление**:
   - Светлая, тёмная и системная темы оформления.
   - Встроенная проверка и установка подписанных обновлений из GitHub Releases.
+  - В Windows боковую панель можно свернуть до значков. Приложение запоминает выбор после перезапуска.
   - Быстрый доступ к поддержке (`@neeo_vpn_support_bot`) из бокового меню.
 - **Особенности платформ**:
   - **Windows**: установщик `neeo-vpn-setup.exe` с регистрацией в системе и деинсталлятором, системный трей с цветовой индикацией статуса (зелёная / красная рамка) и быстрым подключением, автозапуск с Windows, сворачивание в трей, опциональные пресеты маршрутизации для РФ (`RU-NET`, `RU-NET allVPN`).
@@ -46,8 +47,8 @@
 
 ### Структура приложения
 
-1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Рядом с каждой подпиской доступны кнопки проверки пинга, обновления конкретной подписки и удаления; для ручного сервера кнопка удаления находится в его строке.
-2. **Конфиги** — выбор профиля маршрутизации, редактирование правил и управление модулями.
+1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
+2. **Правила** — выбор набора правил маршрутизации (`.conf`), редактирование правил и параметров `[General]` на отдельном экране и управление модулями (`.sgmodule` / `.conf`).
 3. **Логи** — журналы работы прокси, DNS и ядра, активные соединения.
 4. **Настройки** — оформление, автозапуск, подключение при запуске, обновления, выбор приложений для VPN, параметры сети и диагностика.
 
@@ -97,13 +98,13 @@ neeo-vpn/
   - Automatic grouping by subscription plus a dedicated **Local Connections** group for manual nodes and NaiveProxy, with collapsible groups.
   - Streaming latency testing (ping) using three methods (**CONNECT** by default, **TCP**, **ICMP**) — for all servers, a single group, or an individual node, with color indicators (`≤ 180 ms` green, `181–350 ms` orange, `> 350 ms` red).
   - Node list caching and automatic connection to the selected server on startup.
-- **Flexible Routing & Config Profiles**:
+- **Flexible Routing & Rule Sets**:
   - Three routing modes: **PROXY** (all traffic via VPN with configurable Proxy DNS), **CONFIG** (rule-based routing), and **DIRECT** (direct connection).
-  - Support for `.conf` routing profiles (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base config.
-  - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text profile editor.
+  - Support for `.conf` rule sets (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base rule set.
+  - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text rule set editor.
   - GeoLite2 database support (`Country.mmdb`, `Country-asn.mmdb`), protection against silent `FINAL` policy changes, immutable route storage with safe rollback, and Split Tunneling.
   - Automatic recovery uses the same server and is enabled by default. You can turn it off in Settings. Disconnecting manually cancels recovery.
-  - Configurable auto-updates for subscriptions, configs, and GeoLite2 databases (with active VPN tunnel fallback).
+  - Configurable auto-updates for subscriptions, rule sets, and GeoLite2 databases (with active VPN tunnel fallback).
 - **Security, Diagnostics & Privacy**:
   - Cryptographically signed updates (Ed25519 + SHA-256) via GitHub Releases.
   - HTTPS-by-default policy for external sources with explicit user consent for plain HTTP URLs and redirects.
@@ -113,6 +114,7 @@ neeo-vpn/
 - **Usability & Appearance**:
   - Light, dark, and system themes.
   - Built-in signed update check and installation from GitHub Releases.
+  - On Windows, collapse the sidebar to icons. The app remembers your preference after a restart.
   - Quick support link (`@neeo_vpn_support_bot`) in the sidebar.
 - **Platform-Specific Features**:
   - **Windows**: `neeo-vpn-setup.exe` installer with system registration and uninstaller, system tray icon with connection status indicator (green / red border) and quick connect menu, launch on Windows startup, minimize to tray, and optional RF routing presets (`RU-NET`, `RU-NET allVPN`).
@@ -122,8 +124,8 @@ neeo-vpn/
 
 The interface is organized into 4 main sections:
 
-1. **Home** — connection toggle, server list, routing mode selector (`PROXY` / `CONFIG` / `DIRECT`), and latency checks. Click "+ Add" to add a subscription or manual server URI. Each subscription group provides ping, single-subscription refresh, and delete buttons; manual servers have a delete button in their row.
-2. **Configs** — selecting routing profiles (`.conf`), editing rules and `[General]` settings on a dedicated profile screen, and managing extra modules (`.sgmodule` / `.conf`).
+1. **Home** — connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
+2. **Rules** — select a routing rule set (`.conf`), edit rules and `[General]` settings on a dedicated screen, and manage extra modules (`.sgmodule` / `.conf`).
 3. **Logs** — viewing live Proxy, DNS, and Core logs, active connections, and exporting an anonymized debug report.
 4. **Settings** — theme selection, autostart, auto-connect, signed updates, split tunneling / app picker, GeoLite2 databases, network options, and diagnostics.
 

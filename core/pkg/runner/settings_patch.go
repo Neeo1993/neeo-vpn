@@ -3,6 +3,7 @@ package runner
 // Only editable fields can cross the general settings boundary. Pointers
 // distinguish omitted keys from false, zero and explicit empty lists.
 type settingsPatch struct {
+	SidebarCollapsed     *bool       `json:"sidebar_collapsed,omitempty"`
 	SourceEdit           *sourceEdit `json:"source_edit,omitempty"`
 	SubscriptionURLs     *[]string   `json:"subscription_urls"`
 	ManualNodeURIs       *[]string   `json:"manual_node_uris"`
@@ -92,6 +93,9 @@ func (p settingsPatch) apply(cfg *UserConfig) error {
 	}
 	if p.Theme != nil {
 		cfg.Theme = *p.Theme
+	}
+	if p.SidebarCollapsed != nil {
+		cfg.SidebarCollapsed = *p.SidebarCollapsed
 	}
 	if p.CollapsedGroups != nil {
 		cfg.CollapsedGroups = *p.CollapsedGroups

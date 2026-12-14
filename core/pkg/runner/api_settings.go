@@ -31,7 +31,11 @@ func registerSettingsAPI(mux *http.ServeMux, mgr *Manager) {
 			writeRouteError(w, err, nil)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		result := map[string]any{"ok": true}
+		if edit := patch.SourceEdit; edit != nil && isSubscriptionURL(strings.TrimSpace(edit.Add)) {
+			result["source_id"] = subscriptionSourceID(edit.Add)
+		}
+		writeJSON(w, http.StatusOK, result)
 	})
 
 	mux.HandleFunc("/api/collapsed-groups", func(w http.ResponseWriter, r *http.Request) {

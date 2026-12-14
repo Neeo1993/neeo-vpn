@@ -161,6 +161,7 @@
     border-bottom: 1px solid var(--border);
     user-select:none;
   }
+  .group-actions { display:flex; gap:inherit; margin-left:auto; }
   .node-group-title:hover { color:var(--text); }
   .node-group-title {
     display: flex; align-items: center; gap: 8px; min-width: 0;
@@ -264,8 +265,8 @@
   .node-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .remove-source:hover, .remove-source:focus-visible { color:var(--err-ink); background:var(--err-soft); }
   #newSource { min-height:88px; resize:vertical; }
-  #sourceError { font-size:13px; color:var(--err-ink); overflow-wrap:anywhere; }
-  #sourceError:empty { display:none; }
+  #sourceError, #renameError { font-size:13px; color:var(--err-ink); overflow-wrap:anywhere; }
+  #sourceError:empty, #renameError:empty { display:none; }
   .refreshing .ic { animation:spin 1s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
 

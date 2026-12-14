@@ -39,13 +39,13 @@ func diagnose(err error, operation string) *problem {
 	case contains("wintun", "create adapter", "create tun", "open tun", "tun interface", "vpn permission", "разрешение vpn", "разрешение на создание vpn", "vpn-разрешени", "vpnservice"):
 		return &problem{"platform", "Создание VPN-интерфейса", "Проверьте разрешение на VPN и закройте другие VPN-клиенты."}
 	case contains("rule-set", "mmdb", "geoip", "geo lite", "geolite", "правил маршрутизации"):
-		return &problem{"routing", "Подготовка маршрутов", "Проверьте источники правил и баз в разделе «Конфиги»."}
+		return &problem{"routing", "Подготовка маршрутов", "Проверьте источники правил и баз в разделе «Правила»."}
 	case operation == "subscription":
 		return &problem{"subscription", "Загрузка подписки", "Проверьте ссылку и доступность источника."}
 	case operation == "update":
 		return &problem{"update", "Обновление приложения", "Повторите проверку позже. Подробности доступны в логах."}
-	case operation == "configuration" || contains("конфиг", "configuration", "compile", "parse options", "invalid config", "профил"):
-		return &problem{"configuration", "Проверка настроек", "Проверьте параметры выбранного профиля и сервера."}
+	case operation == "configuration" || contains("набор правил", "набора правил", "конфиг", "configuration", "compile", "parse options", "invalid config", "профил"):
+		return &problem{"configuration", "Проверка настроек", "Проверьте выбранный набор правил и параметры сервера."}
 	case contains("выберите сервер", "сервер недоступен", "нет доступных серверов"):
 		return &problem{"connection", "Выбор сервера", "Обновите подписку и выберите доступный сервер."}
 	case contains("certificate", "сертификат", "tls handshake"):

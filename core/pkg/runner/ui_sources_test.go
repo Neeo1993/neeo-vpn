@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -29,7 +30,9 @@ func TestOverviewSourceEdits(t *testing.T) {
 	}
 	const a = "https://example.org/a?token=test-token"
 	const b = "https://example.org/b"
-	post(sourceEdit{Add: a}, "", 200)
+	if post(sourceEdit{Add: a}, "", 200)["source_id"] != subscriptionSourceID(a) {
+		t.Fatal("added source cannot be refreshed independently")
+	}
 	// Same host, different subscription. A stale UI must not overwrite B.
 	first := sourceRows(m.GetConfig())[0]
 	post(sourceEdit{Add: b}, "", 200)
@@ -54,7 +57,29 @@ func TestOverviewSourceEdits(t *testing.T) {
 	if len(state.Sources) != 4 || state.Sources[0].Name != "example.org" || state.Sources[0].SourceID != subscriptionSourceID(a) || state.Sources[0].Key != first.Key || state.Sources[1].Key == first.Key {
 		t.Fatal("missing or ambiguous subscription metadata")
 	}
+	name := "  Home  "
+	post(sourceEdit{Rename: first.Key, Name: &name}, "", 200)
+	post(sourceEdit{Rename: state.Sources[2].Key, Name: &name}, "", 400)
+	post(sourceEdit{Rename: first.Key, Remove: first.Key, Name: &name}, "", 400)
+	post(sourceEdit{Rename: first.Key}, "", 400)
+	invalid := strings.Repeat("x", 81)
+	post(sourceEdit{Rename: first.Key, Name: &invalid}, "", 400)
+	copy := m.GetConfig()
+	delete(copy.SubscriptionNames, first.SourceID)
+	if names := m.GetConfig().SubscriptionNames; len(names) != 1 || names[first.SourceID] != "Home" {
+		t.Fatal("failed edit or external config copy changed group names")
+	}
+	reset := ""
+	post(sourceEdit{Rename: first.Key, Name: &reset}, "", 200)
+	if len(diskSettings(t, m).SubscriptionNames) != 0 {
+		t.Fatal("empty name did not restore provider title")
+	}
+	post(sourceEdit{Rename: first.Key, Name: &name}, "", 200)
 	post(sourceEdit{Remove: first.Key}, "", 200)
+	post(sourceEdit{Rename: first.Key, Name: &name}, "", 400)
+	if len(diskSettings(t, m).SubscriptionNames) != 0 {
+		t.Fatal("orphan alias after removal")
+	}
 	post(sourceEdit{Remove: first.Key}, "", 400)
 	if !slices.Equal(diskSettings(t, m).SubscriptionURLs, []string{b}) {
 		t.Fatal("unrelated subscription removed")
@@ -88,5 +113,63 @@ func TestOverviewEditsCannotReplaceLists(t *testing.T) {
 	patch := settingsPatch{ManualNodeURIs: &[]string{}, SourceEdit: &sourceEdit{Add: nodeB}}
 	if err := patch.apply(&cfg); err == nil || !slices.Equal(cfg.ManualNodeURIs, []string{nodeA}) {
 		t.Fatal("ambiguous request accepted")
+	}
+}
+
+func TestGroupRefreshAPIAndPreferences(t *testing.T) {
+	m, _ := selectionManager(t, t.TempDir())
+	cfg := m.GetConfig()
+	cfg.AutoCheckUpdates = false
+	cfg.SubscriptionURLs = []string{"https://example.test/first", "https://example.test/second"}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	hits := map[string]int{}
+	m.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits[r.URL.Path]++
+		body := nodeA
+		if r.URL.Path == "/second" {
+			body = nodeB
+		}
+		resp := textResponse(r, body)
+		resp.Header.Set("Profile-Title", "Same")
+		return resp, nil
+	})}
+	h := uiHandler(m, ServeOptions{})
+	post := func(path, body string, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		h.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: got %d, want %d", path, w.Code, status)
+		}
+	}
+	const all = "/api/refresh-nodes?compact=1"
+	const single = all + "&scope=single"
+	post(all, "", 200)
+	if len(m.Nodes()) != 2 {
+		t.Fatal("initial load failed")
+	}
+	first := sourceRows(cfg)[0]
+	for _, body := range []string{"", "{}", "null", `{"source_id":" "}`, `{"source_id":`, `{"source_id":42}`, `{"sourceId":"first"}`, `{"source_id":"unknown"}`} {
+		post(single, body, 400)
+	}
+	post(all, `{"source_id":false}`, 400)
+	post("/api/config", `{"source_edit":{"rename":"`+first.Key+`","name":"Работа"}}`, 200)
+	post("/api/config", `{"sidebar_collapsed":true}`, 200)
+	post(single, `{"source_id":"`+first.SourceID+`"}`, 200)
+	if hits["/first"] != 2 || hits["/second"] != 1 || len(hits) != 2 {
+		t.Fatalf("unexpected fetches: %v", hits)
+	}
+	if nodes := m.Nodes(); len(nodes) != 2 || nodes[0].Group != "Same #1" || nodes[1].Group != "Same #2" {
+		t.Fatal("alias changed provider labels or lost another group")
+	}
+	restarted, _ := selectionManager(t, m.DataDir())
+	restored := restarted.GetConfig()
+	if !restored.SidebarCollapsed || restored.SubscriptionNames[first.SourceID] != "Работа" ||
+		!slices.Equal(restored.SubscriptionURLs, cfg.SubscriptionURLs) {
+		t.Fatal("preferences or sources changed on restart")
 	}
 }

@@ -399,7 +399,7 @@ const uninstallerHTML = `<!doctype html>
     <div class="path" id="dirPath">...</div>
     <label class="toggle">
       <input id="chkData" type="checkbox" />
-      <span>Удалить настройки, подписки, конфиги и кэш (data)</span>
+      <span>Удалить настройки, подписки, наборы правил и кэш (data)</span>
     </label>
     <div class="status" id="st"></div>
   </div>

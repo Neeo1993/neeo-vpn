@@ -48,7 +48,22 @@ function buildNodeGroups(nodes) {
   }
   const ordered = Array.from(groups.values()).filter(g => g.key !== LOCAL_CONNECTIONS_GROUP);
   if (groups.has(LOCAL_CONNECTIONS_GROUP)) ordered.push(groups.get(LOCAL_CONNECTIONS_GROUP));
-  for (const g of ordered) g.nodes = sortNodesByPing(g.nodes);
+  // Display names never participate in grouping, targeting or collapsing.
+  const totals = new Map(), ordinals = new Map();
+  for (const g of ordered) {
+    g.nodes = sortNodesByPing(g.nodes);
+    g.original = g.name;
+    if (g.key !== LOCAL_CONNECTIONS_GROUP) {
+      g.name = appState?.config?.subscription_names?.[g.nodes[0].source_id] || g.name;
+    }
+    totals.set(g.name, (totals.get(g.name) || 0) + 1);
+  }
+  for (const g of ordered) {
+    if (totals.get(g.name) < 2 || g.key === LOCAL_CONNECTIONS_GROUP) continue;
+    const ordinal = (ordinals.get(g.name) || 0) + 1;
+    ordinals.set(g.name, ordinal);
+    g.name += ' #' + ordinal;
+  }
   return ordered;
 }
 
@@ -89,6 +104,14 @@ const deleteIcon = '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path
 const chevIcon = '<svg class="ic node-group-chev" aria-hidden="true" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>';
 const pingTags = new Map();
 
+function renameButton(source, name) {
+  if (!source || source.source_id === 'manual') return '';
+  const label = esc('Переименовать группу ' + name);
+  return '<button type="button" class="node-ping-btn" data-rename="' + esc(source.key)
+    + '" aria-label="' + label + '" title="' + label + '">'
+    + '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z"/></svg></button>';
+}
+
 function refreshSubButton(source, name) {
   if (!source || source.source_id === 'manual') return '';
   const title = 'Обновить подписку ' + name;
@@ -102,7 +125,7 @@ function removeButton(source, name) {
     + '" data-remove="' + esc(source.key) + '">' + deleteIcon + '</button>';
 }
 
-function renderNodes(nodes) {
+function renderNodes(nodes, refresh = null) {
   pingTags.clear();
   const activeId = selectedNodeID();
   const sources = appState.sources || [];
@@ -111,11 +134,18 @@ function renderNodes(nodes) {
     if (src.source_id === 'manual') manual.set(src.node_id, src);
     else subscriptions.set(src.source_id, src);
   }
+  const previous = renderedNodeGroups;
   renderedNodeGroups = buildNodeGroups(nodes);
+  const home = document.getElementById('homeNodes');
+  // Keep the other groups mounted during a targeted refresh. A changed
+  // group order needs new indices in all delegated click handlers.
+  const patchGroups = refresh &&
+    previous.length === renderedNodeGroups.length &&
+    renderedNodeGroups.every((g, i) => g.key === previous[i].key);
   // 0.8.0 persisted display labels. Keep the same source collapsed after a rename.
   let migrated = false;
   for (const grp of renderedNodeGroups) {
-    if (grp.key !== grp.name && collapsedGroups.delete(grp.name)) {
+    if (grp.key !== grp.original && collapsedGroups.delete(grp.original)) {
       collapsedGroups.add(grp.key);
       migrated = true;
     }
@@ -124,8 +154,13 @@ function renderNodes(nodes) {
   const html = renderedNodeGroups.map((grp, gIdx) => {
     const collapsed = collapsedGroups.has(grp.key);
     const groupBusy = grp.nodes.every(n => !!pingPending[n.id]);
-    const src = grp.name !== LOCAL_CONNECTIONS_GROUP && subscriptions.get(grp.nodes[0].source_id);
+    const src = grp.key !== LOCAL_CONNECTIONS_GROUP && subscriptions.get(grp.nodes[0].source_id);
     if (src) shown.add(src.key);
+    if (patchGroups && src && src.source_id !== refreshingSource &&
+        (refresh.oldNode === activeId || !grp.nodes.some(n => n.id === refresh.oldNode || n.id === activeId)) &&
+        grp.name === previous[gIdx].name && JSON.stringify(grp.nodes) === JSON.stringify(previous[gIdx].nodes)) {
+      return null;
+    }
     const names = new Map();
     for (const n of grp.nodes) names.set(n.name, (names.get(n.name) || 0) + 1);
     const rows = collapsed ? '' : grp.nodes.map(n => {
@@ -144,14 +179,15 @@ function renderNodes(nodes) {
         + (pingPending[n.id] ? 'disabled ' : '') + 'data-test-node="' + id + '">' + pingIcon + '</button>'
         + (item ? removeButton(item, n.name) : '') + '</div>';
     }).join('');
-    return '<div class="node-group' + (collapsed ? ' collapsed' : '') + '"><div class="node-group-head">'
+    return '<div class="node-group' + (collapsed ? ' collapsed' : '') + '"><div class="node-group-head' + (src ? ' subscription-head' : '') + '">'
       + '<button type="button" class="node-group-title" aria-expanded="' + !collapsed + '" data-group="' + gIdx + '">'
       + chevIcon + '<span class="node-group-name">' + esc(grp.name) + '</span><span class="tag num">' + grp.nodes.length + '</span></button>'
-      + '<button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="Проверить пинг группы ' + esc(grp.name) + '" '
+      + '<div class="group-actions"><button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="Проверить пинг группы ' + esc(grp.name) + '" '
       + (groupBusy ? 'disabled ' : '') + 'title="Проверить пинг группы">' + pingIcon + '</button>'
       + (src ? refreshSubButton(src, grp.name) : '')
-      + (src ? removeButton(src, grp.name) : '') + '</div><div class="list">' + rows + '</div></div>';
-  }).join('');
+      + renameButton(src, grp.name)
+      + (src ? removeButton(src, grp.name) : '') + '</div></div><div class="list">' + rows + '</div></div>';
+  });
 
   // A collapsed group, a failed download or a Naive-only subscription must not
   // turn a visible source into a different deletion target.
@@ -162,11 +198,19 @@ function renderNodes(nodes) {
     if (shown.has(src.key) || (src.source_id === 'manual' && localIDs.has(src.node_id))) return '';
     const count = counts.get(src.source_id);
     const desc = src.source_id === 'manual' ? 'Ручной сервер' : count ? 'Подписка · локальные подключения' : 'Подписка без серверов';
-    const name = src.source_id === 'manual' ? src.name : src.name + ' · №' + (index + 1);
+    const name = src.source_id === 'manual' ? src.name :
+      (appState.config?.subscription_names?.[src.source_id] || src.name) + ' · №' + (index + 1);
     return '<div class="list-row server-row"><div class="list-main"><div class="node-name">' + esc(name)
-      + '</div><div class="list-meta">' + desc + '</div></div>' + refreshSubButton(src, name) + removeButton(src, name) + '</div>';
+      + '</div><div class="list-meta">' + desc + '</div></div>' + refreshSubButton(src, name) + renameButton(src, name) + removeButton(src, name) + '</div>';
   }).join('');
-  document.getElementById('homeNodes').innerHTML = html + (extra ? '<div class="list">' + extra + '</div>' : '');
+  const extras = extra ? '<div class="list">' + extra + '</div>' : '';
+  if (patchGroups) {
+    html.forEach((markup, i) => { if (markup !== null) home.children[i].outerHTML = markup; });
+    home.children[html.length]?.remove();
+    if (extras) home.insertAdjacentHTML('beforeend', extras);
+  } else {
+    home.innerHTML = html.join('') + extras;
+  }
   document.querySelector('.server-section').hidden = !nodes.length && !sources.length;
   updateSourceButtons();
   if (pingJob) document.querySelectorAll('[data-ping]').forEach(el => {
@@ -181,6 +225,28 @@ function activePingMode(forceMode) {
   return (appState && appState.config && appState.config.default_ping_mode) || 'connect';
 }
 
+// Keep other groups' measurements and sort order when one list changes.
+// Never carry a result over to a different source or endpoint.
+function reconcilePing(previous, next) {
+  const byID = new Map(next.map(n => [n.id, n]));
+  for (const old of previous) {
+    const n = byID.get(old.id);
+    if (n && old.source_id === n.source_id && old.server === n.server &&
+        old.port === n.port && old.protocol === n.protocol) continue;
+    delete pingResults[old.id];
+    if (pingPending[old.id]) cancelPing();
+  }
+}
+
+function setPingAction(running) {
+  const button = document.getElementById('homePingBtn');
+  button.title = running ? 'Остановить проверку пинга' : 'Проверить пинг всех серверов';
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = running
+    ? '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>'
+    : pingIcon;
+}
+
 let pingJob = null;
 function pingAction(mode) {
   if (pingJob) { cancelPing(); renderNodes(appState?.nodes || []); }
@@ -191,7 +257,7 @@ function cancelPing() {
   pingJob.abort();
   pingJob = null;
   pingPending = {};
-  document.getElementById('homePingBtn').textContent = 'Проверить все';
+  setPingAction(false);
 }
 
 async function runPing(forceMode, nodeIds, label) {
@@ -202,7 +268,7 @@ async function runPing(forceMode, nodeIds, label) {
   const job = pingJob = new AbortController();
   const targetIds = nodeIds?.length ? nodeIds : allNodes.map(n => n.id);
   targetIds.forEach(id => { pingPending[id] = true; });
-  document.getElementById('homePingBtn').textContent = 'Остановить';
+  setPingAction(true);
   renderNodes(allNodes);
   try {
     const body = nodeIds?.length ? {mode, node_ids: targetIds} : {mode};
@@ -260,13 +326,70 @@ async function runPingGroup(groupIdx) {
 }
 
 let sourceBusy = false;
+let refreshingSource = null;
+function showRefreshProgress(button, id) {
+  const active = refreshingSource === id;
+  button.classList.toggle('refreshing', active);
+  if (active) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
 function updateSourceButtons() {
   const hasSubs = appState?.sources?.some(s => s.source_id !== 'manual');
   const refresh = document.getElementById('refreshSubBtn');
   refresh.hidden = !hasSubs;
+  showRefreshProgress(refresh, '');
+  document.querySelectorAll('[data-refresh-sub]').forEach(btn => showRefreshProgress(btn, btn.dataset.refreshSub));
   refresh.disabled = sourceBusy || busyConnecting;
   document.getElementById('addSourceBtn').disabled = sourceBusy || busyConnecting || !appState;
-  document.querySelectorAll('[data-remove], [data-refresh-sub]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
+  document.querySelectorAll('[data-remove], [data-refresh-sub], [data-rename]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
+}
+
+let renameKey = '';
+function openRenameModal(key) {
+  if (sourceBusy || busyConnecting) return;
+  const src = appState.sources.find(s => s.key === key && s.source_id !== 'manual');
+  if (!src) return;
+  renameKey = key;
+  const input = document.getElementById('groupName');
+  const group = renderedNodeGroups.find(g => g.key === 'source:' + src.source_id);
+  input.placeholder = group?.original || src.name;
+  input.value = appState.config.subscription_names?.[src.source_id] || '';
+  document.getElementById('renameError').textContent = '';
+  document.getElementById('renameModal').classList.add('open');
+  input.focus();
+  input.select();
+}
+
+function closeRenameModal() {
+  if (sourceBusy) return;
+  document.getElementById('renameModal').classList.remove('open');
+  const button = Array.from(document.querySelectorAll('[data-rename]')).find(b => b.dataset.rename === renameKey);
+  renameKey = '';
+  (button || document.getElementById('addSourceBtn')).focus({preventScroll:true});
+}
+
+async function saveGroupName() {
+  if (sourceBusy || !renameKey) return;
+  sourceBusy = true;
+  updateSourceButtons();
+  const controls = document.querySelectorAll('#renameModal button, #groupName');
+  controls.forEach(el => el.disabled = true);
+  const name = document.getElementById('groupName').value.trim();
+  let saved = false;
+  try {
+    await api('/api/config', 'POST', {source_edit:{rename:renameKey, name}});
+    saved = true;
+    await loadState(false);
+  } catch (e) {
+    if (saved) toast('Название сохранено. Не удалось обновить список');
+    else document.getElementById('renameError').textContent = e.message;
+  } finally {
+    sourceBusy = false;
+    controls.forEach(el => el.disabled = false);
+    updateSourceButtons();
+    if (saved) closeRenameModal();
+    else document.getElementById('groupName').focus();
+  }
 }
 
 function openSourceModal() {
@@ -305,10 +428,9 @@ async function addSource() {
   submit.textContent = 'Добавление…';
   const dismiss = document.querySelectorAll('#sourceModal button[type=button]');
   dismiss.forEach(b => b.disabled = true);
-  let saved = false;
+  let saved;
   try {
-    await api('/api/config', 'POST', {source_edit:{add:raw}});
-    saved = true;
+    saved = await api('/api/config', 'POST', {source_edit:{add:raw}});
   } catch (e) {
     document.getElementById('sourceError').textContent = e.message;
   } finally {
@@ -323,40 +445,46 @@ async function addSource() {
   }
   if (!saved) return;
   closeSourceModal();
-  cancelPing();
   if (subscription) {
-    await refreshSubscriptions(true);
+    await refreshSubscriptions(saved.source_id, true);
   } else {
     toast('Сервер добавлен');
     await loadState(false).catch(() => toast('Сервер сохранён. Не удалось обновить список'));
   }
 }
 
-async function refreshSubscriptions(added=false) {
+async function refreshSubscriptions(sourceId = '', added = false) {
   if (sourceBusy || busyConnecting) return;
-  const refresh = document.getElementById('refreshSubBtn');
+  if (added && !sourceId) {
+    toast('Подписка добавлена. Обновите группу для загрузки серверов');
+    await loadState(false).catch(() => {});
+    return;
+  }
+  const single = !!sourceId;
   sourceBusy = true;
+  refreshingSource = sourceId;
   updateSourceButtons();
-  refresh.classList.add('refreshing');
-  refresh.setAttribute('aria-busy','true');
   try {
     if (added) {
       await loadState(false);
       toast('Подписка добавлена. Загружаем серверы…');
     }
-    await api('/api/refresh-nodes?compact=1', 'POST');
+    if (single) {
+      await api('/api/refresh-nodes?compact=1&scope=single', 'POST', {source_id:sourceId});
+    } else {
+      await api('/api/refresh-nodes?compact=1', 'POST');
+    }
     await loadState(false);
-    const latest = appState.sources.filter(s => s.source_id !== 'manual').pop();
-    const available = latest && appState.nodes.some(n => n.source_id === latest.source_id);
+    const available = added && appState.nodes.some(n => n.source_id === sourceId);
     toast(added ? (available ? 'Подписка добавлена' : 'Подписка сохранена. Новых серверов нет')
-      : appState.warnings?.length ? 'Проверьте предупреждения об обновлении' : 'Подписки обновлены');
+      : appState.warnings?.length ? 'Проверьте предупреждения об обновлении'
+      : single ? 'Подписка обновлена' : 'Подписки обновлены');
   } catch (e) {
     toast(added ? 'Подписка сохранена. Не удалось загрузить серверы' : e.message);
     await loadState(false).catch(() => {});
   } finally {
     sourceBusy = false;
-    refresh.classList.remove('refreshing');
-    refresh.removeAttribute('aria-busy');
+    refreshingSource = null;
     updateSourceButtons();
   }
 }
@@ -392,37 +520,13 @@ async function removeSource(button) {
   }
 }
 
-async function refreshOneSubscription(sourceId, button) {
-  if (!sourceId || sourceBusy || busyConnecting) return;
-  sourceBusy = true;
-  if (button) {
-    button.classList.add('refreshing');
-    button.setAttribute('aria-busy', 'true');
-  }
-  updateSourceButtons();
-  try {
-    await api('/api/refresh-nodes?compact=1', 'POST', { source_id: sourceId });
-    await loadState(false);
-    toast(appState.warnings?.length ? 'Проверьте предупреждения об обновлении' : 'Подписка обновлена');
-  } catch (e) {
-    toast(e.message);
-    await loadState(false).catch(() => {});
-  } finally {
-    sourceBusy = false;
-    if (button) {
-      button.classList.remove('refreshing');
-      button.removeAttribute('aria-busy');
-    }
-    updateSourceButtons();
-  }
-}
-
 document.getElementById('homeNodes').addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.disabled) return;
   const action = button.dataset;
-  if (action.remove) removeSource(button);
-  else if (action.refreshSub) refreshOneSubscription(action.refreshSub, button);
+  if (action.rename) openRenameModal(action.rename);
+  else if (action.remove) removeSource(button);
+  else if (action.refreshSub) return refreshSubscriptions(action.refreshSub);
   else if (action.select) selectNode(action.select);
   else if (action.testNode) runPingNode(action.testNode);
   else if (action.testGroup) runPingGroup(Number(action.testGroup));
@@ -436,7 +540,7 @@ function closeTopModal() {
   }
   const modal = document.querySelector('.modal-backdrop.open');
   if (!modal) return false;
-  const close = {sourceModal:closeSourceModal, addConfModal:closeAddConfigModal,
+  const close = {renameModal:closeRenameModal, sourceModal:closeSourceModal, addConfModal:closeAddConfigModal,
     appsPickerModal:closeAppsPickerModal, aboutModal:closeAboutModal}[modal.id];
   if (close) close();
   return !!close;
@@ -450,13 +554,19 @@ document.getElementById('sourceModal').addEventListener('keydown', e => {
     e.preventDefault();
     addSource();
   }
+});
+for (const modal of ['sourceModal', 'renameModal']) {
+  document.getElementById(modal).addEventListener('keydown', trapModalTab);
+}
+function trapModalTab(e) {
   if (e.key === 'Tab') {
-    const items = Array.from(e.currentTarget.querySelectorAll('button:enabled,textarea'));
+    const items = Array.from(e.currentTarget.querySelectorAll('button:enabled,textarea,input:enabled'));
+    if (!items.length) { e.preventDefault(); return; }
     const i = items.indexOf(document.activeElement);
     e.preventDefault();
     items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
   }
-});
+}
 
 async function selectNode(id) {
   await changeConnection(async () => {

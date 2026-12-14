@@ -98,6 +98,8 @@ type ConfigProfile struct {
 
 // UserConfig stores user-supplied URLs and preferences locally (no hardcoded VPN URLs).
 type UserConfig struct {
+	SubscriptionNames    map[string]string `json:"subscription_names,omitempty"`
+	SidebarCollapsed     bool              `json:"sidebar_collapsed,omitempty"`
 	SourcePolicyVersion  int               `json:"source_policy_version,omitempty"`
 	HTTPApproved         map[string]string `json:"http_approved,omitempty"`
 	Databases            map[string]string `json:"databases,omitempty"`
@@ -260,7 +262,7 @@ func (m *settingsStore) loadConfig() error {
 func deriveConfigName(src string) string {
 	src = strings.TrimSpace(src)
 	if src == "" {
-		return "Мой конфиг"
+		return "Мой набор правил"
 	}
 	if u, err := url.Parse(src); err == nil && u.Path != "" {
 		base := filepath.Base(u.Path)
@@ -274,7 +276,7 @@ func deriveConfigName(src string) string {
 	if base != "" && base != "." {
 		return base
 	}
-	return "Мой конфиг"
+	return "Мой набор правил"
 }
 
 func normalizePingMode(mode string) string {
@@ -423,6 +425,11 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 	if sourcesChanged {
 		sources := configuredSources(cfg)
 		retained = sources.retained(m.nodes)
+		for id := range cfg.SubscriptionNames {
+			if !sources.subscriptions[id] {
+				delete(cfg.SubscriptionNames, id)
+			}
+		}
 		disconnect = st.State == engine.StateConnected && sources.removed(st.ActiveNodeID, st.ActiveNodeSourceID)
 		if disconnect && confirmedNode != nil && *confirmedNode != st.ActiveNodeID {
 			*confirmedNode = st.ActiveNodeID
@@ -541,6 +548,7 @@ func cloneConfig(cfg UserConfig) UserConfig {
 	}
 	cfg.DefaultRoutes = cloneProfile(cfg.DefaultRoutes)
 	cfg.HTTPApproved = maps.Clone(cfg.HTTPApproved)
+	cfg.SubscriptionNames = maps.Clone(cfg.SubscriptionNames)
 	cfg.Databases = maps.Clone(cfg.Databases)
 	cfg.SubscriptionURLs = slices.Clone(cfg.SubscriptionURLs)
 	cfg.ManualNodeURIs = slices.Clone(cfg.ManualNodeURIs)

@@ -19,7 +19,7 @@ import (
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
 
-var errChooseFinal = errors.New("В конфиге нет FINAL. Выберите маршрут для трафика, который не совпал ни с одним правилом.")
+var errChooseFinal = errors.New("В наборе правил нет FINAL. Выберите маршрут для трафика, который не совпал ни с одним правилом.")
 var errLostFinal = errors.New("исчезло ранее заданное правило FINAL, обновление отклонено")
 
 func parseRoutes(raw, label string, module bool) (*confparser.Config, error) {
@@ -90,7 +90,7 @@ func (b *routeBuild) merge(p *ConfigProfile, old ConfigProfile) (*confparser.Mer
 	raw := p.RawCache
 	if p.ID == "" {
 		raw = "[Rule]\nFINAL,PROXY"
-		p.Name = "Без конфига (Весь трафик)"
+		p.Name = "Без набора правил (весь трафик)"
 	} else if strings.TrimSpace(raw) == "" && p.Source != "" && !b.pinned {
 		fetched, err := b.access.fetchTextSource(p.Source)
 		if err != nil {

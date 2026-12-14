@@ -115,7 +115,7 @@ func applyRFPresets(doc map[string]any) error {
 	if v := doc["configs"]; v != nil {
 		var ok bool
 		if configs, ok = v.([]any); !ok {
-			return errors.New("неверный список профилей")
+			return errors.New("ошибка в списке наборов правил")
 		}
 	}
 	seen := map[string]bool{}
@@ -123,7 +123,7 @@ func applyRFPresets(doc map[string]any) error {
 	for _, v := range configs {
 		profile, ok := v.(map[string]any)
 		if !ok {
-			return errors.New("неверный профиль")
+			return errors.New("неверный набор правил")
 		}
 		src, _ := profile["source"].(string)
 		id, _ := profile["id"].(string)

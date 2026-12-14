@@ -115,12 +115,12 @@ func (m *Manager) AddConfigProfile(ctx context.Context, name, source, raw string
 	if prof := profileByID(&cfg, p.ID); prof != nil {
 		return *prof, insp, nil
 	}
-	return ConfigProfile{}, insp, errors.New("конфиг уже удалён")
+	return ConfigProfile{}, insp, errors.New("набор правил уже удалён")
 }
 
 func (m *Manager) UpdateConfigProfile(ctx context.Context, updated ConfigProfile) (ConfInspection, error) {
 	if updated.ID == "" {
-		return ConfInspection{}, errors.New("не выбран конфиг")
+		return ConfInspection{}, errors.New("не выбран набор правил")
 	}
 	return m.changeRoutes(ctx, routeEdit{id: updated.ID, edit: &updated})
 }
@@ -179,7 +179,7 @@ func (m *Manager) ApplyGeoMigration080(ctx context.Context) (ConfInspection, err
 	return insp, nil
 }
 
-var errProfileSize = errors.New("текст профиля превышает 8 МиБ")
+var errProfileSize = errors.New("текст набора правил превышает 8 МиБ")
 
 // Downloads and verification never hold opMu. Recheck the snapshot under
 // opMu before committing, so a slow request cannot overwrite a newer edit.
@@ -211,7 +211,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 	}
 	p := profileByID(&cfg, op.id)
 	if p == nil {
-		return insp, errors.New("конфиг не найден")
+		return insp, errors.New("набор правил не найден")
 	}
 	old := *p
 	if (op.refresh || op.geo) && !op.add && p.ID != "" {
@@ -231,7 +231,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 	b.refresh, b.geo = op.refresh, op.geo
 	if op.edit != nil {
 		if !op.add && (op.edit.Revision != "" && op.edit.Revision != p.Revision || op.edit.Revision == "" && op.edit.LastUpdated != "" && op.edit.LastUpdated != p.LastUpdated) {
-			return insp, errors.New("конфиг изменился, откройте его заново")
+			return insp, errors.New("набор правил изменился, откройте его заново")
 		}
 		p.Name, p.Source = strings.TrimSpace(op.edit.Name), strings.TrimSpace(op.edit.Source)
 		if p.Name == "" {
@@ -243,7 +243,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		p.RawCache = op.edit.RawCache
 		p.CustomRules = slices.Clone(op.edit.CustomRules)
 		if !op.add && strings.TrimSpace(p.RawCache) == "" {
-			return insp, errors.New("пустой конфиг не сохранён")
+			return insp, errors.New("пустой набор правил не сохранён")
 		}
 	}
 	if op.modules != nil && slices.Equal(*op.modules, before.Modules) {
@@ -275,7 +275,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 			*p = *p.Previous
 		case "apply", "keep":
 			if op.token == "" || p.Pending == nil || p.PendingID != op.token {
-				return insp, errors.New("предложение устарело, проверьте конфиг")
+				return insp, errors.New("предложение устарело, проверьте набор правил")
 			}
 			if op.decision == "keep" {
 				p.clearPending()
@@ -382,7 +382,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 	}
 	if !b.pinned && op.modules == nil && op.edit == nil && final != "" && final != p.EffectiveFinal {
 		if p.ID == "" {
-			return insp, errors.New("модуль меняет FINAL. Сначала добавьте профиль в разделе «Конфиги»")
+			return insp, errors.New("модуль меняет FINAL. Сначала добавьте набор правил в разделе «Правила»")
 		}
 		proposal := snapshot(*p)
 		// Keep the entire currently published configuration, including databases.

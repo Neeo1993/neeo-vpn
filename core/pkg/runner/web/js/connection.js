@@ -49,6 +49,7 @@ function updateStatusUI(st, cfg, nodes) {
   const nodeName = (isOn && st.active_node_name) || activeNode?.name || cfg.active_node_name || 'Сервер не выбран';
   document.getElementById('heroNode').textContent = nodeName;
   document.getElementById('sideNode').textContent = nodeName;
+  document.getElementById('sideStatus').title = sideState.textContent + ' · ' + nodeName;
   const mode = ((isOn && st.routing_mode) || cfg.routing_mode || 'config').toLowerCase();
   const routing = document.getElementById('routingMode');
   routing.value = mode;
@@ -86,7 +87,7 @@ function updateStatusUI(st, cfg, nodes) {
   const profileName = (isOn && st.active_conf_name) || activeProf?.name;
   const edit = document.getElementById('homeEditConfLink');
   edit.hidden = mode !== 'config' || empty;
-  edit.textContent = profileName ? 'Конфиг · ' + profileName : 'Выбрать конфиг';
+  edit.textContent = profileName ? 'Правила · ' + profileName : 'Выбрать набор правил';
 }
 
 let problemCategory = '';

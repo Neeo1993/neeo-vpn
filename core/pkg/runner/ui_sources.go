@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
@@ -39,13 +41,40 @@ func sourceRows(cfg UserConfig) []sourceRow {
 }
 
 type sourceEdit struct {
-	Add    string `json:"add,omitempty"`
-	Remove string `json:"remove,omitempty"`
+	Rename string  `json:"rename,omitempty"`
+	Name   *string `json:"name,omitempty"`
+	Add    string  `json:"add,omitempty"`
+	Remove string  `json:"remove,omitempty"`
 }
 
 // Applied to a clone of the latest settings under opMu, including on a retry
 // after HTTP consent or confirmation to disconnect the active node.
 func (e sourceEdit) apply(cfg *UserConfig) error {
+	if e.Rename != "" || e.Name != nil {
+		if e.Add != "" || e.Remove != "" || e.Name == nil || e.Rename == "" {
+			return errMixedSources
+		}
+		name := strings.TrimSpace(*e.Name)
+		if utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return errors.New("название должно занимать одну строку до 80 символов")
+		}
+		for _, raw := range cfg.SubscriptionURLs {
+			if sourceKey("subscription", raw) != e.Rename {
+				continue
+			}
+			id := subscriptionSourceID(raw)
+			if name == "" {
+				delete(cfg.SubscriptionNames, id)
+			} else {
+				if cfg.SubscriptionNames == nil {
+					cfg.SubscriptionNames = make(map[string]string)
+				}
+				cfg.SubscriptionNames[id] = name
+			}
+			return nil
+		}
+		return errors.New("подписка не найдена")
+	}
 	if e.Remove != "" {
 		if e.Add != "" {
 			return errMixedSources
