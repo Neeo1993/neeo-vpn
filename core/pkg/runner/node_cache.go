@@ -131,7 +131,7 @@ func (m *Manager) loadNodesCache() {
 	}
 }
 
-func (m *Manager) saveNodesCacheLocked() error {
+func (m *subscriptionCatalog) saveNodesCacheLocked() error {
 	path := m.nodesCacheFilePath()
 	if len(m.nodes) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

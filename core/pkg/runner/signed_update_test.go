@@ -129,7 +129,8 @@ func TestSignedUpdate(t *testing.T) {
 
 func TestUpdateExclusion(t *testing.T) {
 	for _, state := range []UpdateInfo{{Checking: true}, {Applying: true}} {
-		m := &Manager{updateInfo: state}
+		m := &Manager{}
+		m.updateInfo = state
 		if m.ApplyUpdate(t.Context()) == nil || m.CheckForUpdates(t.Context()) != state {
 			t.Fatal("concurrent update allowed")
 		}
@@ -151,9 +152,7 @@ func TestBadUpdatePreservesTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.mu.Lock()
-	m.updateInfo = UpdateInfo{Available: true, LatestVersion: "99.0.0", DownloadURL: ReleasesPageURL + "/download/v99.0.0/" + file.Name, file: file}
-	m.mu.Unlock()
+	m.finishUpdate(UpdateInfo{Available: true, LatestVersion: "99.0.0", DownloadURL: ReleasesPageURL + "/download/v99.0.0/" + file.Name, file: file})
 	data[4]++
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data)), ContentLength: -1}, nil

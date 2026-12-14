@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/release"
@@ -78,10 +79,39 @@ func updateIntervalDuration(interval string) time.Duration {
 	}
 }
 
+// Update checks and installation share one reservation. Never hold this lock
+// during a download, an OS callback or a manager transaction.
+type updateManager struct {
+	updateMu   sync.Mutex
+	updateInfo UpdateInfo
+}
+
+func (u *updateManager) beginUpdate(apply bool) (UpdateInfo, bool) {
+	u.updateMu.Lock()
+	defer u.updateMu.Unlock()
+	info := u.updateInfo
+	if info.Applying || info.Checking {
+		return info, false
+	}
+	if apply {
+		u.updateInfo.Applying = true
+	} else {
+		u.updateInfo.Checking = true
+		u.updateInfo.CurrentVersion = AppVersion
+		u.updateInfo.Error = ""
+	}
+	return info, true
+}
+func (u *updateManager) finishUpdate(info UpdateInfo) {
+	u.updateMu.Lock()
+	defer u.updateMu.Unlock()
+	u.updateInfo = info
+}
+
 // GetUpdateInfo returns a snapshot of the last update check result.
 func (m *Manager) GetUpdateInfo() UpdateInfo {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
 	info := m.updateInfo
 	if info.CurrentVersion == "" {
 		info.CurrentVersion = AppVersion
@@ -91,21 +121,13 @@ func (m *Manager) GetUpdateInfo() UpdateInfo {
 
 // CheckForUpdates only offers a package authenticated by an embedded key.
 func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
-	m.mu.Lock()
-	if m.updateInfo.Applying || m.updateInfo.Checking {
-		info := m.updateInfo
-		m.mu.Unlock()
+	info, ok := m.beginUpdate(false)
+	if !ok {
 		return info
 	}
-	m.updateInfo.Checking = true
-	m.updateInfo.CurrentVersion = AppVersion
-	m.updateInfo.Error = ""
-	m.mu.Unlock()
-	info := fetchLatestRelease(ctx, nil, ReleasesLatestAPIURL, AppVersion)
+	info = fetchLatestRelease(ctx, nil, ReleasesLatestAPIURL, AppVersion)
 	info.CheckedAt = time.Now().Format("02.01.2006 15:04")
-	m.mu.Lock()
-	m.updateInfo = info
-	m.mu.Unlock()
+	m.finishUpdate(info)
 	if info.Error != "" {
 		m.orch.Logs().Ingest("WARN", "updater", info.Error)
 	}
@@ -117,24 +139,20 @@ func (m *Manager) ApplyUpdate(ctx context.Context) error {
 }
 
 func (m *Manager) applyUpdate(ctx context.Context, client *http.Client) (err error) {
-	m.mu.Lock()
-	if m.updateInfo.Applying || m.updateInfo.Checking {
-		m.mu.Unlock()
+	info, ok := m.beginUpdate(true)
+	if !ok {
 		return errors.New("проверка или установка обновления уже выполняется")
 	}
-	info := m.updateInfo
+	m.mu.Lock()
 	hooks, exit := m.androidHooks, m.onAppExit
-	m.updateInfo.Applying = true
 	m.mu.Unlock()
 	handedOff := false
 	defer func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.updateInfo = info
-		m.updateInfo.Applying = handedOff && hooks == nil
+		info.Applying = handedOff && hooks == nil
 		if err != nil {
-			m.updateInfo.Error = err.Error()
+			info.Error = err.Error()
 		}
+		m.finishUpdate(info)
 	}()
 	if !info.Available || info.Error != "" {
 		info = fetchLatestRelease(ctx, client, ReleasesLatestAPIURL, AppVersion)

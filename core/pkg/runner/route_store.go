@@ -41,8 +41,8 @@ func cloneProfile(p ConfigProfile) ConfigProfile {
 
 // Files referenced by a live sing-box plan must never change in place. The
 // single atomic user_config.json rename publishes the full set of references.
-func (m *Manager) storeDir() string { return filepath.Join(m.dataDir, "routing") }
-func (m *Manager) stored(name string) string {
+func (m *routingManager) storeDir() string { return m.routingDir }
+func (m *routingManager) stored(name string) string {
 	ext := filepath.Ext(name)
 	if ext != ".json" && ext != ".mmdb" && ext != ".txt" {
 		return ""
@@ -70,7 +70,7 @@ func digestFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)) + filepath.Ext(path), nil
 }
 
-func (m *Manager) verified(name string) string {
+func (m *routingManager) verified(name string) string {
 	path := m.stored(name)
 	if path != "" {
 		if sum, err := digestFile(path); err == nil && sum == name {
@@ -80,7 +80,7 @@ func (m *Manager) verified(name string) string {
 	return ""
 }
 
-func (m *Manager) retain(path string) (string, error) {
+func (m *routingManager) retain(path string) (string, error) {
 	name, err := digestFile(path)
 	if err != nil {
 		return "", err
@@ -102,7 +102,7 @@ func (m *Manager) retain(path string) (string, error) {
 
 // Jobs may download concurrently. Sweep only when no job can still reference
 // an unpublished file. The old cache layout is read-only during migration.
-func (m *Manager) openStore() (string, error) {
+func (m *routingManager) openStore() (string, error) {
 	m.storeMu.Lock()
 	defer m.storeMu.Unlock()
 	if err := os.MkdirAll(m.storeDir(), 0700); err != nil {
@@ -162,7 +162,7 @@ func (m *Manager) closeStore(dir string) {
 	}
 }
 
-func (m *Manager) listPath(p ConfigProfile, raw string) string {
+func (m *routingManager) listPath(p ConfigProfile, raw string) string {
 	if name := p.Resources[ruleset.CacheKey(raw)]; name != "" {
 		return m.stored(name)
 	}

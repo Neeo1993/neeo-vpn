@@ -55,87 +55,12 @@ type subscriptionGroup struct {
 }
 
 func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq uint64, targetSourceID string) ([]*subparser.Node, []string, error) {
-	var warnings []string
-	fresh := make(map[string]subscriptionGroup)
 	access := accessFor(ctx, cfg)
-	if targetSourceID != "" {
-		found := false
-		for _, subURL := range cfg.SubscriptionURLs {
-			subURL = strings.TrimSpace(subURL)
-			if subURL != "" && subscriptionSourceID(subURL) == targetSourceID {
-				found = true
-				if err := access.check("", subURL); err != nil {
-					return nil, nil, err
-				}
-				break
-			}
-		}
-		if !found {
-			return nil, nil, errors.New("подписка не найдена")
-		}
-	} else if err := access.check("", cfg.SubscriptionURLs...); err != nil {
+	batch, err := m.fetchSubscriptions(ctx, cfg.SubscriptionURLs, targetSourceID, access)
+	if err != nil {
 		return nil, nil, err
 	}
-	client := access.client(m.httpClient)
-	var denied *sourceConsent
-	subIndex := 0
-	for _, subURL := range cfg.SubscriptionURLs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		subURL = strings.TrimSpace(subURL)
-		if subURL == "" {
-			continue
-		}
-		subIndex++
-		srcID := subscriptionSourceID(subURL)
-		if targetSourceID != "" && srcID != targetSourceID {
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. Некорректный адрес", subIndex))
-			continue
-		}
-		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
-		resp, err := client.Do(req)
-		if err != nil {
-			err = safeDownloadError(err)
-			var consent *sourceConsent
-			if errors.As(err, &consent) {
-				denied = consent
-			}
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. %v", subIndex, err))
-			continue
-		}
-		const maxSubBytes = 8 << 20
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes+1))
-		resp.Body.Close()
-		if readErr != nil {
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. Ошибка чтения ответа", subIndex))
-			continue
-		}
-		if len(body) > maxSubBytes {
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. Ответ превышает допустимый размер", subIndex))
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. HTTP %d", subIndex, resp.StatusCode))
-			continue
-		}
-		sub, err := subparser.ParseSubscription(resp.Header, body)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("Подписка %d. %v", subIndex, err))
-			continue
-		}
-		warnings = append(warnings, sub.Warnings...)
-		baseName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
-		if strings.EqualFold(baseName, LocalConnectionsGroup) {
-			baseName = fmt.Sprintf("Подписка %d", subIndex)
-		}
-		fresh[srcID] = subscriptionGroup{base: baseName, nodes: sub.Nodes}
-	}
-
+	fresh, warnings, denied := batch.fresh, batch.warnings, batch.denied
 	sources := configuredSources(cfg)
 	warnings = append(warnings, sources.warnings...)
 	m.opMu.Lock()
@@ -166,19 +91,7 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 		m.mu.Unlock()
 		return nil, warnings, denied
 	}
-	// Only successful downloads supersede earlier requests. Failed, skipped
-	// and stale sources use the latest published nodes, never a pre-fetch copy.
-	if m.publishedRefresh == nil {
-		m.publishedRefresh = make(map[string]uint64)
-	}
-	for id := range fresh {
-		if m.publishedRefresh[id] > seq {
-			delete(fresh, id)
-		} else {
-			m.publishedRefresh[id] = seq
-		}
-	}
-	allNodes := mergeSubscriptions(cfg.SubscriptionURLs, m.nodes, fresh, sources.manual)
+	allNodes := m.mergeLocked(seq, cfg.SubscriptionURLs, fresh, sources.manual)
 	if len(allNodes) == 0 && (len(sources.subscriptions) > 0 || len(warnings) > 0) {
 		m.lastWarnings = warnings
 		m.mu.Unlock()
@@ -194,7 +107,6 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 			}
 		}
 	}
-	var err error
 	if !reflect.DeepEqual(m.nodes, allNodes) {
 		m.nodes = allNodes
 		m.nodesRev++
@@ -300,4 +212,110 @@ func mergeSubscriptions(urls []string, current []*subparser.Node, fresh map[stri
 		}
 	}
 	return allNodes
+}
+
+type subscriptionBatch struct {
+	fresh    map[string]subscriptionGroup
+	warnings []string
+	denied   *sourceConsent
+}
+
+func (m *subscriptionCatalog) fetchSubscriptions(ctx context.Context, urls []string, targetSourceID string, access *downloadAccess) (subscriptionBatch, error) {
+	var warnings []string
+	fresh := make(map[string]subscriptionGroup)
+	if targetSourceID != "" {
+		found := false
+		for _, subURL := range urls {
+			subURL = strings.TrimSpace(subURL)
+			if subURL != "" && subscriptionSourceID(subURL) == targetSourceID {
+				found = true
+				if err := access.check("", subURL); err != nil {
+					return subscriptionBatch{}, err
+				}
+				break
+			}
+		}
+		if !found {
+			return subscriptionBatch{}, errors.New("подписка не найдена")
+		}
+	} else if err := access.check("", urls...); err != nil {
+		return subscriptionBatch{}, err
+	}
+	client := access.client(m.httpClient)
+	var denied *sourceConsent
+	subIndex := 0
+	for _, subURL := range urls {
+		if err := ctx.Err(); err != nil {
+			return subscriptionBatch{}, err
+		}
+		subURL = strings.TrimSpace(subURL)
+		if subURL == "" {
+			continue
+		}
+		subIndex++
+		srcID := subscriptionSourceID(subURL)
+		if targetSourceID != "" && srcID != targetSourceID {
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. Некорректный адрес", subIndex))
+			continue
+		}
+		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
+		resp, err := client.Do(req)
+		if err != nil {
+			err = safeDownloadError(err)
+			var consent *sourceConsent
+			if errors.As(err, &consent) {
+				denied = consent
+			}
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. %v", subIndex, err))
+			continue
+		}
+		const maxSubBytes = 8 << 20
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes+1))
+		resp.Body.Close()
+		if readErr != nil {
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. Ошибка чтения ответа", subIndex))
+			continue
+		}
+		if len(body) > maxSubBytes {
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. Ответ превышает допустимый размер", subIndex))
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. HTTP %d", subIndex, resp.StatusCode))
+			continue
+		}
+		sub, err := subparser.ParseSubscription(resp.Header, body)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("Подписка %d. %v", subIndex, err))
+			continue
+		}
+		warnings = append(warnings, sub.Warnings...)
+		baseName := deriveSubscriptionGroupName(sub.Title, subURL, subIndex)
+		if strings.EqualFold(baseName, LocalConnectionsGroup) {
+			baseName = fmt.Sprintf("Подписка %d", subIndex)
+		}
+		fresh[srcID] = subscriptionGroup{base: baseName, nodes: sub.Nodes}
+	}
+
+	return subscriptionBatch{fresh: fresh, warnings: warnings, denied: denied}, nil
+}
+
+func (m *subscriptionCatalog) mergeLocked(seq uint64, urls []string, fresh map[string]subscriptionGroup, manual []*subparser.Node) []*subparser.Node {
+	// Only successful downloads supersede earlier requests. Failed, skipped
+	// and stale sources use the latest published nodes, never a pre-fetch copy.
+	if m.publishedRefresh == nil {
+		m.publishedRefresh = make(map[string]uint64)
+	}
+	for id := range fresh {
+		if m.publishedRefresh[id] > seq {
+			delete(fresh, id)
+		} else {
+			m.publishedRefresh[id] = seq
+		}
+	}
+	return mergeSubscriptions(urls, m.nodes, fresh, manual)
 }
