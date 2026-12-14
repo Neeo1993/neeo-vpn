@@ -131,7 +131,20 @@ func (m *Manager) loadNodesCache() {
 	}
 }
 
+// Skip an identical refresh only after a successful local write. A missing,
+// replaced or edited cache and a failed write must always trigger a retry.
+func (m *subscriptionCatalog) cacheUnchangedLocked() bool {
+	prev := m.cacheFile
+	if prev == nil {
+		return false
+	}
+	current, err := os.Lstat(m.nodesCacheFilePath())
+	return err == nil && current.Mode().IsRegular() && current.Mode() == prev.Mode() &&
+		current.Size() == prev.Size() && current.ModTime().Equal(prev.ModTime()) && os.SameFile(prev, current)
+}
+
 func (m *subscriptionCatalog) saveNodesCacheLocked() error {
+	m.cacheFile = nil
 	path := m.nodesCacheFilePath()
 	if len(m.nodes) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -143,5 +156,9 @@ func (m *subscriptionCatalog) saveNodesCacheLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomicSync(path, data, 0o600)
+	if err := writeFileAtomicSync(path, data, 0o600); err != nil {
+		return err
+	}
+	m.cacheFile, _ = os.Lstat(path)
+	return nil
 }

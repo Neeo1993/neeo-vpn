@@ -109,7 +109,8 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 			}
 		}
 	}
-	if !reflect.DeepEqual(m.nodes, allNodes) {
+	changed := !reflect.DeepEqual(m.nodes, allNodes)
+	if changed {
 		m.nodes = allNodes
 		m.nodesRev++
 	}
@@ -126,7 +127,9 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 			}
 		}
 	}
-	err = errors.Join(err, m.saveNodesCacheLocked())
+	if changed || !m.cacheUnchangedLocked() {
+		err = errors.Join(err, m.saveNodesCacheLocked())
+	}
 	m.mu.Unlock()
 	m.notifyStatus()
 	return allNodes, warnings, err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/pinger"
@@ -15,6 +16,7 @@ import (
 
 // subscriptionCatalog owns the immutable published nodes and per-source fetch order.
 type subscriptionCatalog struct {
+	cacheFile                            os.FileInfo
 	nodes                                []*subparser.Node
 	sourcesVersion, nodesRev, refreshSeq uint64
 	nodeRefreshes                        coalescer[nodeResult]

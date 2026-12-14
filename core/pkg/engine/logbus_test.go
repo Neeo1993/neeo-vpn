@@ -53,14 +53,14 @@ func TestLogBus_PruneOlderThan(t *testing.T) {
 	recentTime := now.Add(-1 * time.Hour)
 
 	bus.mu.Lock()
-	bus.proxy = []ProxyLogEntry{
+	bus.proxy.items = []ProxyLogEntry{
 		{Seq: 1, Target: "old.example:443", at: oldTime},
 		{Seq: 2, Target: "new.example:443", at: recentTime},
 	}
-	bus.dns = []DNSLogEntry{
+	bus.dns.items = []DNSLogEntry{
 		{Seq: 3, Domain: "old.example", at: oldTime},
 	}
-	bus.system = []SystemLogEntry{
+	bus.system.items = []SystemLogEntry{
 		{Seq: 4, Message: "old sys", at: oldTime},
 		{Seq: 5, Message: "new sys", at: recentTime},
 	}

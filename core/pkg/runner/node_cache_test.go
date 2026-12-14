@@ -243,3 +243,34 @@ func TestRefreshRebindsOnlyFutureSelection(t *testing.T) {
 		t.Fatal("did not connect to refreshed server")
 	}
 }
+
+func TestIdenticalRefreshKeepsCacheAndRepairsDamage(t *testing.T) {
+	m, _ := subscriptionManager(t)
+	path := m.nodesCacheFilePath()
+	previous, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		t.Helper()
+		if _, _, err := m.RefreshNodes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	if current, err := os.Stat(path); err != nil || !os.SameFile(previous, current) {
+		t.Fatal("unchanged cache rewritten")
+	}
+	for _, damage := range []func() error{
+		func() error { return os.WriteFile(path, []byte("["), 0600) },
+		func() error { return os.Remove(path) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		refresh()
+		if data, err := os.ReadFile(path); err != nil || !json.Valid(data) || !strings.Contains(string(data), "Alpha") {
+			t.Fatal("cache not repaired")
+		}
+	}
+}

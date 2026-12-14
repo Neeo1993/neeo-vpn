@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -65,10 +64,10 @@ type LogBus struct {
 	cursorID string
 	seq      uint64
 	maxSize  int
-	proxy    []ProxyLogEntry
-	dns      []DNSLogEntry
-	system   []SystemLogEntry
-	xray     []SystemLogEntry
+	proxy    logRing[ProxyLogEntry]
+	dns      logRing[DNSLogEntry]
+	system   logRing[SystemLogEntry]
+	xray     logRing[SystemLogEntry]
 }
 
 func NewLogBus(maxSize int) *LogBus {
@@ -103,12 +102,18 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 		return
 	}
 
-	clean := strings.TrimSpace(ansiRegex.ReplaceAllString(rawMsg, ""))
+	clean := rawMsg
+	if strings.ContainsRune(clean, '\x1b') {
+		clean = ansiRegex.ReplaceAllString(clean, "")
+	}
+	clean = strings.TrimSpace(clean)
 	if clean == "" {
 		return
 	}
 	// Strip sing-box PlatformLogWriter leading timestamp + level prefix so anchored regexes match cleanly.
-	clean = strings.TrimSpace(leadingPrefixRegex.ReplaceAllString(clean, ""))
+	if prefix := leadingPrefixRegex.FindStringIndex(clean); prefix != nil {
+		clean = strings.TrimSpace(clean[prefix[1]:])
+	}
 
 	now := time.Now().Format("15:04:05")
 	level = strings.ToUpper(strings.TrimSpace(level))
@@ -129,57 +134,57 @@ func (b *LogBus) Ingest(level string, source string, rawMsg string) {
 	seq := b.seq
 
 	// 1. DNS logs (exchanged / cached / exchange failed / lookup / dns errors)
-	if m := dnsExchRegex.FindStringSubmatch(body); len(m) == 5 {
-		status := "RESOLVED"
-		if strings.EqualFold(m[1], "cached") {
-			status = "CACHED"
-		}
-		b.appendDNSLocked(DNSLogEntry{
-			Seq:     seq,
-			Time:    now,
-			Level:   level,
-			Status:  status,
-			QType:   m[2],
-			Domain:  strings.TrimSuffix(m[3], "."),
-			Answer:  strings.TrimSpace(m[4]),
-			Latency: latency,
-			Detail:  body,
-		})
-		return
-	}
-	if m := dnsExchFailRegex.FindStringSubmatch(body); len(m) == 4 {
-		b.appendDNSLocked(DNSLogEntry{
-			Seq:     seq,
-			Time:    now,
-			Level:   "ERROR",
-			Status:  "ERROR",
-			QType:   m[2],
-			Domain:  strings.TrimSuffix(m[1], "."),
-			Answer:  strings.TrimSpace(m[3]),
-			Latency: latency,
-			Detail:  body,
-		})
-		return
-	}
-	if m := dnsLookupRegex.FindStringSubmatch(body); len(m) == 3 {
-		status := "RESOLVED"
-		if level == "ERROR" || strings.Contains(strings.ToLower(m[2]), "fail") || strings.Contains(strings.ToLower(m[2]), "error") {
-			status = "ERROR"
-		}
-		b.appendDNSLocked(DNSLogEntry{
-			Seq:     seq,
-			Time:    now,
-			Level:   level,
-			Status:  status,
-			QType:   "LOOKUP",
-			Domain:  strings.TrimSuffix(m[1], "."),
-			Answer:  strings.TrimSpace(m[2]),
-			Latency: latency,
-			Detail:  body,
-		})
-		return
-	}
 	if strings.Contains(body, "dns:") {
+		if m := dnsExchRegex.FindStringSubmatch(body); len(m) == 5 {
+			status := "RESOLVED"
+			if strings.EqualFold(m[1], "cached") {
+				status = "CACHED"
+			}
+			b.appendDNSLocked(DNSLogEntry{
+				Seq:     seq,
+				Time:    now,
+				Level:   level,
+				Status:  status,
+				QType:   m[2],
+				Domain:  strings.TrimSuffix(m[3], "."),
+				Answer:  strings.TrimSpace(m[4]),
+				Latency: latency,
+				Detail:  body,
+			})
+			return
+		}
+		if m := dnsExchFailRegex.FindStringSubmatch(body); len(m) == 4 {
+			b.appendDNSLocked(DNSLogEntry{
+				Seq:     seq,
+				Time:    now,
+				Level:   "ERROR",
+				Status:  "ERROR",
+				QType:   m[2],
+				Domain:  strings.TrimSuffix(m[1], "."),
+				Answer:  strings.TrimSpace(m[3]),
+				Latency: latency,
+				Detail:  body,
+			})
+			return
+		}
+		if m := dnsLookupRegex.FindStringSubmatch(body); len(m) == 3 {
+			status := "RESOLVED"
+			if level == "ERROR" || strings.Contains(strings.ToLower(m[2]), "fail") || strings.Contains(strings.ToLower(m[2]), "error") {
+				status = "ERROR"
+			}
+			b.appendDNSLocked(DNSLogEntry{
+				Seq:     seq,
+				Time:    now,
+				Level:   level,
+				Status:  status,
+				QType:   "LOOKUP",
+				Domain:  strings.TrimSuffix(m[1], "."),
+				Answer:  strings.TrimSpace(m[2]),
+				Latency: latency,
+				Detail:  body,
+			})
+			return
+		}
 		// Skip noisy intermediate debug lines and NOERROR summary headers
 		// (concrete A/AAAA/CNAME answer lines follow immediately).
 		lower := strings.ToLower(body)
@@ -296,92 +301,40 @@ func (b *LogBus) appendProxyLocked(e ProxyLogEntry) {
 	if e.at.IsZero() {
 		e.at = time.Now()
 	}
-	b.proxy = append(b.proxy, e)
-	if len(b.proxy) > b.maxSize {
-		b.proxy = b.proxy[len(b.proxy)-b.maxSize:]
-	}
+	b.proxy.push(e, b.maxSize)
 }
 
 func (b *LogBus) appendDNSLocked(e DNSLogEntry) {
 	if e.at.IsZero() {
 		e.at = time.Now()
 	}
-	b.dns = append(b.dns, e)
-	if len(b.dns) > b.maxSize {
-		b.dns = b.dns[len(b.dns)-b.maxSize:]
-	}
+	b.dns.push(e, b.maxSize)
 }
 
 func (b *LogBus) appendSystemLocked(e SystemLogEntry) {
 	if e.at.IsZero() {
 		e.at = time.Now()
 	}
-	b.system = append(b.system, e)
-	if len(b.system) > b.maxSize {
-		b.system = b.system[len(b.system)-b.maxSize:]
-	}
+	b.system.push(e, b.maxSize)
 }
 
 func (b *LogBus) appendXrayLocked(e SystemLogEntry) {
 	if e.at.IsZero() {
 		e.at = time.Now()
 	}
-	b.xray = append(b.xray, e)
-	maxXray := b.maxSize / 2
-	if maxXray < 200 {
-		maxXray = 200
-	}
-	if len(b.xray) > maxXray {
-		b.xray = b.xray[len(b.xray)-maxXray:]
-	}
+	b.xray.push(e, max(200, b.maxSize/2))
 }
 
 // PruneOlderThan removes all buffered log entries recorded before cutoff and returns how many were removed.
 func (b *LogBus) PruneOlderThan(cutoff time.Time) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	removed := 0
-
-	keepProxy := b.proxy[:0]
-	for _, e := range b.proxy {
-		if !e.at.IsZero() && e.at.Before(cutoff) {
-			removed++
-			continue
-		}
-		keepProxy = append(keepProxy, e)
-	}
-	b.proxy = keepProxy
-
-	keepDNS := b.dns[:0]
-	for _, e := range b.dns {
-		if !e.at.IsZero() && e.at.Before(cutoff) {
-			removed++
-			continue
-		}
-		keepDNS = append(keepDNS, e)
-	}
-	b.dns = keepDNS
-
-	keepSys := b.system[:0]
-	for _, e := range b.system {
-		if !e.at.IsZero() && e.at.Before(cutoff) {
-			removed++
-			continue
-		}
-		keepSys = append(keepSys, e)
-	}
-	b.system = keepSys
-
-	keepXray := b.xray[:0]
-	for _, e := range b.xray {
-		if !e.at.IsZero() && e.at.Before(cutoff) {
-			removed++
-			continue
-		}
-		keepXray = append(keepXray, e)
-	}
-	b.xray = keepXray
-
+	expired := func(at time.Time) bool { return !at.IsZero() && at.Before(cutoff) }
+	systemExpired := func(e SystemLogEntry) bool { return expired(e.at) }
+	removed := b.proxy.removeIf(func(e ProxyLogEntry) bool { return expired(e.at) })
+	removed += b.dns.removeIf(func(e DNSLogEntry) bool { return expired(e.at) })
+	removed += b.system.removeIf(systemExpired)
+	removed += b.xray.removeIf(systemExpired)
 	if removed > 0 {
 		b.cursorID = newCursorID()
 	}
@@ -393,10 +346,10 @@ func (b *LogBus) Clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cursorID = newCursorID()
-	b.proxy = nil
-	b.dns = nil
-	b.system = nil
-	b.xray = nil
+	b.proxy = logRing[ProxyLogEntry]{}
+	b.dns = logRing[DNSLogEntry]{}
+	b.system = logRing[SystemLogEntry]{}
+	b.xray = logRing[SystemLogEntry]{}
 }
 
 // Snapshot returns copies of the latest Proxy, DNS, and System logs (newest first).
@@ -413,20 +366,11 @@ func newCursorID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func newestAfter[T any](items []T, since uint64, seq func(T) uint64) []T {
-	pos := sort.Search(len(items), func(i int) bool { return seq(items[i]) > since })
-	result := make([]T, len(items)-pos)
-	for i := range result {
-		result[i] = items[len(items)-1-i]
-	}
-	return result
-}
-
 func (b *LogBus) snapshotAfter(since uint64) LogSnapshot {
 	return LogSnapshot{
-		Proxy:  newestAfter(b.proxy, since, func(e ProxyLogEntry) uint64 { return e.Seq }),
-		DNS:    newestAfter(b.dns, since, func(e DNSLogEntry) uint64 { return e.Seq }),
-		System: newestAfter(b.system, since, func(e SystemLogEntry) uint64 { return e.Seq }),
+		Proxy:  b.proxy.newestAfter(since, func(e ProxyLogEntry) uint64 { return e.Seq }),
+		DNS:    b.dns.newestAfter(since, func(e DNSLogEntry) uint64 { return e.Seq }),
+		System: b.system.newestAfter(since, func(e SystemLogEntry) uint64 { return e.Seq }),
 	}
 }
 
@@ -436,7 +380,9 @@ type LogCounts struct {
 	System int `json:"system"`
 }
 
-func (b *LogBus) counts() LogCounts { return LogCounts{len(b.proxy), len(b.dns), len(b.system)} }
+func (b *LogBus) counts() LogCounts {
+	return LogCounts{len(b.proxy.items), len(b.dns.items), len(b.system.items)}
+}
 func (b *LogBus) Counts() LogCounts { b.mu.RLock(); defer b.mu.RUnlock(); return b.counts() }
 
 type LogDelta struct {
@@ -462,7 +408,11 @@ func (b *LogBus) Since(cursor string, since uint64) LogDelta {
 // FormatDebugReport builds a shareable diagnostic text bundle (chronological order).
 func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) string {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
+	proxy := b.proxy.chronological()
+	dns := b.dns.chronological()
+	system := b.system.chronological()
+	xray := b.xray.chronological()
+	b.mu.RUnlock()
 
 	var sb strings.Builder
 	sb.WriteString("=== NEEO VPN DEBUG REPORT ===\n")
@@ -482,26 +432,26 @@ func (b *LogBus) FormatDebugReport(st StatusSnapshot, sbJSON, xrayJSON string) s
 		sb.WriteString(redactConfig(xrayJSON) + "\n")
 	}
 
-	if len(b.xray) > 0 {
-		sb.WriteString(fmt.Sprintf("\n--- XRAY-CORE LOGS (%d) ---\n", len(b.xray)))
-		for _, e := range b.xray {
+	if len(xray) > 0 {
+		sb.WriteString(fmt.Sprintf("\n--- XRAY-CORE LOGS (%d) ---\n", len(xray)))
+		for _, e := range xray {
 			sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, RedactSecrets(e.Message)))
 		}
 	}
 
-	sb.WriteString(fmt.Sprintf("\n--- SYSTEM & CORE LOGS (%d) ---\n", len(b.system)))
-	for _, e := range b.system {
+	sb.WriteString(fmt.Sprintf("\n--- SYSTEM & CORE LOGS (%d) ---\n", len(system)))
+	for _, e := range system {
 		sb.WriteString(fmt.Sprintf("[%s] %-5s [%s] %s\n", e.Time, e.Level, e.Source, RedactSecrets(e.Message)))
 	}
 
-	sb.WriteString(fmt.Sprintf("\n--- PROXY ROUTE LOGS (%d) ---\n", len(b.proxy)))
-	for _, e := range b.proxy {
+	sb.WriteString(fmt.Sprintf("\n--- PROXY ROUTE LOGS (%d) ---\n", len(proxy)))
+	for _, e := range proxy {
 		sb.WriteString(fmt.Sprintf("[%s] %-5s %-6s %-3s %-10s %s (%s) %s\n",
 			e.Time, e.Level, e.Route, e.Protocol, e.Outbound, RedactSecrets(e.Target), e.Latency, RedactSecrets(e.Detail)))
 	}
 
-	sb.WriteString(fmt.Sprintf("\n--- DNS LOGS (%d) ---\n", len(b.dns)))
-	for _, e := range b.dns {
+	sb.WriteString(fmt.Sprintf("\n--- DNS LOGS (%d) ---\n", len(dns)))
+	for _, e := range dns {
 		sb.WriteString(fmt.Sprintf("[%s] %-8s %-6s %s -> %s (%s) %s\n",
 			e.Time, e.Status, e.QType, e.Domain, e.Answer, e.Latency, RedactSecrets(e.Detail)))
 	}
