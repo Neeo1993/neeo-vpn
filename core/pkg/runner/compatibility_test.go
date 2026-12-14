@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -24,6 +25,13 @@ func TestWebDocumentContract(t *testing.T) {
 		if w.Code != 200 || strings.Count(page, "<script>") != 1 || strings.Count(page, "<style>") != 1 ||
 			strings.Count(page, ">v"+AppVersion+"<") != 3 || strings.Count(page, presetCountryMMDBURL) != 2 || strings.Count(page, presetASNMMDBURL) != 2 {
 			t.Fatal("incomplete embedded document")
+		}
+	}
+	mgr, _ := setupSelection(t)
+	mux := uiMux(mgr, false)
+	for _, path := range regexp.MustCompile(`/api/[a-z0-9/-]+`).FindAllString(desktopAppHTML, -1) {
+		if _, pattern := mux.Handler(httptest.NewRequest("GET", path, nil)); pattern != path {
+			t.Errorf("no registered handler for %s", path)
 		}
 	}
 	t.Run("JavaScript", func(t *testing.T) {

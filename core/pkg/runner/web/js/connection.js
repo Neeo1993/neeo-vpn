@@ -1,0 +1,113 @@
+function selectedNodeID() {
+  const st = appState?.status || {};
+  const cfg = appState?.config || {};
+  const selected = st.state === 'connected' ? st : cfg;
+  if (selected.node_selection_required) return '';
+  const id = selected.active_node_id;
+  const source = selected.active_node_source_id;
+  if (source && !appState?.nodes?.some(n => n.id === id && n.source_id === source)) return '';
+  return id || (!selected.active_node_name && appState?.nodes?.[0]?.id) || '';
+}
+
+function selectedProfileID() {
+  const st = appState?.status || {};
+  if (st.state === 'connected' && st.routing_mode === 'config') return st.active_config_id || '';
+  return appState?.config?.active_config_id || '';
+}
+
+function updateStatusUI(st, cfg, nodes) {
+  const isOn = st.state === 'connected';
+  const isErr = st.state === 'error';
+  const btn = document.getElementById('powerBtn');
+  const lbl = document.getElementById('powerLabel');
+  const ring = document.getElementById('connRing');
+  const led = document.getElementById('sideLed');
+  const sideState = document.getElementById('sideState');
+  const mobLed = document.getElementById('mobLed');
+  const mobState = document.getElementById('mobState');
+
+  if (busyConnecting) {
+    btn.className = 'conn-action'; btn.disabled = true; lbl.textContent = 'Подождите...';
+    ring.className = 'conn-ring busy'; led.className = 'status-dot busy'; sideState.textContent = 'Изменение...';
+    mobLed.className = 'status-dot busy'; mobState.textContent = 'Изменение...';
+  } else if (isOn) {
+    btn.className = 'conn-action on'; btn.disabled = false; lbl.textContent = 'Отключить';
+    ring.className = 'conn-ring on'; led.className = 'status-dot on'; sideState.textContent = 'Подключено';
+    mobLed.className = 'status-dot on'; mobState.textContent = 'Подключено';
+  } else if (isErr) {
+    btn.className = 'conn-action'; btn.disabled = false; lbl.textContent = 'Повторить';
+    ring.className = 'conn-ring err'; led.className = 'status-dot err'; sideState.textContent = 'Ошибка';
+    mobLed.className = 'status-dot err'; mobState.textContent = 'Ошибка';
+  } else {
+    btn.className = 'conn-action'; btn.disabled = false; lbl.textContent = 'Подключить';
+    ring.className = 'conn-ring'; led.className = 'status-dot'; sideState.textContent = 'Отключено';
+    mobLed.className = 'status-dot'; mobState.textContent = 'Отключено';
+  }
+
+  const activeId = selectedNodeID();
+  const activeNode = (nodes || []).find(n => n.id === activeId);
+  const nodeName = (isOn && st.active_node_name) || activeNode?.name || cfg.active_node_name || 'Сервер не выбран';
+  document.getElementById('heroNode').textContent = nodeName;
+  document.getElementById('sideNode').textContent = nodeName;
+  const mode = ((isOn && st.routing_mode) || cfg.routing_mode || 'config').toLowerCase();
+  const routing = document.getElementById('routingMode');
+  routing.value = mode;
+  routing.disabled = busyConnecting;
+  document.getElementById('sideModeSub').textContent = routing.selectedOptions[0]?.textContent || '';
+  document.getElementById('trafficStats').hidden = !isOn;
+  const empty = !nodes.length && !isOn;
+  btn.hidden = empty;
+  const firstUse = empty && !appState.sources?.length;
+  const add = document.getElementById('addSourceBtn');
+  const target = document.querySelector(firstUse ? '#view-home .conn-panel' : '#view-home .page-head');
+  if (add.parentElement !== target) target.appendChild(add);
+  add.classList.toggle('accent', firstUse);
+  add.classList.toggle('sec', !firstUse);
+  document.querySelector('.connection-card').classList.toggle('first-use', firstUse);
+  if (!isOn && !activeId) btn.disabled = true;
+  if (empty) {
+    document.getElementById('heroNode').textContent = appState.sources?.length ? 'Нет доступных серверов' : 'Добавьте первое подключение';
+  }
+  document.getElementById('heroMeta').textContent = empty
+    ? (appState.sources?.length ? 'Попробуйте обновить подписки' : 'Нужна ссылка на подписку или сервер')
+    : !isOn && !activeNode ? 'Выберите сервер из списка'
+    : mode === 'direct' ? 'Напрямую, без VPN'
+    : isOn ? 'Подключено' : 'Готов к подключению';
+  document.getElementById('cntNodes').textContent = nodes.length;
+  document.getElementById('homePingBtn').disabled = !nodes.length;
+  document.getElementById('pingMode').disabled = false;
+  updateSourceButtons();
+  const configs = cfg.configs || [];
+  document.getElementById('cntConf').textContent = configs.length;
+  document.getElementById('cTabProfilesCnt').textContent = configs.length;
+  document.getElementById('cTabModulesCnt').textContent = modulesLoaded ? draftModules.length : (cfg.modules || []).length;
+
+  const activeProf = configs.find(c => c.id === selectedProfileID());
+  const profileName = (isOn && st.active_conf_name) || activeProf?.name;
+  const edit = document.getElementById('homeEditConfLink');
+  edit.hidden = mode !== 'config' || empty;
+  edit.textContent = profileName ? 'Конфиг · ' + profileName : 'Выбрать конфиг';
+}
+
+async function changeConnection(action) {
+  if (busyConnecting || !appState || !inputsLoaded) return;
+  busyConnecting = true;
+  updateStatusUI(appState.status, appState.config, appState.nodes);
+  try {
+    await action();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    try { await loadState(false); }
+    catch (e) { toast('Не удалось получить состояние VPN. ' + e.message); }
+    busyConnecting = false;
+    updateStatusUI(appState.status, appState.config, appState.nodes);
+  }
+}
+
+async function setRoutingMode(mode) {
+  await changeConnection(async () => {
+    await api('/api/routing-mode', 'POST', { mode });
+    toast('Маршрутизация изменена');
+  });
+}

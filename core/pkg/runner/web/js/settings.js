@@ -1,0 +1,133 @@
+/* ---------- GENERAL CONFIG SAVE & VPN TOGGLE ---------- */
+function confirmDisconnect(message, title='Отключить VPN и удалить сервер?', button='Отключить и удалить', choose=false) {
+  const modal = document.getElementById('disconnectModal');
+  const cancel = document.getElementById('disconnectCancel');
+  const accept = document.getElementById('disconnectAccept');
+  if (modal.classList.contains('open')) return Promise.resolve(false);
+  document.getElementById('disconnectTitle').textContent = title;
+  document.getElementById('disconnectMessage').textContent = message;
+  const select = document.getElementById('finalChoice');
+  select.style.display = choose ? 'block' : 'none';
+  select.value = '';
+  accept.textContent = button;
+  accept.disabled = choose;
+  select.onchange = () => { accept.disabled = !select.value; };
+  const previous = document.activeElement;
+  accept.className = button.includes('Удалить') || button.includes('удалить') ? 'btn danger' : 'btn accent';
+  modal.classList.add('open');
+  cancel.focus();
+  return new Promise(resolve => {
+    function finish(ok) {
+      modal.classList.remove('open');
+      cancel.onclick = accept.onclick = modal.onkeydown = null;
+      previous?.focus();
+      select.onchange = null;
+      resolve(ok && choose ? select.value : ok);
+    }
+    cancel.onclick = () => finish(false);
+    accept.onclick = () => finish(true);
+    modal.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const items = [select, cancel, accept].filter(el => el.style.display !== 'none' && !el.disabled);
+        items[(items.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+      }
+    };
+  });
+}
+
+let pendingSave = Promise.resolve();
+function saveSettings(section='general') {
+  if (!inputsLoaded) return Promise.resolve(false);
+  const values = collectConfig();
+  const sections = {split_tunnel_mode:'split', split_tunnel_processes:'split', proxy_dns_servers:'dns', default_ping_mode:'ping'};
+  const save = pendingSave.then(async () => {
+    const cfg = {};
+    for (const [key, value] of Object.entries(values)) {
+      if ((sections[key] || 'general') === section && JSON.stringify(value) !== JSON.stringify(formBaseline[key])) cfg[key] = value;
+    }
+    if (!Object.keys(cfg).length) return true;
+    await api('/api/config', 'POST', cfg);
+    Object.assign(formBaseline, cfg);
+    return true;
+  });
+  pendingSave = save.catch(() => {});
+  return save;
+}
+
+function collectConfig() {
+  const cfg = {};
+  cfg.sub_refresh_hours = Math.max(0, parseInt(document.getElementById('subRefreshHours').value || '0', 10) || 0);
+  cfg.conf_refresh_hours = Math.max(0, parseInt(document.getElementById('refreshHours').value || '0', 10) || 0);
+  cfg.geo_refresh_hours = Math.max(0, parseInt(document.getElementById('geoRefreshHours').value || '0', 10) || 0);
+  cfg.log_retention_days = Math.max(0, parseInt(document.getElementById('logRetentionDays').value || '0', 10) || 0);
+  cfg.default_ping_mode = document.getElementById('pingMode').value || 'connect';
+  cfg.proxy_dns_servers = document.getElementById('proxyDnsServers').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  cfg.allow_insecure_tls = document.getElementById('allowInsecureTls').checked;
+  cfg.auto_start = document.getElementById('autoStart').checked;
+  cfg.auto_connect = document.getElementById('autoConnect').checked;
+  cfg.minimize_to_tray = document.getElementById('minimizeToTray').checked;
+  cfg.auto_check_updates = document.getElementById('autoCheckUpdates').checked;
+  cfg.update_check_interval = document.getElementById('updateCheckInterval').value || 'daily';
+  cfg.split_tunnel_mode = document.getElementById('splitMode').value;
+  cfg.split_tunnel_processes = document.getElementById('splitProcs').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
+  cfg.theme = document.getElementById('themeSelect').value || 'light';
+  return cfg;
+}
+
+async function saveConfig(section='general') {
+  try {
+    if (!await saveSettings(section)) return;
+
+    toast('Настройки сохранены');
+    await loadState(false);
+  } catch (e) {
+    toast('Ошибка: ' + e.message);
+    await loadState(true);
+  }
+}
+
+async function toggleVPN() {
+  await changeConnection(async () => {
+    if (appState.status.state === 'connected') {
+      await api('/api/stop', 'POST');
+      toast('Отключено');
+    } else {
+      if (!await saveSettings()) return;
+      await api('/api/start', 'POST');
+      toast('Подключено');
+    }
+  });
+}
+
+async function copyDebugReport() {
+  try {
+    const res = await apiFetch('/api/debug-report');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const txt = await res.text();
+    await navigator.clipboard.writeText(txt);
+    toast('Отчёт скопирован');
+  } catch (e) { toast('Не удалось скопировать: ' + e.message); }
+}
+
+async function downloadDebugReport() {
+  try {
+    if (androidUI) {
+      if (!androidPort) throw new Error('Нет связи с ядром');
+      androidPort.postMessage('share-report');
+      return;
+    }
+    const res = await apiFetch('/api/debug-report');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'neeo-vpn-debug.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { toast('Не удалось скачать отчёт: ' + e.message); }
+}

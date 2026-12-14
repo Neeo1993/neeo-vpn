@@ -58,7 +58,7 @@ def version_info():
             "versionCode не соответствует versionName")
     for path, pattern in [
         ("core/pkg/runner/runner.go", r'const AppVersion\s*=\s*"([^"]+)"'),
-        ("core/pkg/runner/webui.go", r'>(?:v)(\d+\.\d+\.\d+)<'),
+        ("core/pkg/runner/web/index.html", r'>(?:v)(\d+\.\d+\.\d+)<'),
         ("installer/windows/main_windows.go", r'(?:appVersion\s*=\s*"|>v)(\d+\.\d+\.\d+)'),
         ("installer/windows/uninstaller/main_windows.go", r'appVersion\s*=\s*"([^"]+)"'),
     ]:

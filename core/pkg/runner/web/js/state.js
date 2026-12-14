@@ -1,0 +1,107 @@
+let inputsLoaded = false;
+let formBaseline = {};
+let stateQueue = Promise.resolve();
+let stateBusy = 0;
+function loadState(fillInputs=true, force=false) {
+  ++stateBusy;
+  const next = stateQueue.then(() => readState(fillInputs, force));
+  stateQueue = next.catch(() => {}).finally(() => { --stateBusy; });
+  return next;
+}
+
+async function readState(fillInputs, force) {
+  const prior = appState;
+  const query = prior && !force ? '&config=' + prior.config_rev + '&nodes=' + prior.nodes_rev : '';
+  const next = await api('/api/state?compact=1' + query);
+  const oldNode = selectedNodeID(), oldProfile = selectedProfileID();
+  if (prior && prior.nodes_rev !== next.nodes_rev) {
+    cancelPing();
+    pingResults = {};
+  }
+  appState = Object.assign({}, prior, next);
+  if (!fillInputs && inputsLoaded && !next.config && !('nodes' in next) &&
+      JSON.stringify(prior.status) === JSON.stringify(next.status) &&
+      JSON.stringify(prior.update) === JSON.stringify(next.update) &&
+      JSON.stringify(prior.warnings) === JSON.stringify(next.warnings) &&
+      prior.battery_unrestricted === next.battery_unrestricted) return;
+  const st = appState.status || {};
+  const cfg = appState.config || {};
+  const nodes = appState.nodes || [];
+  const conf = appState.conf || {};
+
+  applyTheme(cfg.theme || 'light');
+  applyPlatformUI(appState.platform || '', !!appState.battery_unrestricted);
+  if (appState.version) {
+    const vStr = 'v' + appState.version;
+    document.getElementById('appVerLabel').textContent = vStr;
+    document.getElementById('settingsVerTag').textContent = vStr;
+    document.getElementById('aboutVer').textContent = vStr;
+  }
+  renderUpdateUI(appState.update || {});
+  updateStatusUI(st, cfg, nodes, conf);
+  if (appState.geo_migration_080_prompt && !geoMigrationShown) {
+    geoMigrationShown = true;
+    openGeoMigrationModal();
+  }
+  if (next.config || oldProfile !== selectedProfileID()) renderConfigsList(cfg);
+  updateGeoPills(conf);
+
+  if (fillInputs || !inputsLoaded) {
+    inputsLoaded = true;
+    if (!collapsedGroupsDirty && Array.isArray(cfg.collapsed_groups)) {
+      collapsedGroups = new Set(cfg.collapsed_groups.filter(g => typeof g === 'string' && g.trim()));
+      try { localStorage.setItem('neeo_collapsed_groups', JSON.stringify(Array.from(collapsedGroups))); } catch (_) {}
+    }
+    const defPing = cfg.default_ping_mode || 'connect';
+    document.getElementById('subRefreshHours').value = cfg.sub_refresh_hours ?? 24;
+    document.getElementById('refreshHours').value = cfg.conf_refresh_hours ?? 24;
+    document.getElementById('geoRefreshHours').value = cfg.geo_refresh_hours ?? 24;
+    document.getElementById('logRetentionDays').value = cfg.log_retention_days ?? 7;
+    document.getElementById('pingMode').value = defPing;
+    const proxyDns = Array.isArray(cfg.proxy_dns_servers) && cfg.proxy_dns_servers.length
+      ? cfg.proxy_dns_servers
+      : ['https://dns.adguard-dns.com/dns-query', 'https://9.9.9.9/dns-query'];
+    document.getElementById('proxyDnsServers').value = proxyDns.join('\n');
+    document.getElementById('allowInsecureTls').checked = !!cfg.allow_insecure_tls;
+    document.getElementById('autoStart').checked = !!cfg.auto_start;
+    document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
+    document.getElementById('minimizeToTray').checked = cfg.minimize_to_tray !== false;
+    document.getElementById('autoCheckUpdates').checked = cfg.auto_check_updates !== false;
+    document.getElementById('updateCheckInterval').value = cfg.update_check_interval || 'daily';
+    document.getElementById('mmdbUrl').value = cfg.country_mmdb_url || '';
+    document.getElementById('asnMmdbUrl').value = cfg.asn_mmdb_url || '';
+    document.getElementById('splitMode').value = cfg.split_tunnel_mode || 'disabled';
+    document.getElementById('splitProcs').value = (cfg.split_tunnel_processes || []).join('\n');
+    document.getElementById('themeSelect').value = cfg.theme || 'light';
+    draftModules = (cfg.modules || []).map(m => Object.assign({}, m));
+    modulesLoaded = true;
+    renderModules();
+    updateSettingsRows();
+    formBaseline = collectConfig();
+  }
+
+  if ('nodes' in next || 'sources' in next || oldNode !== selectedNodeID() || fillInputs) renderNodes(nodes);
+
+  const errEl = document.getElementById('errBanner');
+  if (st.last_error) { errEl.style.display = 'block'; errEl.textContent = st.last_error; }
+  else errEl.style.display = 'none';
+
+  const warnEl = document.getElementById('warnBanner');
+  const warns = [...(appState.warnings || [])];
+  const pending = (cfg.configs || []).filter(c => c.pending_id);
+  pending.forEach(c => warns.push('«' + c.name + '» · FINAL ' + c.effective_final + ' → ' + c.pending_final + '. Подтвердите изменение в разделе «Конфиги».'));
+  const current = (cfg.configs || []).find(c => c.id === cfg.active_config_id);
+  const effMode = (st.state === 'connected' && st.routing_mode) ? st.routing_mode : (cfg.routing_mode || 'config');
+  if (effMode === 'config') {
+    (current?.diagnostics || []).forEach(w => { if (!warns.includes(w)) warns.push(w); });
+  }
+  if (current?.result?.startsWith('Обновление не применено')) warns.push(current.result);
+  const hosts = [...new Set(Object.values(cfg.http_approved || {}))];
+  const http = document.getElementById('httpSources');
+  http.textContent = hosts.length ? 'Разрешена загрузка без шифрования по HTTP · ' + hosts.join(', ') : '';
+  http.style.display = hosts.length ? 'block' : 'none';
+  updateLegacyASNWarning();
+  if (cfg.asn_mmdb_url === legacyASNUrl) warns.push('В старом пресете вместо ASN загружается база стран. Обновите адреса в «Настройки» → «Базы GeoLite2».');
+  if (warns.length) { warnEl.style.display = 'block'; warnEl.textContent = warns.join('\n'); }
+  else warnEl.style.display = 'none';
+}
