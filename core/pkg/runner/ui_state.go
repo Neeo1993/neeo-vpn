@@ -57,7 +57,9 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 		platform = "android"
 	}
 	st := m.applied()
-	result := map[string]any{"version": AppVersion, "platform": platform, "battery_unrestricted": m.IsAndroidBatteryUnrestricted(), "update": m.GetUpdateInfo(), "status": st}
+	update := m.GetUpdateInfo()
+	result := map[string]any{"version": AppVersion, "platform": platform, "battery_unrestricted": m.IsAndroidBatteryUnrestricted(), "update": update, "status": st}
+	addUpdateProblem(result, update)
 	m.mu.Lock()
 	cr := m.uiSession + "-" + strconv.FormatUint(m.configRev, 10)
 	nr := m.uiSession + "-" + strconv.FormatUint(m.nodesRev, 10)
@@ -99,5 +101,6 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 		cfg.SubscriptionURLs, cfg.ManualNodeURIs = nil, nil
 		result["config"] = cfg
 	}
+	addStatusProblem(result, st.LastError)
 	writeJSON(w, 200, result)
 }

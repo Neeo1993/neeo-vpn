@@ -34,6 +34,7 @@
   - Криптографически подписанные обновления (Ed25519 + SHA-256) из GitHub Releases.
   - Политика HTTPS по умолчанию для внешних источников с явным подтверждением HTTP-ссылок и редиректов.
   - Интерактивные логи в реальном времени с разделением по категориям (прокси-маршруты, DNS, ядро).
+  - При ошибке подключения клиент показывает этап сбоя, подсказывает, что проверить, и открывает нужный раздел логов по кнопке.
   - Экспорт обезличенного debug-отчёта (ссылки на подписки, UUID, пароли и токены автоматически вырезаются).
 - **Удобство и оформление**:
   - Светлая, тёмная и системная темы оформления.
@@ -107,6 +108,7 @@ neeo-vpn/
   - Cryptographically signed updates (Ed25519 + SHA-256) via GitHub Releases.
   - HTTPS-by-default policy for external sources with explicit user consent for plain HTTP URLs and redirects.
   - Live interactive logs separated by category (proxy routes, DNS, core).
+  - When a connection fails, the client shows which step failed, suggests what to check, and offers a shortcut to the relevant logs.
   - Anonymized debug report export (subscription URLs, UUIDs, passwords, and tokens are automatically stripped).
 - **Usability & Appearance**:
   - Light, dark, and system themes.

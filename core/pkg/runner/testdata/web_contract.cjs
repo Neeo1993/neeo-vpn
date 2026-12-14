@@ -26,12 +26,17 @@ console.log(refs.size, 'IDs,', handlers.size, 'handlers');
 const writes = [];
 const storage = new Map();
 const home = {addEventListener() {}};
+const elements = new Map();
 const ctx = vm.createContext({
-  assert, writes, storage, home, setTimeout, clearTimeout,
+  assert, writes, storage, home, elements, setTimeout, clearTimeout,
   localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
   document: {
     documentElement: {hasAttribute: () => true},
-    getElementById: id => id === 'homeNodes' ? home : {addEventListener() {}},
+    getElementById(id) {
+      if (id === 'homeNodes') return home;
+      if (!elements.has(id)) elements.set(id, {style:{}, addEventListener() {}});
+      return elements.get(id);
+    },
     querySelector: () => ({focus() {}}),
     querySelectorAll: () => [],
     addEventListener() {}
@@ -56,6 +61,22 @@ vm.runInContext(`
   appState = {nodes, config:{}, sources:[
     {source_id:'sub-a', key:'key-a'}, {source_id:'sub-b', key:'key-b'}
   ]};
+  const issue = {category:'dns', stage:'DNS', hint:'Check network'};
+  const message = problemMessage(issue, 'https://private.example/s?token=secret');
+  assert(!message.includes('secret') && message.includes(issue.hint));
+  assert.equal(problemMessage(undefined, 'legacy'), 'legacy');
+  showProblem(message, issue, 'b');
+  assert(elements.get('problemText').textContent.includes('Beta'));
+  assert.equal(elements.get('errBanner').style.display, 'block');
+  const called = [];
+  const originalGo = go, originalTab = setLogTab;
+  go = view => called.push(view);
+  setLogTab = tab => called.push(tab);
+  openProblemLogs();
+  assert.equal(called.join(','), 'dns,logs');
+  go = originalGo; setLogTab = originalTab;
+  dismissProblem();
+  assert.equal(elements.get('problemText').textContent, '');
   collapsedGroups = new Set(['Same #2']);
   renderNodes(nodes);
   await collapsedSave;

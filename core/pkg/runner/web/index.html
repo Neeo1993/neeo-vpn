@@ -110,7 +110,13 @@
           <button class="btn sec" id="addSourceBtn" disabled onclick="openSourceModal()" aria-label="Добавить подписку или сервер"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Добавить</button>
         </div>
 
-        <div id="errBanner" class="banner err"></div>
+        <div id="errBanner" class="banner err">
+          <div id="problemText" role="alert"></div>
+          <div class="row">
+            <button type="button" class="btn sec" onclick="openProblemLogs()">Открыть логи</button>
+            <button type="button" class="btn ghost" onclick="dismissProblem()">Закрыть</button>
+          </div>
+        </div>
         <div id="warnBanner" class="banner warn"></div>
 
         <div class="connection-card">

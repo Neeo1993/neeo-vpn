@@ -463,5 +463,5 @@ async function selectNode(id) {
     const name = appState.nodes.find(n => n.id === id)?.name || '';
     const res = await api('/api/nodes/select', 'POST', { id });
     toast(res.status.state === 'connected' ? 'Подключено к ' + res.status.active_node_name : 'Выбран сервер: ' + name);
-  });
+  }, id);
 }

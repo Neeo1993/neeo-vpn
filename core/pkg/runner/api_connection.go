@@ -21,7 +21,7 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		st, err := mgr.SelectNode(context.WithoutCancel(sourceContext(r)), req.ID)
 		if err != nil {
-			writeRouteError(w, err, map[string]any{"status": st})
+			writeOperationError(w, "connection", err, map[string]any{"status": st})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
@@ -41,7 +41,7 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		st, err := mgr.SetRoutingMode(context.WithoutCancel(sourceContext(r)), req.Mode)
 		if err != nil {
-			writeRouteError(w, err, map[string]any{"status": st})
+			writeOperationError(w, "connection", err, map[string]any{"status": st})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": req.Mode, "status": st})
@@ -54,7 +54,7 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		st, err := mgr.Start(context.WithoutCancel(sourceContext(r)))
 		if err != nil {
-			writeRouteError(w, err, map[string]any{"status": st})
+			writeOperationError(w, "connection", err, map[string]any{"status": st})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": st})
@@ -68,7 +68,7 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		started, err := mgr.AutoConnectIfEnabled(context.Background())
 		st, _, _ := mgr.Status()
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"started": started, "error": err.Error(), "status": st})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"started": started, "error": err.Error(), "problem": diagnose(err, "connection"), "status": st})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"started": started, "status": st})
@@ -81,7 +81,7 @@ func registerConnectionAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		st, err := mgr.Stop()
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": st})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "problem": diagnose(err, "connection"), "status": st})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": st})

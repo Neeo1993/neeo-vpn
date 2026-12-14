@@ -11,7 +11,9 @@ func registerUpdatesAPI(mux *http.ServeMux, mgr *Manager) {
 			return
 		}
 		info := mgr.CheckForUpdates(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{"update": info})
+		body := map[string]any{"update": info}
+		addUpdateProblem(body, info)
+		writeJSON(w, http.StatusOK, body)
 	})
 
 	mux.HandleFunc("/api/updates/apply", func(w http.ResponseWriter, r *http.Request) {
@@ -20,7 +22,7 @@ func registerUpdatesAPI(mux *http.ServeMux, mgr *Manager) {
 			return
 		}
 		if err := mgr.ApplyUpdate(r.Context()); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "update": mgr.GetUpdateInfo()})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "problem": diagnose(err, "update"), "update": mgr.GetUpdateInfo()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true})

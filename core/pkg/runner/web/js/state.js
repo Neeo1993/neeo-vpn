@@ -18,7 +18,7 @@ async function readState(fillInputs, force) {
     cancelPing();
     pingResults = {};
   }
-  appState = Object.assign({}, prior, next);
+  appState = Object.assign({}, prior, next, {problem: next.problem, update_problem: next.update_problem});
   if (!fillInputs && inputsLoaded && !next.config && !('nodes' in next) &&
       JSON.stringify(prior.status) === JSON.stringify(next.status) &&
       JSON.stringify(prior.update) === JSON.stringify(next.update) &&
@@ -37,7 +37,7 @@ async function readState(fillInputs, force) {
     document.getElementById('settingsVerTag').textContent = vStr;
     document.getElementById('aboutVer').textContent = vStr;
   }
-  renderUpdateUI(appState.update || {});
+  renderUpdateUI(appState.update || {}, next.update_problem);
   updateStatusUI(st, cfg, nodes, conf);
   if (appState.geo_migration_080_prompt && !geoMigrationShown) {
     geoMigrationShown = true;
@@ -83,9 +83,11 @@ async function readState(fillInputs, force) {
 
   if ('nodes' in next || 'sources' in next || oldNode !== selectedNodeID() || fillInputs) renderNodes(nodes);
 
-  const errEl = document.getElementById('errBanner');
-  if (st.last_error) { errEl.style.display = 'block'; errEl.textContent = st.last_error; }
-  else errEl.style.display = 'none';
+  if (st.last_error) {
+    showProblem(problemMessage(next.problem, st.last_error), next.problem, selectedNodeID());
+  } else {
+    dismissProblem();
+  }
 
   const warnEl = document.getElementById('warnBanner');
   const warns = [...(appState.warnings || [])];

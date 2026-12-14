@@ -23,7 +23,6 @@ import com.neeovpn.android.service.NeeoVpnService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
@@ -185,10 +184,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                 val activeCaps = cm.getNetworkCapabilities(active)
                 if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                     val lp = cm.getLinkProperties(active)
-                    val v4 = lp?.dnsServers?.firstOrNull {
-                        it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
-                    }
-                    val addr = v4?.hostAddress
+                    val addr = lp?.dnsServers?.let(::physicalDns)
                     if (!addr.isNullOrEmpty()) {
                         physicalSystemDns = addr
                         return addr
@@ -202,10 +198,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
                 val lp = cm.getLinkProperties(net) ?: continue
-                val v4 = lp.dnsServers.firstOrNull {
-                    it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
-                }
-                val addr = v4?.hostAddress
+                val addr = physicalDns(lp.dnsServers)
                 if (!addr.isNullOrEmpty()) {
                     physicalSystemDns = addr
                     return addr
@@ -377,20 +370,19 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         try {
             val active = cm.activeNetwork
             val candidates = (listOfNotNull(preferred, active) + cm.allNetworks).distinct()
-            val network = candidates.filter { it != lost }.mapNotNull { net ->
+            val links = candidates.mapNotNull { net ->
                 val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                    cm.getLinkProperties(net)?.interfaceName.isNullOrEmpty()) return@mapNotNull null
-                val rank = when {
-                    net == active -> 4
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && net == preferred -> 3
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ->
-                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) 2 else 1
-                    else -> 0
-                }
-                net to rank
-            }.maxByOrNull { it.second }?.first
+                if (cm.getLinkProperties(net)?.interfaceName.isNullOrEmpty()) return@mapNotNull null
+                PhysicalLink(
+                    net,
+                    vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                )
+            }
+            val best = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) preferred else null
+            val network = selectPhysicalLink(links, active, best, lost)
             if (network == null) {
                 physicalSystemDns = ""
                 NeeoCoreBridge.nativeUpdateDefaultInterface("", -1, false, false)
@@ -407,10 +399,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             val caps = cm.getNetworkCapabilities(network) ?: return
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val lp = cm.getLinkProperties(network) ?: return
-            val dnsV4 = lp.dnsServers.firstOrNull {
-                it is Inet4Address && !it.isLoopbackAddress && it.hostAddress?.startsWith("172.19.0.") != true
-            }?.hostAddress
-            physicalSystemDns = dnsV4.orEmpty()
+            physicalSystemDns = physicalDns(lp.dnsServers).orEmpty()
             val ifName = lp.interfaceName ?: return
             val nif = try {
                 NetworkInterface.getByName(ifName)

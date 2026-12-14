@@ -66,3 +66,21 @@ build-android-apk: verify-gradle build-android-core
 	mkdir -p "$(DIST_DIR)"
 	cd android && ./gradlew assembleRelease
 	cp android/app/build/outputs/apk/release/app-release.apk "$(DIST_DIR)/neeo-vpn-android-arm64.apk"
+
+# Checks usable on a clean checkout without the private signing keys or Windows DLLs.
+.PHONY: check-core check-windows check-android
+check-core:
+	node --version
+	$(GO) -C core mod verify
+	$(GO) -C core vet -mod=readonly -tags "$(CORE_BUILD_TAGS)" ./...
+	NEEO_STRESS=1 GOFLAGS="-mod=readonly -race -count=1 -timeout=5m" $(MAKE) test-core
+
+check-windows:
+	$(GO) -C installer/windows mod verify
+	$(GO) -C installer/windows test -mod=readonly -count=1 .
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C installer/windows vet -mod=readonly ./winutil ./uninstaller
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core vet -mod=readonly -tags "$(CORE_BUILD_TAGS)" ./...
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core build -mod=readonly -tags "$(CORE_BUILD_TAGS)" -o /dev/null ./cmd/neeo-service
+
+check-android: verify-gradle
+	cd android && ./gradlew --no-watch-fs testDebugUnitTest

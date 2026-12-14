@@ -89,18 +89,44 @@ function updateStatusUI(st, cfg, nodes) {
   edit.textContent = profileName ? 'Конфиг · ' + profileName : 'Выбрать конфиг';
 }
 
-async function changeConnection(action) {
+let problemCategory = '';
+function showProblem(message, problem, nodeID) {
+  const node = appState?.nodes?.find(n => n.id === nodeID);
+  const title = [node?.name, node?.protocol?.toUpperCase()].filter(Boolean).join(' · ');
+  const el = document.getElementById('problemText');
+  const text = [title, message].filter(Boolean).join('\n');
+  if (el.textContent !== text) el.textContent = text;
+  problemCategory = problem?.category || '';
+  document.getElementById('errBanner').style.display = 'block';
+}
+
+function dismissProblem() {
+  document.getElementById('errBanner').style.display = 'none';
+  document.getElementById('problemText').textContent = '';
+  problemCategory = '';
+}
+
+function openProblemLogs() {
+  setLogTab(problemCategory === 'dns' ? 'dns' : 'sys');
+  go('logs');
+}
+
+async function changeConnection(action, nodeID = selectedNodeID()) {
   if (busyConnecting || !appState || !inputsLoaded) return;
   busyConnecting = true;
   updateStatusUI(appState.status, appState.config, appState.nodes);
+  let failure;
+  dismissProblem();
   try {
     await action();
   } catch (e) {
-    toast(e.message);
+    if (e.problem && currentView === 'home') failure = e;
+    else toast(e.message);
   } finally {
     try { await loadState(false); }
     catch (e) { toast('Не удалось получить состояние VPN. ' + e.message); }
     busyConnecting = false;
+    if (failure) showProblem(failure.message, failure.problem, nodeID);
     updateStatusUI(appState.status, appState.config, appState.nodes);
   }
 }

@@ -1,0 +1,70 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+)
+
+// Only fixed strings cross this boundary. Do not copy exception text, URLs,
+// credentials or subscription contents into hints or diagnostic categories.
+type problem struct {
+	Category string `json:"category"`
+	Stage    string `json:"stage"`
+	Hint     string `json:"hint"`
+}
+
+func diagnose(err error, operation string) *problem {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	msg := strings.ToLower(err.Error())
+	contains := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(msg, part) {
+				return true
+			}
+		}
+		return false
+	}
+	var dns *net.DNSError
+	switch {
+	case errors.As(err, &dns) || contains("no such host", "dns:", "dns lookup", "resolve server", "разрешить адрес"):
+		return &problem{"dns", "Разрешение адреса", "Проверьте доступность сети и настройки DNS."}
+	case contains("network is unreachable", "no route to host", "network is down", "нет сети", "нет доступа к интернету"):
+		return &problem{"network", "Доступ к сети", "Проверьте подключение к интернету и повторите попытку."}
+	case contains("unauthorized", "authentication failed", "invalid password", "http 401", "ошибка авторизации"):
+		return &problem{"authentication", "Авторизация", "Проверьте данные доступа и срок действия подписки."}
+	case contains("wintun", "create adapter", "create tun", "open tun", "tun interface", "vpn permission", "разрешение vpn", "разрешение на создание vpn", "vpn-разрешени", "vpnservice"):
+		return &problem{"platform", "Создание VPN-интерфейса", "Проверьте разрешение на VPN и закройте другие VPN-клиенты."}
+	case contains("rule-set", "mmdb", "geoip", "geo lite", "geolite", "правил маршрутизации"):
+		return &problem{"routing", "Подготовка маршрутов", "Проверьте источники правил и баз в разделе «Конфиги»."}
+	case operation == "subscription":
+		return &problem{"subscription", "Загрузка подписки", "Проверьте ссылку и доступность источника."}
+	case operation == "update":
+		return &problem{"update", "Обновление приложения", "Повторите проверку позже. Подробности доступны в логах."}
+	case operation == "configuration" || contains("конфиг", "configuration", "compile", "parse options", "invalid config", "профил"):
+		return &problem{"configuration", "Проверка настроек", "Проверьте параметры выбранного профиля и сервера."}
+	case contains("выберите сервер", "сервер недоступен", "нет доступных серверов"):
+		return &problem{"connection", "Выбор сервера", "Обновите подписку и выберите доступный сервер."}
+	case contains("certificate", "сертификат", "tls handshake"):
+		return &problem{"connection", "Проверка TLS", "Проверьте дату устройства, адрес и сертификат сервера."}
+	case errors.Is(err, context.DeadlineExceeded) || contains("timeout", "timed out", "connection refused", "время ожидания"):
+		return &problem{"connection", "Соединение с сервером", "Сервер не ответил или отклонил запрос. Повторите попытку позже."}
+	default:
+		return &problem{"connection", "Подключение VPN", "Проверьте параметры сервера и откройте логи для уточнения причины."}
+	}
+}
+
+func addUpdateProblem(body map[string]any, info UpdateInfo) {
+	if info.Error != "" {
+		body["update_problem"] = diagnose(errors.New(info.Error), "update")
+	}
+}
+
+func addStatusProblem(body map[string]any, lastError string) {
+	if lastError != "" {
+		body["problem"] = diagnose(errors.New(lastError), "connection")
+	}
+}

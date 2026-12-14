@@ -232,11 +232,12 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 		if mgr.IsAndroid() {
 			plat = "android"
 		}
+		update := mgr.GetUpdateInfo()
 		resp := map[string]any{
 			"version":              AppVersion,
 			"platform":             plat,
 			"battery_unrestricted": mgr.IsAndroidBatteryUnrestricted(),
-			"update":               mgr.GetUpdateInfo(),
+			"update":               update,
 			"status":               st,
 			"warnings":             warnings,
 			"last_refresh":         lastRefresh,
@@ -245,6 +246,8 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 			"conf":                 mgr.inspectConf(cfg, ""),
 			"data_dir":             mgr.DataDir(),
 		}
+		addStatusProblem(resp, st.LastError)
+		addUpdateProblem(resp, update)
 		writeJSON(w, http.StatusOK, resp)
 	})
 
@@ -263,6 +266,10 @@ func tooLarge(w http.ResponseWriter) {
 }
 
 func writeRouteError(w http.ResponseWriter, err error, body map[string]any) {
+	writeOperationError(w, "configuration", err, body)
+}
+
+func writeOperationError(w http.ResponseWriter, operation string, err error, body map[string]any) {
 	if errors.Is(err, errProfileSize) {
 		tooLarge(w)
 		return
@@ -280,6 +287,8 @@ func writeRouteError(w http.ResponseWriter, err error, body map[string]any) {
 	} else if errors.Is(err, errChooseFinal) {
 		code = http.StatusConflict
 		body["choose_final"] = true
+	} else if issue := diagnose(err, operation); issue != nil {
+		body["problem"] = issue
 	}
 	writeJSON(w, code, body)
 }

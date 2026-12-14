@@ -47,6 +47,15 @@ function apiFetch(path, options = {}) {
   return fetch(path, Object.assign({}, options, { headers: h }));
 }
 
+// The API retains the original error for clients that need technical details.
+// Keep links and credentials out of user-visible guidance.
+function problemMessage(problem, detail) {
+  if (!problem) return detail;
+  const text = String(detail || '');
+  const safe = text.length <= 240 && !/[:][/][/]|password|token|bearer|uuid|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text);
+  return [problem.stage, safe && text, problem.hint].filter(Boolean).join(' · ');
+}
+
 async function api(path, method='GET', body=null, extraHeaders={}) {
   const res = await apiFetch(path, {
     method,
@@ -72,7 +81,9 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
       }
       return api(path, method, body, headers);
     }
-    const err = new Error(data.error || ('HTTP ' + res.status));
+    const detail = data.error || ('HTTP ' + res.status);
+    const err = new Error(problemMessage(data.problem, detail));
+    err.problem = data.problem;
     err.sentHeaders = extraHeaders;
     if (res.status === 409) err.confirmNodeID = data.confirm_node_id;
     throw err;

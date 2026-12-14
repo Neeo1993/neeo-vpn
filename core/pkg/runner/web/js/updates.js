@@ -1,4 +1,4 @@
-function renderUpdateUI(upd) {
+function renderUpdateUI(upd, problem) {
   const statusEl = document.getElementById('updateStatusText');
   const applyBtn = document.getElementById('applyUpdateBtn');
   const checkBtn = document.getElementById('checkUpdateBtn');
@@ -32,7 +32,7 @@ function renderUpdateUI(upd) {
     return;
   }
   if (upd.error) {
-    statusEl.textContent = 'Ошибка проверки: ' + upd.error;
+    statusEl.textContent = problemMessage(problem, upd.error);
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
     if (mobBtn) mobBtn.style.display = 'none';
@@ -115,7 +115,7 @@ async function checkForUpdates() {
     const res = await api('/api/updates/check', 'POST');
     const upd = res.update || {};
     if (appState) appState.update = upd;
-    renderUpdateUI(upd);
+    renderUpdateUI(upd, res.update_problem);
     if (upd.error) toast('Ошибка проверки обновлений');
     else if (upd.available) toast('Доступна версия v' + upd.latest_version);
     else toast('Установлена последняя версия');

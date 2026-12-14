@@ -68,7 +68,7 @@ func registerSubscriptionsAPI(mux *http.ServeMux, mgr *Manager) {
 		}
 		nodes, warnings, err := mgr.RefreshSubscription(sourceContext(r), req.SourceID)
 		if err != nil {
-			writeRouteError(w, err, map[string]any{"warnings": warnings})
+			writeOperationError(w, "subscription", err, map[string]any{"warnings": warnings})
 			return
 		}
 		if r.URL.Query().Get("compact") == "1" {

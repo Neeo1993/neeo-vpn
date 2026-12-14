@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -183,4 +185,45 @@ func TestRecoveryMigration(t *testing.T) {
 			t.Fatal("explicit opt-out lost on restart")
 		}
 	}
+}
+
+func TestRecoveryKeepsLiveNodeAfterSubscriptionRotation(t *testing.T) {
+	m, b := setupRecovery(t)
+	cfg := m.GetConfig()
+	cfg.SubscriptionURLs = []string{"https://example.test/servers"}
+	cfg.ManualNodeURIs = nil
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	m.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		uri := nodeA
+		if requests.Add(1) > 1 {
+			uri = strings.Replace(nodeA, "192.0.2.1", "192.0.2.4", 1)
+		}
+		return textResponse(r, uri), nil
+	})}
+	synctest.Test(t, func(t *testing.T) {
+		defer m.Close()
+		first, err := m.Start(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = m.RefreshNodes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		next := diskSettings(t, m).desired()
+		if next.nodeID == first.ActiveNodeID {
+			t.Fatal("subscription did not rotate")
+		}
+		for range 3 {
+			m.orch.Logs().Ingest("ERROR", "sing-box", "connection: open connection to example.test:443 using outbound/vless[proxy]: dial tcp: i/o timeout")
+		}
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if b.starts != 2 || m.applied().ActiveNodeID != first.ActiveNodeID || diskSettings(t, m).desired() != next || m.GetConfig().desired() != next || requests.Load() != 2 {
+			t.Fatal("recovery changed live or future server")
+		}
+	})
 }
