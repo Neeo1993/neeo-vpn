@@ -93,9 +93,9 @@ function renderPingTag(nodeId) {
   if (pingPending[nodeId]) return '<span class="tag mono">...</span>';
   const p = pingResults[nodeId];
   if (!p) return '';
-  if (p.delay_ms < 0) return '<span class="tag err mono">Нет ответа</span>';
+  if (p.delay_ms < 0) return '<span class="tag err mono">' + esc(t('group.pingNoReply')) + '</span>';
   const cls = p.delay_ms <= 180 ? 'direct' : (p.delay_ms <= 350 ? 'warn' : 'err');
-  return '<span class="tag ' + cls + ' mono">' + p.delay_ms + ' мс</span>';
+  return '<span class="tag ' + cls + ' mono">' + p.delay_ms + ' ' + esc(t('common.ms')) + '</span>';
 }
 
 const pingIcon = '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
@@ -106,7 +106,7 @@ const pingTags = new Map();
 
 function renameButton(source, name) {
   if (!source || source.source_id === 'manual') return '';
-  const label = esc('Переименовать группу ' + name);
+  const label = esc(t('group.renameAria', { name }));
   return '<button type="button" class="node-ping-btn" data-rename="' + esc(source.key)
     + '" aria-label="' + label + '" title="' + label + '">'
     + '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z"/></svg></button>';
@@ -114,13 +114,13 @@ function renameButton(source, name) {
 
 function refreshSubButton(source, name) {
   if (!source || source.source_id === 'manual') return '';
-  const title = 'Обновить подписку ' + name;
+  const title = t('group.refreshSubAria', { name });
   return '<button type="button" class="node-ping-btn refresh-sub-btn" aria-label="' + esc(title) + '" title="' + esc(title)
     + '" data-refresh-sub="' + esc(source.source_id) + '">' + refreshSubIcon + '</button>';
 }
 
 function removeButton(source, name) {
-  const title = (source.source_id === 'manual' ? 'Удалить сервер ' : 'Удалить подписку ') + name;
+  const title = source.source_id === 'manual' ? t('group.removeServerAria', { name }) : t('group.removeSubAria', { name });
   return '<button type="button" class="node-ping-btn remove-source" aria-label="' + esc(title) + '" title="' + esc(title)
     + '" data-remove="' + esc(source.key) + '">' + deleteIcon + '</button>';
 }
@@ -175,18 +175,20 @@ function renderNodes(nodes, refresh = null) {
         + '<button type="button" class="select-node" data-select="' + id + '" aria-pressed="' + active + '" title="' + info + '">'
         + '<span class="radio-dot ' + (active ? 'on' : '') + '"></span><span class="node-name">' + label + detail + '</span></button>'
         + '<span data-ping="' + id + '">' + renderPingTag(n.id) + '</span>'
-        + '<button type="button" class="node-ping-btn" title="Проверить пинг" aria-label="Проверить пинг сервера ' + label + '" '
+        + '<button type="button" class="node-ping-btn" title="' + esc(t('group.pingServer')) + '" aria-label="' + esc(t('group.pingServerAria', { name: n.name })) + '" '
         + (pingPending[n.id] ? 'disabled ' : '') + 'data-test-node="' + id + '">' + pingIcon + '</button>'
         + (item ? removeButton(item, n.name) : '') + '</div>';
     }).join('');
+    const displayName = grp.key === LOCAL_CONNECTIONS_GROUP ? t('group.local')
+      : (grp.name === 'Подписка' ? t('group.subscription') : grp.name);
     return '<div class="node-group' + (collapsed ? ' collapsed' : '') + '"><div class="node-group-head' + (src ? ' subscription-head' : '') + '">'
       + '<button type="button" class="node-group-title" aria-expanded="' + !collapsed + '" data-group="' + gIdx + '">'
-      + chevIcon + '<span class="node-group-name">' + esc(grp.name) + '</span><span class="tag num">' + grp.nodes.length + '</span></button>'
-      + '<div class="group-actions"><button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="Проверить пинг группы ' + esc(grp.name) + '" '
-      + (groupBusy ? 'disabled ' : '') + 'title="Проверить пинг группы">' + pingIcon + '</button>'
-      + (src ? refreshSubButton(src, grp.name) : '')
-      + renameButton(src, grp.name)
-      + (src ? removeButton(src, grp.name) : '') + '</div></div><div class="list">' + rows + '</div></div>';
+      + chevIcon + '<span class="node-group-name">' + esc(displayName) + '</span><span class="tag num">' + grp.nodes.length + '</span></button>'
+      + '<div class="group-actions"><button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="' + esc(t('group.pingGroupAria', { name: displayName })) + '" '
+      + (groupBusy ? 'disabled ' : '') + 'title="' + esc(t('group.pingGroup')) + '">' + pingIcon + '</button>'
+      + (src ? refreshSubButton(src, displayName) : '')
+      + renameButton(src, displayName)
+      + (src ? removeButton(src, displayName) : '') + '</div></div><div class="list">' + rows + '</div></div>';
   });
 
   // A collapsed group, a failed download or a Naive-only subscription must not
@@ -197,11 +199,11 @@ function renderNodes(nodes, refresh = null) {
   const extra = sources.map((src, index) => {
     if (shown.has(src.key) || (src.source_id === 'manual' && localIDs.has(src.node_id))) return '';
     const count = counts.get(src.source_id);
-    const desc = src.source_id === 'manual' ? 'Ручной сервер' : count ? 'Подписка · локальные подключения' : 'Подписка без серверов';
+    const desc = src.source_id === 'manual' ? t('group.manualServer') : count ? t('group.subLocalOnly') : t('group.subEmpty');
     const name = src.source_id === 'manual' ? src.name :
-      (appState.config?.subscription_names?.[src.source_id] || src.name) + ' · №' + (index + 1);
+      (appState.config?.subscription_names?.[src.source_id] || src.name) + ' · #' + (index + 1);
     return '<div class="list-row server-row"><div class="list-main"><div class="node-name">' + esc(name)
-      + '</div><div class="list-meta">' + desc + '</div></div>' + refreshSubButton(src, name) + renameButton(src, name) + removeButton(src, name) + '</div>';
+      + '</div><div class="list-meta">' + esc(desc) + '</div></div>' + refreshSubButton(src, name) + renameButton(src, name) + removeButton(src, name) + '</div>';
   }).join('');
   const extras = extra ? '<div class="list">' + extra + '</div>' : '';
   if (patchGroups) {
@@ -240,7 +242,7 @@ function reconcilePing(previous, next) {
 
 function setPingAction(running) {
   const button = document.getElementById('homePingBtn');
-  button.title = running ? 'Остановить проверку пинга' : 'Проверить пинг всех серверов';
+  button.title = running ? t('home.stopPing') : t('home.pingAll');
   button.setAttribute('aria-label', button.title);
   button.innerHTML = running
     ? '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>'
@@ -301,10 +303,10 @@ async function runPing(forceMode, nodeIds, label) {
       if (!reader) break;
     }
     if (job !== pingJob) return;
-    if (!completed) throw new Error('Ответ прерван');
-    toast('Проверка завершена');
+    if (!completed) throw new Error(t('group.pingInterrupted'));
+    toast(t('group.pingDone'));
   } catch (e) {
-    if (job === pingJob) toast('Ошибка пинга: ' + e.message);
+    if (job === pingJob) toast(t('group.pingError', { msg: e.message }));
   } finally {
     if (job === pingJob) {
       cancelPing();
@@ -381,7 +383,7 @@ async function saveGroupName() {
     saved = true;
     await loadState(false);
   } catch (e) {
-    if (saved) toast('Название сохранено. Не удалось обновить список');
+    if (saved) toast(t('group.nameSavedRefreshFail'));
     else document.getElementById('renameError').textContent = e.message;
   } finally {
     sourceBusy = false;
@@ -410,10 +412,10 @@ function closeSourceModal() {
 function validateSource() {
   const raw = document.getElementById('newSource').value.trim();
   const many = /[\r\n]/.test(raw);
-  document.getElementById('sourceError').textContent = many ? 'Вставьте одну ссылку' : '';
+  document.getElementById('sourceError').textContent = many ? t('group.pasteSingleLink') : '';
   const submit = document.getElementById('sourceSubmit');
   submit.disabled = sourceBusy || !raw || many;
-  submit.textContent = !raw || many ? 'Добавить' : /^https?:\/\//i.test(raw) ? 'Добавить подписку' : 'Добавить сервер';
+  submit.textContent = !raw || many ? t('common.add') : /^https?:\/\//i.test(raw) ? t('group.addSub') : t('group.addServer');
 }
 
 async function addSource() {
@@ -425,7 +427,7 @@ async function addSource() {
   updateSourceButtons();
   const submit = document.getElementById('sourceSubmit');
   submit.disabled = true;
-  submit.textContent = 'Добавление…';
+  submit.textContent = t('group.adding');
   const dismiss = document.querySelectorAll('#sourceModal button[type=button]');
   dismiss.forEach(b => b.disabled = true);
   let saved;
@@ -439,7 +441,7 @@ async function addSource() {
     updateSourceButtons();
     if (!saved) {
       submit.disabled = false;
-      submit.textContent = 'Добавить';
+      submit.textContent = t('common.add');
       input.focus();
     }
   }
@@ -448,15 +450,15 @@ async function addSource() {
   if (subscription) {
     await refreshSubscriptions(saved.source_id, true);
   } else {
-    toast('Сервер добавлен');
-    await loadState(false).catch(() => toast('Сервер сохранён. Не удалось обновить список'));
+    toast(t('group.serverAdded'));
+    await loadState(false).catch(() => toast(t('group.serverSavedRefreshFail')));
   }
 }
 
 async function refreshSubscriptions(sourceId = '', added = false) {
   if (sourceBusy || busyConnecting) return;
   if (added && !sourceId) {
-    toast('Подписка добавлена. Обновите группу для загрузки серверов');
+    toast(t('group.subAddedManualRefresh'));
     await loadState(false).catch(() => {});
     return;
   }
@@ -467,7 +469,7 @@ async function refreshSubscriptions(sourceId = '', added = false) {
   try {
     if (added) {
       await loadState(false);
-      toast('Подписка добавлена. Загружаем серверы…');
+      toast(t('group.subAddedLoading'));
     }
     if (single) {
       await api('/api/refresh-nodes?compact=1&scope=single', 'POST', {source_id:sourceId});
@@ -476,11 +478,11 @@ async function refreshSubscriptions(sourceId = '', added = false) {
     }
     await loadState(false);
     const available = added && appState.nodes.some(n => n.source_id === sourceId);
-    toast(added ? (available ? 'Подписка добавлена' : 'Подписка сохранена. Новых серверов нет')
-      : appState.warnings?.length ? 'Проверьте предупреждения об обновлении'
-      : single ? 'Подписка обновлена' : 'Подписки обновлены');
+    toast(added ? (available ? t('group.subAdded') : t('group.subSavedNoServers'))
+      : appState.warnings?.length ? t('group.checkRefreshWarnings')
+      : single ? t('group.subUpdated') : t('group.subsUpdated'));
   } catch (e) {
-    toast(added ? 'Подписка сохранена. Не удалось загрузить серверы' : e.message);
+    toast(added ? t('group.subSavedLoadFail') : e.message);
     await loadState(false).catch(() => {});
   } finally {
     sourceBusy = false;
@@ -495,9 +497,8 @@ async function removeSource(button) {
   if (!source) return;
   const manual = source.source_id === 'manual';
   const name = button.closest('.node-group-head, .server-row')?.querySelector('.node-group-name, .node-name')?.textContent || source.name;
-  const message = manual ? '«' + source.name + '» исчезнет из списка.' :
-    '«' + name + '» и все серверы этой подписки будут удалены из приложения.';
-  if (!await confirmDisconnect(message, manual ? 'Удалить сервер?' : 'Удалить подписку?', 'Удалить')) return;
+  const message = manual ? t('group.removeServerMsg', { name: source.name }) : t('group.removeSubMsg', { name });
+  if (!await confirmDisconnect(message, manual ? t('group.removeServerTitle') : t('group.removeSubTitle'), t('common.delete'))) return;
   sourceBusy = true;
   updateSourceButtons();
   const patch = {source_edit:{remove:source.key}};
@@ -506,11 +507,11 @@ async function removeSource(button) {
       await api('/api/config', 'POST', patch);
     } catch (e) {
       if (!e.confirmNodeID) throw e;
-      if (!await confirmDisconnect(e.message, 'Отключить VPN?')) return;
+      if (!await confirmDisconnect(t('group.disconnectActiveSourceMsg'), t('group.disconnectVpnTitle'))) return;
       await api('/api/config', 'POST', patch, Object.assign({}, e.sentHeaders, {'X-Neeo-Confirm-Disconnect':e.confirmNodeID}));
     }
     cancelPing();
-    toast(manual ? 'Сервер удалён' : 'Подписка удалена');
+    toast(manual ? t('group.serverRemoved') : t('group.subRemoved'));
   } catch (e) {
     toast(e.message);
   } finally {
@@ -541,7 +542,7 @@ function closeTopModal() {
   const modal = document.querySelector('.modal-backdrop.open');
   if (!modal) return false;
   const close = {renameModal:closeRenameModal, sourceModal:closeSourceModal, addConfModal:closeAddConfigModal,
-    appsPickerModal:closeAppsPickerModal, aboutModal:closeAboutModal}[modal.id];
+    appsPickerModal:closeAppsPickerModal, aboutModal:closeAboutModal, supportAuthorModal:closeSupportAuthorModal}[modal.id];
   if (close) close();
   return !!close;
 }
@@ -572,6 +573,6 @@ async function selectNode(id) {
   await changeConnection(async () => {
     const name = appState.nodes.find(n => n.id === id)?.name || '';
     const res = await api('/api/nodes/select', 'POST', { id });
-    toast(res.status.state === 'connected' ? 'Подключено к ' + res.status.active_node_name : 'Выбран сервер: ' + name);
+    toast(res.status.state === 'connected' ? t('group.selectedConnected', { name: res.status.active_node_name }) : t('group.selectedNode', { name }));
   }, id);
 }

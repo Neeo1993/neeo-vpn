@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
 import androidx.core.service.quicksettings.TileServiceCompat
 import com.neeovpn.android.NeeoApp
+import com.neeovpn.android.core.AppStrings
 import com.neeovpn.android.core.NeeoCoreBridge
 import com.neeovpn.android.ui.MainActivity
 
@@ -68,28 +69,13 @@ class NeeoTileService : TileService() {
         val tile = qsTile ?: return
         val rt = NeeoApp.instance.runtime
         val route = rt.lastMode.ifBlank { "CONFIG" }
-        when (rt.lastState) {
-            "connected" -> {
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = "Neeo VPN"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = if (rt.lastNode.isNotBlank()) "${rt.lastNode} · $route" else route
-                }
-            }
-            "connecting", "reloading" -> {
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = "Neeo VPN"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Подключение... · $route"
-                }
-            }
-            else -> {
-                tile.state = Tile.STATE_INACTIVE
-                tile.label = "Neeo VPN"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = if (rt.lastState == "error") "Ошибка · $route" else "Отключено · $route"
-                }
-            }
+        tile.label = "Neeo VPN"
+        tile.state = when (rt.lastState) {
+            "connected", "connecting", "reloading" -> Tile.STATE_ACTIVE
+            else -> Tile.STATE_INACTIVE
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = AppStrings.tileSubtitle(this, rt.lastState, rt.lastNode, route)
         }
         tile.updateTile()
     }

@@ -27,6 +27,7 @@ func (m *Manager) serveTray(w http.ResponseWriter, _ *http.Request) {
 	m.mu.Lock()
 	cfg := map[string]any{
 		"theme":            m.cfg.Theme,
+		"language":         m.cfg.Language,
 		"minimize_to_tray": m.cfg.MinimizeToTray,
 		"active_node_name": m.cfg.ActiveNodeName,
 		"routing_mode":     m.cfg.RoutingMode,

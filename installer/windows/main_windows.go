@@ -57,8 +57,9 @@ var (
 	user32                   = syscall.NewLazyDLL("user32.dll")
 	shell32                  = syscall.NewLazyDLL("shell32.dll")
 	ole32                    = syscall.NewLazyDLL("ole32.dll")
-	procGetModuleHandleW     = kernel32.NewProc("GetModuleHandleW")
-	procLoadImageW           = user32.NewProc("LoadImageW")
+	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
+	procGetUserDefaultUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
+	procLoadImageW               = user32.NewProc("LoadImageW")
 	procSendMessageW         = user32.NewProc("SendMessageW")
 	procMessageBoxW          = user32.NewProc("MessageBoxW")
 	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
@@ -321,13 +322,18 @@ func main() {
 		_ = http.Serve(ln, mux)
 	}()
 
+	enUI := isEnglishWindowsUI()
+	winTitle := "Установка Neeo VPN " + appVersion
+	if enUI {
+		winTitle = "Install Neeo VPN " + appVersion
+	}
 	dataDir := filepath.Join(os.TempDir(), "neeo-vpn-setup-wv2")
 	wv = webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Установка Neeo VPN " + appVersion,
+			Title:  winTitle,
 			Width:  560,
 			Height: 370,
 			Center: true,
@@ -336,14 +342,26 @@ func main() {
 	if wv == nil {
 		target := defaultInstallDir()
 		if err := performInstall(target, true, true, false); err != nil {
-			showMessageBox(0, "Neeo VPN", "Ошибка установки:\n"+err.Error(), mbOK|mbIconError)
+			prefix := "Ошибка установки:\n"
+			if enUI {
+				prefix = "Installation error:\n"
+			}
+			showMessageBox(0, "Neeo VPN", prefix+err.Error(), mbOK|mbIconError)
 			return
 		}
 		if err := applyPostInstallPrefs(target, nil); err != nil {
-			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
+			prefix := "Ошибка настройки службы:\n"
+			if enUI {
+				prefix = "Service setup error:\n"
+			}
+			showMessageBox(0, "Neeo VPN", prefix+err.Error(), mbOK|mbIconError)
 			return
 		}
-		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+target, mbOK|mbIconInformation)
+		doneMsg := "Neeo VPN " + appVersion + " установлен:\n" + target
+		if enUI {
+			doneMsg = "Neeo VPN " + appVersion + " installed:\n" + target
+		}
+		showMessageBox(0, "Neeo VPN", doneMsg, mbOK|mbIconInformation)
 		return
 	}
 	defer wv.Destroy()
@@ -358,10 +376,19 @@ func main() {
 		}
 	}
 
-	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
+	uiLang := "ru"
+	if enUI {
+		uiLang = "en"
+	}
+	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;window.__NEEO_LANG__=%q;", sessionToken, uiLang))
 	wv.SetSize(560, 370, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
+}
+
+func isEnglishWindowsUI() bool {
+	langID, _, _ := procGetUserDefaultUILanguage.Call()
+	return langID != 0 && (langID&0x3ff) != 0x19
 }
 
 func validateInstallDir(raw string) (string, error) {
@@ -862,14 +889,14 @@ const installerHTML = `<!doctype html>
   <div class="head">
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
-      <h1>Установка Neeo VPN</h1>
+      <h1 id="titleHeading">Установка Neeo VPN</h1>
       <span class="ver" id="verTag">v0.8.0</span>
     </div>
   </div>
 
   <!-- Step 1: Install Options -->
   <div class="card" id="stepInstall">
-    <label class="fld-lbl" for="dirInput">Папка установки</label>
+    <label class="fld-lbl" id="dirLabel" for="dirInput">Папка установки</label>
     <div class="path-row">
       <input id="dirInput" type="text" placeholder="C:\Program Files\NeeoVPN" />
       <button class="btn sec" id="browseBtn" onclick="doBrowse()">Обзор...</button>
@@ -878,11 +905,11 @@ const installerHTML = `<!doctype html>
     <div class="opts">
       <label class="toggle">
         <input id="chkShortcut" type="checkbox" checked />
-        <span>Создать ярлык на рабочем столе</span>
+        <span id="lblShortcut">Создать ярлык на рабочем столе</span>
       </label>
       <label class="toggle">
         <input id="chkPresets" type="checkbox" checked />
-        <span>Установить пресеты для РФ</span>
+        <span id="lblPresets">Установить пресеты для РФ</span>
       </label>
     </div>
 
@@ -894,22 +921,22 @@ const installerHTML = `<!doctype html>
 
   <!-- Step 2: Post-Install Preferences before Closing -->
   <div class="card" id="stepDone" style="display:none;">
-    <div class="done-title">Установлено</div>
+    <div class="done-title" id="doneTitle">Установлено</div>
     <div class="done-path" id="donePath"></div>
     <div class="opts">
       <label class="toggle">
         <input id="chkPostAutoStart" type="checkbox" checked />
-        <span>Запускать вместе с загрузкой Windows</span>
+        <span id="lblPostAutoStart">Запускать вместе с загрузкой Windows</span>
       </label>
       <label class="toggle">
         <input id="chkPostTray" type="checkbox" checked />
-        <span>Не закрывать приложение при закрытии окна</span>
+        <span id="lblPostTray">Не закрывать приложение при закрытии окна</span>
       </label>
     </div>
   </div>
 
   <div class="foot" id="footPre">
-    <button class="btn sec" onclick="doClose()">Отмена</button>
+    <button class="btn sec" id="cancelBtn" onclick="doClose()">Отмена</button>
     <button class="btn" id="installBtn" onclick="doInstall()">Установить</button>
   </div>
   <div class="foot" id="footDone" style="display:none;">
@@ -918,6 +945,55 @@ const installerHTML = `<!doctype html>
 </div>
 
 <script>
+const LANG = (window.__NEEO_LANG__ === 'en' || (!window.__NEEO_LANG__ && !(navigator.language || '').toLowerCase().startsWith('ru'))) ? 'en' : 'ru';
+const STR = LANG === 'en' ? {
+  title: 'Install Neeo VPN',
+  dirLabel: 'Installation folder',
+  browse: 'Browse...',
+  shortcut: 'Create Desktop shortcut',
+  presets: 'Install Russia routing presets',
+  installing: 'Installing...',
+  doneTitle: 'Installed',
+  postAutoStart: 'Launch on Windows startup',
+  postTray: 'Keep running in tray when window is closed',
+  cancel: 'Cancel',
+  install: 'Install',
+  close: 'Close',
+  installErr: 'Installation failed',
+  postErr: 'Final setup failed',
+  errPrefix: 'Error: '
+} : {
+  title: 'Установка Neeo VPN',
+  dirLabel: 'Папка установки',
+  browse: 'Обзор...',
+  shortcut: 'Создать ярлык на рабочем столе',
+  presets: 'Установить пресеты для РФ',
+  installing: 'Установка...',
+  doneTitle: 'Установлено',
+  postAutoStart: 'Запускать вместе с загрузкой Windows',
+  postTray: 'Не закрывать приложение при закрытии окна',
+  cancel: 'Отмена',
+  install: 'Установить',
+  close: 'Закрыть',
+  installErr: 'Ошибка установки',
+  postErr: 'Ошибка финальной настройки',
+  errPrefix: 'Ошибка: '
+};
+document.documentElement.lang = LANG;
+document.title = STR.title;
+document.getElementById('titleHeading').textContent = STR.title;
+document.getElementById('dirLabel').textContent = STR.dirLabel;
+document.getElementById('browseBtn').textContent = STR.browse;
+document.getElementById('lblShortcut').textContent = STR.shortcut;
+document.getElementById('lblPresets').textContent = STR.presets;
+document.getElementById('statusText').textContent = STR.installing;
+document.getElementById('doneTitle').textContent = STR.doneTitle;
+document.getElementById('lblPostAutoStart').textContent = STR.postAutoStart;
+document.getElementById('lblPostTray').textContent = STR.postTray;
+document.getElementById('cancelBtn').textContent = STR.cancel;
+document.getElementById('installBtn').textContent = STR.install;
+document.getElementById('finishBtn').textContent = STR.close;
+
 let installedDir = '';
 function apiHeaders(extra) {
   return Object.assign({ 'X-Neeo-Token': window.__NEEO_TOKEN__ || '' }, extra || {});
@@ -946,7 +1022,7 @@ async function doInstall() {
   document.getElementById('browseBtn').disabled = true;
   wrap.style.display = 'block';
   st.className = 'status';
-  st.textContent = 'Установка...';
+  st.textContent = STR.installing;
   fill.style.width = '55%';
 
   try {
@@ -956,7 +1032,7 @@ async function doInstall() {
       body: JSON.stringify({ dir, shortcut, presets })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Ошибка установки');
+    if (!res.ok) throw new Error(data.error || STR.installErr);
     installedDir = data.dir;
     document.getElementById('chkPostAutoStart').checked = data.preferences.auto_start;
     document.getElementById('chkPostTray').checked = data.preferences.minimize_to_tray;
@@ -969,7 +1045,7 @@ async function doInstall() {
   } catch (e) {
     fill.style.width = '0%';
     st.className = 'status err';
-    st.textContent = 'Ошибка: ' + e.message;
+    st.textContent = STR.errPrefix + e.message;
     btn.disabled = false;
     document.getElementById('browseBtn').disabled = false;
   }
@@ -989,16 +1065,10 @@ async function doFinishAndClose() {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Ошибка финальной настройки');
+      throw new Error(data.error || STR.postErr);
     }
   } catch (e) {
     btn.disabled = false;
-    const msg = document.getElementById('errMsg');
-    if (msg) {
-      msg.textContent = e.message || 'Ошибка финальной настройки';
-      showStep('step-error');
-      return;
-    }
     await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
   }
 }

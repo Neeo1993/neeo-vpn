@@ -39,7 +39,7 @@ README описывает текущую ветку. Список изменен
   - При ошибке подключения клиент показывает этап сбоя, подсказывает, что проверить, и открывает нужный раздел логов по кнопке.
   - В отчёте для поддержки скрываются ссылки на подписки, UUID, пароли и токены. Домены, IP-адреса, имена узлов и ответы DNS остаются видимыми. Проверьте отчёт перед отправкой.
 - **Удобство и оформление**:
-  - Светлая, тёмная и системная темы оформления.
+  - Светлая, тёмная и системная темы оформления; русский и английский язык интерфейса (автоопределение по системе или выбор вручную).
   - Встроенная проверка и установка подписанных обновлений из GitHub Releases.
   - В Windows боковую панель можно свернуть до значков. Приложение запоминает выбор после перезапуска.
   - Быстрый доступ к поддержке (`@neeo_vpn_support_bot`) из бокового меню.
@@ -52,7 +52,7 @@ README описывает текущую ветку. Список изменен
 1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
 2. **Правила** — выбор набора правил маршрутизации (`.conf`), редактирование правил и параметров `[General]` на отдельном экране и управление модулями (`.sgmodule` / `.conf`).
 3. **Логи** — журналы работы прокси, DNS и ядра, активные соединения.
-4. **Настройки** — оформление, автозапуск, автоподключение, восстановление, обновления, выбор приложений для VPN, базы GeoLite2 и параметры сети. Отчёт для поддержки доступен в разделе «Логи и диагностика».
+4. **Настройки** — оформление, язык интерфейса, автозапуск, автоподключение, восстановление, обновления, выбор приложений для VPN, базы GeoLite2 и параметры сети. Отчёт для поддержки доступен в разделе «Логи и диагностика».
 
 ### Структура репозитория
 
@@ -74,6 +74,31 @@ neeo-vpn/
 Скачайте актуальный релиз из раздела [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
 - **Windows (x64)**: `neeo-vpn-setup.exe`
 - **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
+
+### Сторонние компоненты и благодарности
+
+Neeo VPN построен на базе открытых библиотек и проектов сообщества — спасибо их авторам и мейнтейнерам:
+
+- **[sing-box](https://github.com/SagerNet/sing-box)** (`sing`, `sing-tun`) — универсальное прокси-ядро, маршрутизация и TUN-стек.
+- **[Xray-core](https://github.com/XTLS/Xray-core)** — встроенный мост для `VLESS + XHTTP + ECH`.
+- **[cronet-go](https://github.com/SagerNet/cronet-go)** и **[NaiveProxy](https://github.com/klzgrad/naiveproxy)** — реализация протокола NaiveProxy поверх Chromium Cronet (`libcronet`).
+- **[Wintun](https://www.wintun.net/)** ([исходный код](https://git.zx2c4.com/wintun)) — сетевой TUN-драйвер уровня L3 для Windows.
+- **[go-webview2](https://github.com/jchv/go-webview2)** — интеграция Microsoft Edge WebView2 для клиента, установщика и деинсталлятора Windows.
+- **[maxminddb-golang](https://github.com/oschwald/maxminddb-golang)** — чтение баз GeoLite2 (`.mmdb`) для правил `GEOIP` и `IP-ASN`.
+- **[miekg/dns](https://github.com/miekg/dns)** — работа с DNS в Go.
+- **[go-winio](https://github.com/tailscale/go-winio)** — защищённый обмен между службой Windows и интерфейсом по Named Pipe.
+- **[winres](https://github.com/tc-hib/winres)** — генерация и встраивание ресурсов и иконок Windows.
+- **[P3TERX/GeoLite.mmdb](https://github.com/P3TERX/GeoLite.mmdb)** и **[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip)** — публичные базы GeoLite2 Country и GeoLite2 ASN по умолчанию.
+- **[AndroidX](https://developer.android.com/jetpack/androidx)** и иконки в стиле **[Lucide](https://lucide.dev/)** — нативная оболочка Android и графические элементы интерфейса.
+
+### Поддержать разработку
+
+Neeo VPN — бесплатный проект с открытым исходным кодом. Это абсолютно не обязательно, но если приложение оказалось полезным и вы желаете поблагодарить автора, можно поддержать разработку:
+
+| Сеть | Адрес |
+| --- | --- |
+| **USDT (TON)** | `UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem` |
+| **USDT (TRC20)** | `TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS` |
 
 ### Лицензия
 
@@ -116,7 +141,7 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
   - When a connection fails, the client shows which step failed, suggests what to check, and offers a shortcut to the relevant logs.
   - Support reports mask subscription URLs, UUIDs, passwords, and tokens. Domains, IP addresses, node names, and DNS responses remain visible. Review the report before sharing it.
 - **Usability & Appearance**:
-  - Light, dark, and system themes.
+  - Light, dark, and system themes; Russian and English UI localization (system auto-detection or manual switch).
   - Built-in signed update check and installation from GitHub Releases.
   - On Windows, collapse the sidebar to icons. The app remembers your preference after a restart.
   - Quick support link (`@neeo_vpn_support_bot`) in the sidebar.
@@ -131,7 +156,7 @@ The interface is organized into 4 main sections:
 1. **Home** — connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
 2. **Rules** — select a routing rule set (`.conf`), edit rules and `[General]` settings on a dedicated screen, and manage extra modules (`.sgmodule` / `.conf`).
 3. **Logs** — live Proxy, DNS, and Core logs and active connections.
-4. **Settings** — theme, autostart, auto-connect, recovery, updates, app selection, GeoLite2 databases, and network options. The support report is available under Logs and Diagnostics.
+4. **Settings** — theme, interface language, autostart, auto-connect, recovery, updates, app selection, GeoLite2 databases, and network options. The support report is available under Logs and Diagnostics.
 
 ### Repository Structure
 
@@ -153,6 +178,31 @@ Developer resources include [architecture](docs/requirements_and_architecture.md
 Download the latest release from [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
 - **Windows (x64)**: `neeo-vpn-setup.exe`
 - **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
+
+### Third-Party Components & Acknowledgments
+
+Neeo VPN is built on top of open-source projects and community tools — many thanks to their authors and maintainers:
+
+- **[sing-box](https://github.com/SagerNet/sing-box)** (`sing`, `sing-tun`) — universal proxy core, routing engine, and TUN stack.
+- **[Xray-core](https://github.com/XTLS/Xray-core)** — embedded bridge for `VLESS + XHTTP + ECH`.
+- **[cronet-go](https://github.com/SagerNet/cronet-go)** and **[NaiveProxy](https://github.com/klzgrad/naiveproxy)** — NaiveProxy outbound powered by Chromium Cronet (`libcronet`).
+- **[Wintun](https://www.wintun.net/)** ([source](https://git.zx2c4.com/wintun)) — Layer 3 TUN driver for Windows.
+- **[go-webview2](https://github.com/jchv/go-webview2)** — Microsoft Edge WebView2 bindings for the Windows client, installer, and uninstaller.
+- **[maxminddb-golang](https://github.com/oschwald/maxminddb-golang)** — MaxMind DB (`.mmdb`) reader for `GEOIP` and `IP-ASN` rules.
+- **[miekg/dns](https://github.com/miekg/dns)** — DNS library for Go.
+- **[go-winio](https://github.com/tailscale/go-winio)** — Named Pipe IPC between the Windows Service and desktop UI.
+- **[winres](https://github.com/tc-hib/winres)** — Windows resource and icon embedding.
+- **[P3TERX/GeoLite.mmdb](https://github.com/P3TERX/GeoLite.mmdb)** and **[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip)** — default public GeoLite2 Country and GeoLite2 ASN databases.
+- **[AndroidX](https://developer.android.com/jetpack/androidx)** and **[Lucide](https://lucide.dev/)**-style icons — native Android shell and UI iconography.
+
+### Support Development
+
+Neeo VPN is free and open-source. Donations are completely optional, but if you find the app useful and wish to thank the author, you can support development:
+
+| Network | Address |
+| --- | --- |
+| **USDT (TON)** | `UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem` |
+| **USDT (TRC20)** | `TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS` |
 
 ### License
 

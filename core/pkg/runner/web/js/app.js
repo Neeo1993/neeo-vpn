@@ -73,6 +73,7 @@ function setHostVisible(visible) {
 function startUI() {
   if (uiStarted) return;
   uiStarted = true;
+  applyStaticTranslations();
   renderLogFilterChips();
   document.addEventListener('visibilitychange', syncVisibility);
   syncVisibility();
@@ -81,6 +82,8 @@ function startUI() {
     if (foreground() && !stateBusy) loadState(false).catch(() => {});
   }, 4000);
 }
+
+applyStaticTranslations();
 
 if (!androidUI) {
   startUI();
@@ -96,6 +99,7 @@ if (!androidUI) {
       port.onmessage = null;
       androidPort = port;
       _sessionToken = message.data;
+      androidPort.postMessage('lang:' + currentLang);
       startUI();
     };
   });

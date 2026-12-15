@@ -57,6 +57,7 @@ func TestSettingsRoundTripAcrossRestart(t *testing.T) {
 	cfg.AllowInsecureTLS = true
 	cfg.ConfRefreshHours, cfg.SubRefreshHours, cfg.GeoRefreshHours, cfg.LogRetentionDays = 0, 0, 0, 0
 	cfg.Theme = "dark"
+	cfg.Language = "en"
 	cfg.CollapsedGroups = []string{"source:sub-1"}
 	cfg.SplitTunnelMode = "exclude"
 	cfg.SplitTunnelProcesses = []string{"example.exe"}

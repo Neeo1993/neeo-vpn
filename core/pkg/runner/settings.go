@@ -34,6 +34,7 @@ func defaultConfig() UserConfig {
 		SourcePolicyVersion: 1,
 		ClashAPIAddr:        "127.0.0.1:9090",
 		Theme:               "light",
+		Language:            "system",
 		RoutingMode:         string(compiler.RoutingModeProxy),
 		ConfRefreshHours:    24,
 		SubRefreshHours:     24,
@@ -134,7 +135,8 @@ type UserConfig struct {
 	SplitTunnelProcesses []string          `json:"split_tunnel_processes,omitempty"`
 	KillSwitchEnabled    bool              `json:"kill_switch_enabled"`
 	DebugMode            bool              `json:"debug_mode"`
-	Theme                string            `json:"theme"` // "light" (default), "dark", "system"
+	Theme                string            `json:"theme"`              // "light" (default), "dark", "system"
+	Language             string            `json:"language,omitempty"` // "system" (default), "ru", "en"
 	CollapsedGroups      []string          `json:"collapsed_groups,omitempty"`
 	ClashAPIAddr         string            `json:"clash_api_addr,omitempty"`
 
@@ -196,6 +198,7 @@ func (m *settingsStore) loadConfig() error {
 	if cfg.Theme == "" {
 		cfg.Theme = "light"
 	}
+	cfg.Language = normalizeLanguage(cfg.Language)
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.ProxyDNSServers = normalizeProxyDNSServers(cfg.ProxyDNSServers)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
@@ -346,6 +349,7 @@ func (m *Manager) saveConfig(ctx context.Context, cfg UserConfig, confirmedNode 
 	if cfg.Theme == "" {
 		cfg.Theme = "light"
 	}
+	cfg.Language = normalizeLanguage(cfg.Language)
 	cfg.DefaultPingMode = normalizePingMode(cfg.DefaultPingMode)
 	cfg.ProxyDNSServers = normalizeProxyDNSServers(cfg.ProxyDNSServers)
 	cfg.UpdateCheckInterval = normalizeUpdateInterval(cfg.UpdateCheckInterval)
@@ -579,6 +583,17 @@ func (m *Manager) SetCollapsedGroups(groups []string) error {
 	}
 	m.mu.Unlock()
 	return err
+}
+
+func normalizeLanguage(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "ru":
+		return "ru"
+	case "en":
+		return "en"
+	default:
+		return "system"
+	}
 }
 
 func clampInt(v, minVal, maxVal int) int {

@@ -99,6 +99,9 @@
     .toast { left: 14px; right: 14px; bottom: 72px; text-align: center; }
     .modal-backdrop { padding: 14px; }
     .modal { padding: 16px; }
+    .mobile-support-author { display: block; }
+    .donate-guide > summary { min-height: 44px; }
+    .donate-wallet-head .btn.sm { min-height: 40px; }
   }
 
   @media(max-width:440px) {

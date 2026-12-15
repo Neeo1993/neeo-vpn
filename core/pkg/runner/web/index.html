@@ -19,20 +19,20 @@
         <div class="brand-name" style="font-size:14px;">Neeo VPN</div>
         <div class="brand-meta" style="display:flex; align-items:center; gap:6px;">
           <span class="status-dot" id="mobLed"></span>
-          <span id="mobState">Отключено</span>
+          <span id="mobState" data-i18n="status.disconnected">Отключено</span>
         </div>
       </div>
     </div>
     <div class="mobile-actions">
-      <button class="btn accent sm" id="mobUpdateBtn" style="display:none;" onclick="applyUpdateFromSidebar()" aria-label="Обновить приложение" title="Доступно обновление">
+      <button class="btn accent sm" id="mobUpdateBtn" style="display:none;" onclick="applyUpdateFromSidebar()" aria-label="Обновить приложение" title="Доступно обновление" data-i18n-aria-label="sidebar.updateApp" data-i18n-title="sidebar.updateAvailable">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span id="mobUpdateLabel">Обновить</span>
+        <span id="mobUpdateLabel" data-i18n="sidebar.updateShort">Обновить</span>
       </button>
-      <button class="btn sec sm" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')" aria-label="Поддержка" title="Поддержка">
+      <button class="btn sec sm" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')" aria-label="Поддержка" title="Поддержка" data-i18n-title-aria="sidebar.support">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-        <span>Поддержка</span>
+        <span data-i18n="sidebar.support">Поддержка</span>
       </button>
-      <button class="btn ghost icon-only" onclick="openAboutModal()" aria-label="О программе" title="О программе">
+      <button class="btn ghost icon-only" onclick="openAboutModal()" aria-label="О программе" title="О программе" data-i18n-title-aria="sidebar.about">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
       </button>
     </div>
@@ -51,35 +51,39 @@
       </button>
     </div>
 
-    <nav class="nav" id="sideNav" aria-label="Основная навигация">
-      <button class="nav-item active" aria-current="page" data-nav="home" title="Главное" aria-label="Главное" onclick="go('home')">
+    <nav class="nav" id="sideNav" aria-label="Основная навигация" data-i18n-aria-label="nav.aria">
+      <button class="nav-item active" aria-current="page" data-nav="home" title="Главное" aria-label="Главное" data-i18n-title-aria="nav.home" onclick="go('home')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-        <span>Главное</span>
+        <span data-i18n="nav.home">Главное</span>
       </button>
-      <button class="nav-item" data-nav="configs" title="Правила" aria-label="Правила" onclick="go('configs')">
+      <button class="nav-item" data-nav="configs" title="Правила" aria-label="Правила" data-i18n-title-aria="nav.rules" onclick="go('configs')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
-        <span>Правила</span>
+        <span data-i18n="nav.rules">Правила</span>
         <span class="nav-count" id="cntConf">0</span>
       </button>
-      <button class="nav-item" data-nav="logs" title="Логи" aria-label="Логи" onclick="go('logs')">
+      <button class="nav-item" data-nav="logs" title="Логи" aria-label="Логи" data-i18n-title-aria="nav.logs" onclick="go('logs')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-        <span>Логи</span>
+        <span data-i18n="nav.logs">Логи</span>
         <span class="nav-count" id="cntLogs">0</span>
       </button>
-      <button class="nav-item" data-nav="settings" title="Настройки" aria-label="Настройки" onclick="go('settings')">
+      <button class="nav-item" data-nav="settings" title="Настройки" aria-label="Настройки" data-i18n-title-aria="nav.settings" onclick="go('settings')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Настройки</span>
+        <span data-i18n="nav.settings">Настройки</span>
       </button>
     </nav>
 
-    <button class="btn sec sm" id="sideUpdateBtn" title="Обновить приложение" aria-label="Обновить приложение" style="display:none; margin:0 8px 6px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="applyUpdateFromSidebar()">
-      <span id="sideUpdateLabel">Доступно обновление</span>
+    <button class="btn sec sm" id="sideUpdateBtn" title="Обновить приложение" aria-label="Обновить приложение" data-i18n-title-aria="sidebar.updateApp" style="display:none; margin:0 8px 6px; justify-content:space-between; color:var(--accent); border-color:var(--accent-border);" onclick="applyUpdateFromSidebar()">
+      <span id="sideUpdateLabel" data-i18n="sidebar.updateAvailable">Доступно обновление</span>
       <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
     </button>
 
-    <button class="sidebar-support" title="Поддержка" aria-label="Поддержка" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')">
+    <button class="sidebar-support" title="Поддержка" aria-label="Поддержка" data-i18n-title-aria="sidebar.support" onclick="openExternalURL('https://t.me/neeo_vpn_support_bot')">
       <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-      <span>Поддержка</span>
+      <span data-i18n="sidebar.support">Поддержка</span>
+    </button>
+    <button class="sidebar-support" title="Поддержать разработку" aria-label="Поддержать разработку" data-i18n-title-aria="sidebar.supportAuthor" onclick="openSupportAuthorModal()">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+      <span data-i18n="sidebar.supportAuthor">Поддержать разработку</span>
     </button>
 
     <div class="sidebar-meta">
@@ -87,16 +91,16 @@
       <div class="sidebar-meta-links">
         <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
         <span aria-hidden="true">·</span>
-        <button class="meta-link" onclick="openAboutModal()">О программе</button>
+        <button class="meta-link" data-i18n="sidebar.about" onclick="openAboutModal()">О программе</button>
       </div>
     </div>
 
     <div class="sidebar-foot" id="sideStatus">
       <div class="live-row">
         <span class="status-dot" id="sideLed"></span>
-        <span id="sideState">Отключено</span>
+        <span id="sideState" data-i18n="status.disconnected">Отключено</span>
       </div>
-      <div class="foot-sub" id="sideNode">Сервер не выбран</div>
+      <div class="foot-sub" id="sideNode" data-i18n="status.noServer">Сервер не выбран</div>
     </div>
   </aside>
 
@@ -108,16 +112,16 @@
       <div class="view-inner">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Главное</h1>
+            <h1 class="page-title" data-i18n="nav.home">Главное</h1>
           </div>
-          <button class="btn sec" id="addSourceBtn" disabled onclick="openSourceModal()" aria-label="Добавить подписку или сервер"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Добавить</button>
+          <button class="btn sec" id="addSourceBtn" disabled onclick="openSourceModal()" aria-label="Добавить подписку или сервер" data-i18n-aria-label="home.addSourceAria"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="common.add">Добавить</span></button>
         </div>
 
         <div id="errBanner" class="banner err">
           <div id="problemText" role="alert"></div>
           <div class="row">
-            <button type="button" class="btn sec" onclick="openProblemLogs()">Открыть логи</button>
-            <button type="button" class="btn ghost" onclick="dismissProblem()">Закрыть</button>
+            <button type="button" class="btn sec" data-i18n="home.openLogs" onclick="openProblemLogs()">Открыть логи</button>
+            <button type="button" class="btn ghost" data-i18n="common.close" onclick="dismissProblem()">Закрыть</button>
           </div>
         </div>
         <div id="warnBanner" class="banner warn"></div>
@@ -129,47 +133,47 @@
                 <svg class="ic ic-lg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               </div>
               <div>
-                <div class="conn-title" id="heroNode">Сервер не выбран</div>
+                <div class="conn-title" id="heroNode" data-i18n="status.noServer">Сервер не выбран</div>
                 <div class="conn-sub" id="heroMeta"></div>
                 <button class="link-btn" id="homeEditConfLink" hidden onclick="openActiveConfigEditor()"></button>
               </div>
             </div>
             <button id="powerBtn" disabled class="conn-action" onclick="toggleVPN()">
               <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-              <span id="powerLabel">Подключить</span>
+              <span id="powerLabel" data-i18n="status.connect">Подключить</span>
             </button>
           </div>
           <div class="stats-row" id="trafficStats" hidden>
-            <div class="stat-card"><div class="stat-label">Получено</div><div class="stat-val" id="mDown">0 Б</div></div>
-            <div class="stat-card"><div class="stat-label">Отправлено</div><div class="stat-val" id="mUp">0 Б</div></div>
-            <div class="stat-card"><div class="stat-label">Соединения</div><div class="stat-val" id="mConns">0</div></div>
+            <div class="stat-card"><div class="stat-label" data-i18n="home.rx">Получено</div><div class="stat-val" id="mDown">0 Б</div></div>
+            <div class="stat-card"><div class="stat-label" data-i18n="home.tx">Отправлено</div><div class="stat-val" id="mUp">0 Б</div></div>
+            <div class="stat-card"><div class="stat-label" data-i18n="home.conns">Соединения</div><div class="stat-val" id="mConns">0</div></div>
           </div>
         </div>
 
         <div class="home-controls">
           <div class="field">
-            <label for="routingMode">Маршрутизация</label>
+            <label for="routingMode" data-i18n="home.routing">Маршрутизация</label>
             <select id="routingMode" disabled onchange="setRoutingMode(this.value)">
-              <option value="proxy">Всё через VPN</option>
-              <option value="config">По правилам</option>
-              <option value="direct">Напрямую</option>
+              <option value="proxy" data-i18n="home.routing.proxy">Всё через VPN</option>
+              <option value="config" data-i18n="home.routing.config">По правилам</option>
+              <option value="direct" data-i18n="home.routing.direct">Напрямую</option>
             </select>
           </div>
           <div class="field">
-            <label for="pingMode">Проверка пинга</label>
+            <label for="pingMode" data-i18n="home.pingMode">Проверка пинга</label>
             <select id="pingMode" disabled onchange="onPingChanged()">
-              <option value="connect">Соединение</option>
-              <option value="tcp">TCP</option>
-              <option value="icmp">ICMP</option>
+              <option value="connect" data-i18n="home.ping.connect">Соединение</option>
+              <option value="tcp" data-i18n="home.ping.tcp">TCP</option>
+              <option value="icmp" data-i18n="home.ping.icmp">ICMP</option>
             </select>
           </div>
         </div>
         <div class="server-section" hidden>
           <div class="server-head">
-            <h2 class="card-title">Серверы <span class="tag num" id="cntNodes">0</span></h2>
+            <h2 class="card-title"><span data-i18n="home.servers">Серверы</span> <span class="tag num" id="cntNodes">0</span></h2>
             <div class="row">
-              <button class="btn sec square" id="homePingBtn" disabled title="Проверить пинг всех серверов" aria-label="Проверить пинг всех серверов" onclick="pingAction()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>
-              <button class="btn sec square" id="refreshSubBtn" disabled title="Обновить все подписки" aria-label="Обновить все подписки" onclick="refreshSubscriptions()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M5 9a7.5 7.5 0 0 1 13-2l2 3M19 15a7.5 7.5 0 0 1-13 2l-2-3"/></svg></button>
+              <button class="btn sec square" id="homePingBtn" disabled title="Проверить пинг всех серверов" aria-label="Проверить пинг всех серверов" data-i18n-title-aria="home.pingAll" onclick="pingAction()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></button>
+              <button class="btn sec square" id="refreshSubBtn" disabled title="Обновить все подписки" aria-label="Обновить все подписки" data-i18n-title-aria="home.refreshAllSubs" onclick="refreshSubscriptions()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M5 9a7.5 7.5 0 0 1 13-2l2 3M19 15a7.5 7.5 0 0 1-13 2l-2-3"/></svg></button>
             </div>
           </div>
           <div id="homeNodes" class="node-groups"></div>
@@ -182,21 +186,21 @@
       <div class="view-inner">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Правила</h1>
-            <div class="page-sub">Выберите набор правил маршрутизации и настройте модули</div>
+            <h1 class="page-title" data-i18n="rules.title">Правила</h1>
+            <div class="page-sub" data-i18n="rules.sub">Выберите набор правил маршрутизации и настройте модули</div>
           </div>
           <button class="btn accent" id="openAddConfBtn" onclick="openAddConfigModal()">
             <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span>Добавить набор правил</span>
+            <span data-i18n="rules.addSet">Добавить набор правил</span>
           </button>
         </div>
 
         <div class="tabs">
           <button class="tab-btn active" id="cTabProfiles" onclick="setConfigsMasterTab('profiles')">
-            <span>Наборы правил</span><span class="tab-count" id="cTabProfilesCnt">0</span>
+            <span data-i18n="rules.tabProfiles">Наборы правил</span><span class="tab-count" id="cTabProfilesCnt">0</span>
           </button>
           <button class="tab-btn" id="cTabModules" onclick="setConfigsMasterTab('modules')">
-            <span>Модули</span><span class="tab-count" id="cTabModulesCnt">0</span>
+            <span data-i18n="rules.tabModules">Модули</span><span class="tab-count" id="cTabModulesCnt">0</span>
           </button>
         </div>
 
@@ -210,12 +214,12 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Дополнительные модули</h2>
-                <div class="card-hint">Действуют для любого набора правил и сохраняются при его обновлении</div>
+                <h2 class="card-title" data-i18n="rules.extraModules">Дополнительные модули</h2>
+                <div class="card-hint" data-i18n="rules.extraModulesHint">Действуют для любого набора правил и сохраняются при его обновлении</div>
               </div>
               <div class="row">
-                <button class="btn sec sm" onclick="addModule()">Добавить модуль</button>
-                <button class="btn accent sm" onclick="saveModules()">Сохранить</button>
+                <button class="btn sec sm" data-i18n="rules.addModule" onclick="addModule()">Добавить модуль</button>
+                <button class="btn accent sm" data-i18n="common.save" onclick="saveModules()">Сохранить</button>
               </div>
             </div>
             <div id="modulesList" style="display:flex; flex-direction:column; gap:12px;"></div>
@@ -231,30 +235,30 @@
           <div class="row" style="gap:12px;">
             <button class="back-btn" onclick="closeConfigDetail()">
               <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-              <span>К наборам правил</span>
+              <span data-i18n="rules.backToSets">К наборам правил</span>
             </button>
             <div>
-              <h1 class="page-title" id="detailTitle" style="font-size:18px;">Набор правил</h1>
+              <h1 class="page-title" id="detailTitle" data-i18n="rules.setTitle" style="font-size:18px;">Набор правил</h1>
               <div class="page-sub" id="detailSubtitle"></div>
             </div>
           </div>
           <div class="row">
-            <button class="btn sec sm" id="detailMakeActiveBtn" onclick="activateEditedConfig()">Сделать активным</button>
-            <button class="btn sec sm" id="detailRefreshBtn" onclick="refreshEditedConfig()">Обновить из URL</button>
-            <button class="btn accent" id="detailSaveBtn" onclick="saveEditedConfig()">Сохранить</button>
+            <button class="btn sec sm" id="detailMakeActiveBtn" data-i18n="rules.makeActive" onclick="activateEditedConfig()">Сделать активным</button>
+            <button class="btn sec sm" id="detailRefreshBtn" data-i18n="rules.refreshFromUrl" onclick="refreshEditedConfig()">Обновить из URL</button>
+            <button class="btn accent" id="detailSaveBtn" data-i18n="common.save" onclick="saveEditedConfig()">Сохранить</button>
           </div>
         </div>
 
         <div id="routeWarnings" class="banner warn"></div>
         <div class="tabs">
           <button class="tab-btn active" id="dTabRules" onclick="setDetailTab('rules')">
-            <span>Правила и RULE-SET</span><span class="tab-count" id="dTabRulesCnt">0</span>
+            <span data-i18n="rules.tabRules">Правила и RULE-SET</span><span class="tab-count" id="dTabRulesCnt">0</span>
           </button>
           <button class="tab-btn" id="dTabGeneral" onclick="setDetailTab('general')">
-            <span>Основные параметры</span>
+            <span data-i18n="rules.tabGeneral">Основные параметры</span>
           </button>
           <button class="tab-btn" id="dTabRaw" onclick="setDetailTab('raw')">
-            <span>Текст .conf</span>
+            <span data-i18n="rules.tabRaw">Текст .conf</span>
           </button>
         </div>
 
@@ -263,13 +267,13 @@
           <div class="card">
             <div class="card-head" style="margin-bottom:12px;">
               <div>
-                <h2 class="card-title">Собственные правила и RULE-SET</h2>
+                <h2 class="card-title" data-i18n="rules.customTitle">Собственные правила и RULE-SET</h2>
               </div>
               <span class="tag mono" id="customRulesCount">0</span>
             </div>
 
             <div class="form-bar">
-              <select id="crType" onchange="updateRulePlaceholder()" aria-label="Тип правила">
+              <select id="crType" onchange="updateRulePlaceholder()" aria-label="Тип правила" data-i18n-aria-label="rules.ruleTypeAria">
                 <option value="RULE-SET">RULE-SET</option>
                 <option value="DOMAIN-SUFFIX">DOMAIN-SUFFIX</option>
                 <option value="DOMAIN">DOMAIN</option>
@@ -280,8 +284,8 @@
                 <option value="DST-PORT">DST-PORT</option>
                 <option value="PROCESS-NAME">PROCESS-NAME</option>
               </select>
-              <input id="crValue" type="text" placeholder="https://.../rules.list" aria-label="Значение правила" />
-              <select id="crPolicy" aria-label="Политика">
+              <input id="crValue" type="text" placeholder="https://.../rules.list" aria-label="Значение правила" data-i18n-aria-label="rules.ruleValueAria" />
+              <select id="crPolicy" aria-label="Политика" data-i18n-aria-label="rules.policyAria">
                 <option value="PROXY">PROXY</option>
                 <option value="DIRECT">DIRECT</option>
                 <option value="REJECT">REJECT</option>
@@ -289,19 +293,19 @@
               <label class="check-row" style="padding:0 4px;">
                 <input type="checkbox" id="crNoResolve" /> <span>no-resolve</span>
               </label>
-              <button class="btn sec" onclick="addCustomRule()">Добавить</button>
+              <button class="btn sec" data-i18n="common.add" onclick="addCustomRule()">Добавить</button>
             </div>
 
             <div class="tbl-wrap" style="margin-top:12px; min-height:84px; max-height:240px;">
               <table class="tbl">
                 <thead>
                   <tr>
-                    <th style="width:44px;">Вкл</th>
-                    <th style="width:136px;">Тип</th>
-                    <th>Значение / URL</th>
-                    <th style="width:124px;">Политика</th>
-                    <th style="width:96px;">Кэш</th>
-                    <th style="width:108px;">Действия</th>
+                    <th style="width:44px;" data-i18n="rules.colEnabled">Вкл</th>
+                    <th style="width:136px;" data-i18n="rules.colType">Тип</th>
+                    <th data-i18n="rules.colValue">Значение / URL</th>
+                    <th style="width:124px;" data-i18n="rules.colPolicy">Политика</th>
+                    <th style="width:96px;" data-i18n="rules.colCache">Кэш</th>
+                    <th style="width:108px;" data-i18n="rules.colActions">Действия</th>
                   </tr>
                 </thead>
                 <tbody id="customRulesBody"></tbody>
@@ -312,19 +316,19 @@
           <div class="card">
             <div class="card-head" style="margin-bottom:12px;">
               <div>
-                <h2 class="card-title">Правила из загруженного .conf</h2>
-                <div class="card-hint" id="baseRulesSummary">Всего правил: 0</div>
+                <h2 class="card-title" data-i18n="rules.baseRulesTitle">Правила из загруженного .conf</h2>
+                <div class="card-hint" id="baseRulesSummary" data-i18n="rules.baseRulesInit">Всего правил: 0</div>
               </div>
-              <input id="baseRulesFilter" type="search" style="width:240px;" placeholder="Поиск по правилам" oninput="renderBaseRulesTable()" />
+              <input id="baseRulesFilter" type="search" style="width:240px;" placeholder="Поиск по правилам" data-i18n-placeholder="rules.searchRules" oninput="renderBaseRulesTable()" />
             </div>
             <div class="tbl-wrap" style="min-height:140px; max-height:300px;">
               <table class="tbl">
                 <thead>
                   <tr>
-                    <th style="width:136px;">Тип</th>
-                    <th>Значение / URL</th>
-                    <th style="width:92px;">Политика</th>
-                    <th style="width:104px;">Кэш</th>
+                    <th style="width:136px;" data-i18n="rules.colType">Тип</th>
+                    <th data-i18n="rules.colValue">Значение / URL</th>
+                    <th style="width:92px;" data-i18n="rules.colPolicy">Политика</th>
+                    <th style="width:104px;" data-i18n="rules.colCache">Кэш</th>
                   </tr>
                 </thead>
                 <tbody id="confRulesBody"></tbody>
@@ -338,44 +342,44 @@
           <div class="card">
             <div class="grid-2">
               <div class="field">
-                <label for="edName">Название набора правил</label>
+                <label for="edName" data-i18n="rules.edName">Название набора правил</label>
                 <input id="edName" type="text" />
               </div>
               <div class="field">
-                <label for="edSource">Источник (URL или путь)</label>
+                <label for="edSource" data-i18n="rules.edSource">Источник (URL или путь)</label>
                 <input id="edSource" type="text" placeholder="https://.../Config.conf" />
               </div>
               <div class="field">
-                <label for="edFinal">Политика FINAL</label>
+                <label for="edFinal" data-i18n="rules.edFinal">Политика FINAL</label>
                 <select id="edFinal"><option value="DIRECT">DIRECT</option><option value="PROXY">PROXY</option><option value="REJECT">REJECT</option></select>
               </div>
               <div class="field">
-                <label for="edMtu">MTU</label>
+                <label for="edMtu" data-i18n="rules.edMtu">MTU</label>
                 <input id="edMtu" type="number" />
               </div>
               <div class="field">
-                <label for="edDns">DNS-серверы (через запятую)</label>
+                <label for="edDns" data-i18n="rules.edDns">DNS-серверы (через запятую)</label>
                 <input id="edDns" type="text" />
               </div>
               <div class="field">
-                <label for="edFbDns">Fallback DNS (через запятую)</label>
+                <label for="edFbDns" data-i18n="rules.edFbDns">Fallback DNS (через запятую)</label>
                 <input id="edFbDns" type="text" />
               </div>
               <div class="field">
-                <label for="edSkipProxy">Skip-Proxy (через запятую)</label>
+                <label for="edSkipProxy" data-i18n="rules.edSkipProxy">Skip-Proxy (через запятую)</label>
                 <input id="edSkipProxy" type="text" />
               </div>
               <div class="field">
-                <label for="edIpv6">IPv6</label>
-                <select id="edIpv6"><option value="false">Выключен</option><option value="true">Включён</option></select>
+                <label for="edIpv6" data-i18n="rules.edIpv6">IPv6</label>
+                <select id="edIpv6"><option value="false" data-i18n="rules.ipv6Off">Выключен</option><option value="true" data-i18n="rules.ipv6On">Включён</option></select>
               </div>
             </div>
             <div class="field" style="margin-top:16px;">
-              <label for="edTunExcl">TUN Excluded Routes (через запятую)</label>
+              <label for="edTunExcl" data-i18n="rules.edTunExcl">TUN Excluded Routes (через запятую)</label>
               <input id="edTunExcl" type="text" />
             </div>
             <div class="row" style="margin-top:16px; justify-content:flex-end;">
-              <button class="btn accent" onclick="applyVisualConfEdits()">Применить параметры</button>
+              <button class="btn accent" data-i18n="rules.applyParams" onclick="applyVisualConfEdits()">Применить параметры</button>
             </div>
           </div>
         </div>
@@ -385,7 +389,7 @@
           <div class="card" style="display:flex; flex-direction:column; gap:12px;">
             <textarea id="confRawEditor" style="min-height:380px;" placeholder="[General]\n...\n[Rule]\n..."></textarea>
             <div class="row" style="justify-content:flex-end;">
-              <button class="btn accent" onclick="saveRawConfText()">Сохранить текст</button>
+              <button class="btn accent" data-i18n="rules.saveText" onclick="saveRawConfText()">Сохранить текст</button>
             </div>
           </div>
         </div>
@@ -397,33 +401,33 @@
       <div class="view-inner" style="height:100%;">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Логи</h1>
-            <div class="page-sub">Маршрутизация трафика, активные соединения и DNS-запросы</div>
+            <h1 class="page-title" data-i18n="logs.title">Логи</h1>
+            <div class="page-sub" data-i18n="logs.sub">Маршрутизация трафика, активные соединения и DNS-запросы</div>
           </div>
           <div class="row">
-            <button class="btn sec sm" id="pauseBtn" onclick="togglePause()">Пауза</button>
-            <button class="btn danger sm" onclick="clearLogs()">Очистить</button>
+            <button class="btn sec sm" id="pauseBtn" data-i18n="logs.pause" onclick="togglePause()">Пауза</button>
+            <button class="btn danger sm" data-i18n="logs.clear" onclick="clearLogs()">Очистить</button>
           </div>
         </div>
 
         <div class="tabs">
           <button class="tab-btn active" id="lTabProxy" onclick="setLogTab('proxy')">
-            <span>Маршруты прокси</span><span class="tab-count" id="lCntProxy">0</span>
+            <span data-i18n="logs.tabProxy">Маршруты прокси</span><span class="tab-count" id="lCntProxy">0</span>
           </button>
           <button class="tab-btn" id="lTabConns" onclick="setLogTab('conns')">
-            <span>Соединения</span><span class="tab-count" id="lCntConns">0</span>
+            <span data-i18n="logs.tabConns">Соединения</span><span class="tab-count" id="lCntConns">0</span>
           </button>
           <button class="tab-btn" id="lTabDns" onclick="setLogTab('dns')">
-            <span>DNS</span><span class="tab-count" id="lCntDns">0</span>
+            <span data-i18n="logs.tabDns">DNS</span><span class="tab-count" id="lCntDns">0</span>
           </button>
           <button class="tab-btn" id="lTabSys" onclick="setLogTab('sys')">
-            <span>Ядро</span><span class="tab-count" id="lCntSys">0</span>
+            <span data-i18n="logs.tabSys">Ядро</span><span class="tab-count" id="lCntSys">0</span>
           </button>
         </div>
 
         <div class="filter-bar">
           <div class="row" id="logFilterChips"></div>
-          <input id="logSearch" type="search" style="width:240px; margin-left:auto;" placeholder="Поиск" oninput="renderActiveLogTab()" />
+          <input id="logSearch" type="search" style="width:240px; margin-left:auto;" placeholder="Поиск" data-i18n-placeholder="common.search" oninput="renderActiveLogTab()" />
         </div>
 
         <div class="tbl-wrap">
@@ -438,106 +442,114 @@
     <!-- VIEW 4: SETTINGS -->
     <section class="view" id="view-settings">
       <div class="view-inner">
-        <h1 class="page-title">Настройки</h1>
+        <h1 class="page-title" data-i18n="settings.title">Настройки</h1>
         <div class="banner warn" id="httpSources"></div>
         <section class="card">
-          <h2 class="card-title">Приложение</h2>
+          <h2 class="card-title" data-i18n="settings.appCard">Приложение</h2>
           <div class="setting-row">
-            <label class="setting-label" for="themeSelect">Оформление</label>
+            <label class="setting-label" for="themeSelect" data-i18n="settings.appearance">Оформление</label>
             <select id="themeSelect" onchange="onThemeChanged()">
-              <option value="system">Как в системе</option>
-              <option value="light">Светлое</option>
-              <option value="dark">Тёмное</option>
+              <option value="system" data-i18n="settings.theme.system">Как в системе</option>
+              <option value="light" data-i18n="settings.theme.light">Светлое</option>
+              <option value="dark" data-i18n="settings.theme.dark">Тёмное</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label class="setting-label" for="languageSelect" data-i18n="settings.language">Язык</label>
+            <select id="languageSelect" onchange="onLanguageChanged()">
+              <option value="system" data-i18n="settings.lang.system">Как в системе</option>
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
             </select>
           </div>
           <label class="setting-row">
-            <span class="setting-label" id="autoStartLabel">Запускать вместе с Windows</span>
+            <span class="setting-label" id="autoStartLabel" data-i18n="settings.autoStartWin">Запускать вместе с Windows</span>
             <input type="checkbox" class="switch" id="autoStart" onchange="saveConfig()">
           </label>
           <label class="setting-row">
-            <span class="setting-label">Подключаться при запуске</span>
+            <span class="setting-label" data-i18n="settings.autoConnect">Подключаться при запуске</span>
             <input type="checkbox" class="switch" id="autoConnect" onchange="saveConfig()">
           </label>
           <label class="setting-row">
-            <span class="setting-label">Автоматически восстанавливать подключение</span>
+            <span class="setting-label" data-i18n="settings.autoRecover">Автоматически восстанавливать подключение</span>
             <input type="checkbox" class="switch" id="autoRecover" onchange="saveConfig()">
           </label>
           <label class="setting-row" id="rowMinimizeToTray">
-            <span class="setting-label">Сворачивать в трей при закрытии</span>
+            <span class="setting-label" data-i18n="settings.minimizeToTray">Сворачивать в трей при закрытии</span>
             <input type="checkbox" class="switch" id="minimizeToTray" onchange="saveConfig()">
           </label>
           <div class="setting-row" id="rowAndroidBattery" style="display:none;">
-            <div class="setting-label">Работа в фоне <span class="tag" id="batteryStatusTag">Ограничено</span></div>
-            <button class="btn sec" id="batteryOptBtn" onclick="requestBatteryUnrestricted()">Разрешить</button>
+            <div class="setting-label"><span data-i18n="settings.bgWork">Работа в фоне</span> <span class="tag" id="batteryStatusTag" data-i18n="settings.batteryRestricted">Ограничено</span></div>
+            <button class="btn sec" id="batteryOptBtn" data-i18n="settings.batteryAllow" onclick="requestBatteryUnrestricted()">Разрешить</button>
           </div>
         </section>
 
         <section class="card">
-          <h2 class="card-title">Обновления</h2>
+          <h2 class="card-title" data-i18n="settings.updatesCard">Обновления</h2>
           <div class="setting-row wrap-setting">
             <div>
               <div class="setting-label">Neeo VPN <span class="tag" id="settingsVerTag">v0.8.0</span></div>
               <div class="setting-desc" id="updateStatusText"></div>
             </div>
             <div class="row">
-              <button class="btn accent" id="applyUpdateBtn" style="display:none;" onclick="applyUpdate()">Обновить</button>
-              <button class="btn sec" id="checkUpdateBtn" onclick="checkForUpdates()">Проверить</button>
+              <button class="btn accent" id="applyUpdateBtn" style="display:none;" data-i18n="sidebar.updateShort" onclick="applyUpdate()">Обновить</button>
+              <button class="btn sec" id="checkUpdateBtn" data-i18n="settings.checkUpdates" onclick="checkForUpdates()">Проверить</button>
             </div>
           </div>
           <label class="setting-row">
-            <span class="setting-label">Проверять автоматически</span>
+            <span class="setting-label" data-i18n="settings.autoCheckUpdates">Проверять автоматически</span>
             <input type="checkbox" class="switch" id="autoCheckUpdates" onchange="updateSettingsRows(); saveConfig()">
           </label>
           <div class="setting-row" id="updateIntervalRow">
-            <label class="setting-label" for="updateCheckInterval">Частота проверок</label>
+            <label class="setting-label" for="updateCheckInterval" data-i18n="settings.updateFreq">Частота проверок</label>
             <select id="updateCheckInterval" onchange="saveConfig()">
-              <option value="daily">Ежедневно</option>
-              <option value="weekly">Еженедельно</option>
-              <option value="monthly">Ежемесячно</option>
+              <option value="daily" data-i18n="settings.freq.daily">Ежедневно</option>
+              <option value="weekly" data-i18n="settings.freq.weekly">Еженедельно</option>
+              <option value="monthly" data-i18n="settings.freq.monthly">Ежемесячно</option>
             </select>
           </div>
         </section>
 
         <details class="card preferences">
-          <summary>Приложения и VPN</summary>
+          <summary data-i18n="settings.splitSummary">Приложения и VPN</summary>
           <div class="setting-row wrap-setting">
-            <label class="setting-label" for="splitMode" id="splitTitle">Использование VPN</label>
+            <label class="setting-label" for="splitMode" id="splitTitle" data-i18n="settings.splitTitleWin">Программы с VPN</label>
             <select id="splitMode" onchange="updateSettingsRows()">
-              <option value="disabled">Все приложения</option>
-              <option value="exclude">Кроме выбранных</option>
-              <option value="include">Только выбранные</option>
+              <option value="disabled" data-i18n="settings.split.disabled">Все приложения</option>
+              <option value="exclude" data-i18n="settings.split.exclude">Кроме выбранных</option>
+              <option value="include" data-i18n="settings.split.include">Только выбранные</option>
             </select>
           </div>
           <div class="setting-row wrap-setting" id="splitListRow" hidden>
             <div>
-              <label class="setting-label" id="splitProcsLabel" for="splitProcs">Имена процессов</label>
+              <label class="setting-label" id="splitProcsLabel" for="splitProcs" data-i18n="settings.splitProcsWin">Имена процессов</label>
               <div class="setting-desc" id="splitProcsDesc"></div>
-              <button class="btn sec" id="pickAppsBtn" style="display:none; margin-top:8px;" onclick="openAppsPickerModal()">Выбрать приложения</button>
+              <button class="btn sec" id="pickAppsBtn" style="display:none; margin-top:8px;" data-i18n="settings.pickApps" onclick="openAppsPickerModal()">Выбрать приложения</button>
             </div>
             <textarea id="splitProcs" rows="4" spellcheck="false"></textarea>
           </div>
-          <div class="actions"><button class="btn accent" onclick="saveConfig('split')">Применить</button></div>
+          <div class="actions"><button class="btn accent" data-i18n="common.apply" onclick="saveConfig('split')">Применить</button></div>
         </details>
 
         <details class="card preferences">
-          <summary>Обновление данных</summary>
-          <p class="setting-desc">Интервал в часах. Укажите 0 для обновления вручную.</p>
+          <summary data-i18n="settings.refreshSummary">Обновление данных</summary>
+          <p class="setting-desc" data-i18n="settings.refreshHint">Интервал в часах. Укажите 0 для обновления вручную.</p>
           <div class="setting-row">
-            <label class="setting-label" for="subRefreshHours">Подписки</label>
+            <label class="setting-label" for="subRefreshHours" data-i18n="settings.refreshSubs">Подписки</label>
             <input id="subRefreshHours" type="number" min="0" value="24" onchange="saveConfig()">
           </div>
           <div class="setting-row">
-            <label class="setting-label" for="refreshHours">Наборы правил и модули</label>
+            <label class="setting-label" for="refreshHours" data-i18n="settings.refreshRules">Наборы правил и модули</label>
             <input id="refreshHours" type="number" min="0" value="24" onchange="saveConfig()">
           </div>
           <div class="setting-row">
-            <label class="setting-label" for="geoRefreshHours">Базы GeoLite2</label>
+            <label class="setting-label" for="geoRefreshHours" data-i18n="settings.refreshGeo">Базы GeoLite2</label>
             <input id="geoRefreshHours" type="number" min="0" value="24" onchange="saveConfig()">
           </div>
         </details>
 
         <details class="card preferences" id="geoOptions">
-          <summary>Базы GeoLite2</summary>
+          <summary data-i18n="settings.geoSummary">Базы GeoLite2</summary>
           <div class="card-head">
             <div class="row">
               <span class="tag" id="countryDbPill">Country.mmdb: нет</span>
@@ -546,50 +558,63 @@
           </div>
           <div class="grid-2">
             <div class="field">
-              <label for="mmdbUrl">Country.mmdb (для GEOIP)</label>
+              <label for="mmdbUrl" data-i18n="settings.geoCountryLabel">Country.mmdb (для GEOIP)</label>
               <input id="mmdbUrl" type="text" data-default-url="{{COUNTRY_URL}}" placeholder="https://.../GeoLite2-Country.mmdb" />
             </div>
             <div class="field">
-              <label for="asnMmdbUrl">Country-asn.mmdb (для IP-ASN)</label>
-              <div id="legacyASN" class="banner warn">Этот источник содержит базу стран. Для правил IP-ASN нужна база автономных систем.
-                <button class="btn sec sm" onclick="useGeoDefaults(true)">Подставить только GeoLite2-ASN</button>
+              <label for="asnMmdbUrl" data-i18n="settings.geoAsnLabel">Country-asn.mmdb (для IP-ASN)</label>
+              <div id="legacyASN" class="banner warn"><span data-i18n="settings.geoLegacyWarn">Этот источник содержит базу стран. Для правил IP-ASN нужна база автономных систем.</span>
+                <button class="btn sec sm" data-i18n="settings.geoUseAsnOnly" onclick="useGeoDefaults(true)">Подставить только GeoLite2-ASN</button>
               </div>
               <input id="asnMmdbUrl" type="text" data-default-url="{{ASN_URL}}" oninput="updateLegacyASNWarning()" placeholder="https://.../GeoLite2-ASN.mmdb" />
             </div>
           </div>
           <div class="row" style="margin-top:16px; justify-content:flex-end; flex-wrap:wrap;">
-            <button class="btn sec" onclick="useGeoDefaults()">Вернуть стандартные адреса</button>
-            <button class="btn accent" id="geoSaveBtn" onclick="saveAndFetchGeo()">Сохранить и скачать</button>
+            <button class="btn sec" data-i18n="settings.geoRestoreDefaults" onclick="useGeoDefaults()">Вернуть стандартные адреса</button>
+            <button class="btn accent" id="geoSaveBtn" data-i18n="settings.geoSaveFetch" onclick="saveAndFetchGeo()">Сохранить и скачать</button>
           </div>
         </details>
 
         <details class="card preferences">
-          <summary>Сеть и безопасность</summary>
+          <summary data-i18n="settings.netSummary">Сеть и безопасность</summary>
           <label class="setting-row">
-            <span class="setting-label">Игнорировать ошибки TLS-сертификатов</span>
+            <span class="setting-label" data-i18n="settings.allowInsecureTls">Игнорировать ошибки TLS-сертификатов</span>
             <input type="checkbox" class="switch" id="allowInsecureTls" onchange="saveConfig()">
           </label>
           <div class="setting-row wrap-setting">
-            <label class="setting-label" for="proxyDnsServers">DNS в режиме «Всё через VPN»</label>
-            <textarea id="proxyDnsServers" rows="3" spellcheck="false" placeholder="По одному адресу на строку"></textarea>
+            <label class="setting-label" for="proxyDnsServers" data-i18n="settings.proxyDns">DNS в режиме «Всё через VPN»</label>
+            <textarea id="proxyDnsServers" rows="3" spellcheck="false" placeholder="По одному адресу на строку" data-i18n-placeholder="settings.proxyDnsPlaceholder"></textarea>
           </div>
-          <div class="actions"><button class="btn accent" onclick="saveConfig('dns')">Сохранить DNS</button></div>
+          <div class="actions"><button class="btn accent" data-i18n="settings.saveDns" onclick="saveConfig('dns')">Сохранить DNS</button></div>
         </details>
 
         <details class="card preferences">
-          <summary>Логи и диагностика</summary>
+          <summary data-i18n="settings.logsSummary">Логи и диагностика</summary>
           <div class="setting-row">
-            <label class="setting-label" for="logRetentionDays">Хранить логи, дней<span class="setting-desc">0 — не удалять</span></label>
+            <label class="setting-label" for="logRetentionDays"><span data-i18n="settings.logRetention">Хранить логи, дней</span><span class="setting-desc" data-i18n="settings.logRetentionHint">0 — не удалять</span></label>
             <input id="logRetentionDays" type="number" min="0" value="7" onchange="saveConfig()">
           </div>
           <div class="setting-row wrap-setting">
-            <div class="setting-label">Отчёт для поддержки</div>
+            <div class="setting-label" data-i18n="settings.debugReport">Отчёт для поддержки</div>
             <div class="row">
-              <button class="btn sec" onclick="copyDebugReport()">Скопировать</button>
-              <button class="btn sec" id="exportReport" onclick="downloadDebugReport()">Скачать</button>
+              <button class="btn sec" data-i18n="common.copy" onclick="copyDebugReport()">Скопировать</button>
+              <button class="btn sec" id="exportReport" data-i18n="common.download" onclick="downloadDebugReport()">Скачать</button>
             </div>
           </div>
         </details>
+
+        <section class="card mobile-support-author">
+          <div class="setting-row wrap-setting">
+            <div>
+              <div class="setting-label" data-i18n="donate.title">Поддержать разработку</div>
+              <div class="setting-desc" data-i18n="settings.supportAuthorDesc">Добровольная благодарность автору Neeo VPN</div>
+            </div>
+            <button type="button" class="btn sec" onclick="openSupportAuthorModal()">
+              <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+              <span data-i18n="settings.supportAuthorBtn">Открыть</span>
+            </button>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -599,17 +624,17 @@
 <div class="modal-backdrop" id="sourceModal" onclick="if(event.target===this)closeSourceModal()">
   <form class="modal" role="dialog" aria-modal="true" aria-labelledby="sourceTitle" onsubmit="event.preventDefault(); addSource()">
     <div class="modal-head">
-      <h2 class="modal-title" id="sourceTitle">Добавить подключение</h2>
-      <button type="button" class="btn ghost square" aria-label="Закрыть" onclick="closeSourceModal()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <h2 class="modal-title" id="sourceTitle" data-i18n="modal.addSource.title">Добавить подключение</h2>
+      <button type="button" class="btn ghost square" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeSourceModal()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="field">
-      <label for="newSource">Ссылка на подписку или сервер</label>
-      <textarea id="newSource" rows="3" placeholder="Вставьте ссылку" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="sourceError" oninput="validateSource()"></textarea>
+      <label for="newSource" data-i18n="modal.addSource.label">Ссылка на подписку или сервер</label>
+      <textarea id="newSource" rows="3" placeholder="Вставьте ссылку" data-i18n-placeholder="modal.addSource.placeholder" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="sourceError" oninput="validateSource()"></textarea>
       <div id="sourceError" role="alert"></div>
     </div>
     <div class="actions">
-      <button type="button" class="btn sec" onclick="closeSourceModal()">Отмена</button>
-      <button type="submit" class="btn accent" id="sourceSubmit" disabled>Добавить</button>
+      <button type="button" class="btn sec" data-i18n="common.cancel" onclick="closeSourceModal()">Отмена</button>
+      <button type="submit" class="btn accent" id="sourceSubmit" data-i18n="common.add" disabled>Добавить</button>
     </div>
   </form>
 </div>
@@ -617,18 +642,18 @@
 <div class="modal-backdrop" id="renameModal" onclick="if(event.target===this)closeRenameModal()">
   <form class="modal" role="dialog" aria-modal="true" aria-labelledby="renameTitle" onsubmit="event.preventDefault(); saveGroupName()">
     <div class="modal-head">
-      <h2 class="modal-title" id="renameTitle">Переименовать группу</h2>
-      <button type="button" class="btn ghost square" aria-label="Закрыть" onclick="closeRenameModal()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <h2 class="modal-title" id="renameTitle" data-i18n="modal.rename.title">Переименовать группу</h2>
+      <button type="button" class="btn ghost square" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeRenameModal()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="field">
-      <label for="groupName">Название группы</label>
+      <label for="groupName" data-i18n="modal.rename.label">Название группы</label>
       <input id="groupName" type="text" maxlength="80" autocomplete="off" aria-describedby="renameHint renameError" />
-      <div class="card-hint" id="renameHint">Оставьте поле пустым, чтобы вернуть название из подписки.</div>
+      <div class="card-hint" id="renameHint" data-i18n="modal.rename.hint">Оставьте поле пустым, чтобы вернуть название из подписки.</div>
       <div id="renameError" role="alert"></div>
     </div>
     <div class="actions">
-      <button type="button" class="btn sec" onclick="closeRenameModal()">Отмена</button>
-      <button class="btn accent" type="submit">Сохранить</button>
+      <button type="button" class="btn sec" data-i18n="common.cancel" onclick="closeRenameModal()">Отмена</button>
+      <button class="btn accent" type="submit" data-i18n="common.save">Сохранить</button>
     </div>
   </form>
 </div>
@@ -637,47 +662,47 @@
 <div class="modal-backdrop" id="addConfModal" onclick="if(event.target===this)closeAddConfigModal()">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addConfModalTitle">
     <div class="modal-head">
-      <h2 class="modal-title" id="addConfModalTitle">Добавить набор правил</h2>
-      <button class="btn ghost icon-only" aria-label="Закрыть" onclick="closeAddConfigModal()">
+      <h2 class="modal-title" id="addConfModalTitle" data-i18n="modal.addConf.title">Добавить набор правил</h2>
+      <button class="btn ghost icon-only" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeAddConfigModal()">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="field">
-      <label for="newConfName">Название (необязательно)</label>
+      <label for="newConfName" data-i18n="modal.addConf.name">Название (необязательно)</label>
       <input id="newConfName" type="text" placeholder="RU-NET" />
     </div>
     <div class="field">
-      <label for="newConfSource">URL или путь к файлу .conf (оставьте пустым, чтобы создать набор с нуля)</label>
+      <label for="newConfSource" data-i18n="modal.addConf.source">URL или путь к файлу .conf (оставьте пустым, чтобы создать набор с нуля)</label>
       <input id="newConfSource" type="text" placeholder="https://.../Config.conf" />
     </div>
     <div class="row" style="justify-content:flex-end;">
-      <button class="btn sec" onclick="closeAddConfigModal()">Отмена</button>
-      <button class="btn accent" id="addConfSubmitBtn" onclick="addNewConfig()">Создать</button>
+      <button class="btn sec" data-i18n="common.cancel" onclick="closeAddConfigModal()">Отмена</button>
+      <button class="btn accent" id="addConfSubmitBtn" data-i18n="common.create" onclick="addNewConfig()">Создать</button>
     </div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="disconnectModal">
   <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="disconnectTitle" aria-describedby="disconnectMessage">
-    <h2 class="modal-title" id="disconnectTitle">Отключить VPN и удалить сервер?</h2>
+    <h2 class="modal-title" id="disconnectTitle" data-i18n="modal.disconnect.title">Отключить VPN и удалить сервер?</h2>
     <div id="disconnectMessage"></div>
-    <select id="finalChoice" aria-label="Итоговая политика" style="display:none;">
-      <option value="">Выберите политику</option>
-      <option value="PROXY">PROXY — через прокси</option>
-      <option value="DIRECT">DIRECT — напрямую</option>
-      <option value="REJECT">REJECT — блокировать</option>
+    <select id="finalChoice" aria-label="Итоговая политика" data-i18n-aria-label="modal.final.aria" style="display:none;">
+      <option value="" data-i18n="modal.final.choose">Выберите политику</option>
+      <option value="PROXY" data-i18n="modal.final.proxy">PROXY — через прокси</option>
+      <option value="DIRECT" data-i18n="modal.final.direct">DIRECT — напрямую</option>
+      <option value="REJECT" data-i18n="modal.final.reject">REJECT — блокировать</option>
     </select>
     <div class="row" style="justify-content:flex-end;">
-      <button type="button" class="btn sec" id="disconnectCancel">Отмена</button>
-      <button class="btn accent" id="disconnectAccept">Отключить и удалить</button>
+      <button type="button" class="btn sec" id="disconnectCancel" data-i18n="common.cancel">Отмена</button>
+      <button class="btn accent" id="disconnectAccept" data-i18n="modal.disconnect.btn">Отключить и удалить</button>
     </div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="geoMigrationModal">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="geoMigrationTitle" aria-describedby="geoMigrationDesc">
-    <h2 class="modal-title" id="geoMigrationTitle">Обновление источников баз GeoLite2</h2>
-    <div id="geoMigrationDesc" style="font-size:13px; color:var(--text-2); line-height:1.5;">
+    <h2 class="modal-title" id="geoMigrationTitle" data-i18n="modal.geoMig.title">Обновление источников баз GeoLite2</h2>
+    <div id="geoMigrationDesc" data-i18n-html="modal.geoMig.desc" style="font-size:13px; color:var(--text-2); line-height:1.5;">
       В новой версии изменились источники баз по умолчанию для <strong>GeoLite2 Country</strong> и <strong>GeoLite2 ASN</strong>. Заменить текущие адреса и загрузить актуальные базы?
     </div>
     <div class="mono" style="font-size:11.5px; color:var(--muted); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:4px; word-break:break-all;">
@@ -686,8 +711,8 @@
     </div>
     <div id="geoMigrationStatus" style="display:none; font-size:12.5px; color:var(--text-2);"></div>
     <div class="row" style="justify-content:flex-end;">
-      <button type="button" class="btn sec" id="geoMigrationCancelBtn" onclick="dismissGeoMigration()">Отмена</button>
-      <button type="button" class="btn accent" id="geoMigrationApplyBtn" onclick="applyGeoMigration()">Обновить и загрузить</button>
+      <button type="button" class="btn sec" id="geoMigrationCancelBtn" data-i18n="common.cancel" onclick="dismissGeoMigration()">Отмена</button>
+      <button type="button" class="btn accent" id="geoMigrationApplyBtn" data-i18n="modal.geoMig.apply" onclick="applyGeoMigration()">Обновить и загрузить</button>
     </div>
   </div>
 </div>
@@ -696,16 +721,16 @@
 <div class="modal-backdrop" id="appsPickerModal" onclick="if(event.target===this)closeAppsPickerModal()">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="appsPickerTitle">
     <div class="modal-head">
-      <h2 class="modal-title" id="appsPickerTitle">Выбор приложений</h2>
-      <button class="btn ghost icon-only" aria-label="Закрыть" onclick="closeAppsPickerModal()">
+      <h2 class="modal-title" id="appsPickerTitle" data-i18n="modal.apps.title">Выбор приложений</h2>
+      <button class="btn ghost icon-only" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeAppsPickerModal()">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
-    <input id="appsSearchInput" type="search" placeholder="Поиск по названию или пакету..." oninput="renderAppsPickerList()" />
+    <input id="appsSearchInput" type="search" placeholder="Поиск по названию или пакету..." data-i18n-placeholder="modal.apps.search" oninput="renderAppsPickerList()" />
     <div class="apps-list" id="appsPickerList"></div>
     <div class="row" style="justify-content:flex-end;">
-      <button class="btn sec" onclick="closeAppsPickerModal()">Отмена</button>
-      <button class="btn accent" onclick="applyPickedApps()">Применить</button>
+      <button class="btn sec" data-i18n="common.cancel" onclick="closeAppsPickerModal()">Отмена</button>
+      <button class="btn accent" data-i18n="common.apply" onclick="applyPickedApps()">Применить</button>
     </div>
   </div>
 </div>
@@ -714,8 +739,8 @@
 <div class="modal-backdrop" id="aboutModal" onclick="if(event.target===this)closeAboutModal()">
   <div class="modal" style="max-width:400px;" role="dialog" aria-modal="true" aria-labelledby="aboutModalTitle">
     <div class="modal-head">
-      <h2 class="modal-title" id="aboutModalTitle">О программе</h2>
-      <button class="btn ghost icon-only" aria-label="Закрыть" onclick="closeAboutModal()">
+      <h2 class="modal-title" id="aboutModalTitle" data-i18n="modal.about.title">О программе</h2>
+      <button class="btn ghost icon-only" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeAboutModal()">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -728,16 +753,91 @@
     </div>
     <div class="about-kv">
       <div class="about-row">
-        <span class="about-k">Репозиторий</span>
+        <span class="about-k" data-i18n="modal.about.repo">Репозиторий</span>
         <button class="link-btn mono" style="font-size:12px;" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">github.com/Neeo1993/neeo-vpn</button>
       </div>
       <div class="about-row">
-        <span class="about-k">Лицензия</span>
+        <span class="about-k" data-i18n="modal.about.license">Лицензия</span>
         <button class="link-btn" style="font-size:13px;" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn/blob/main/LICENSE')">GNU GPLv2</button>
+      </div>
+      <div class="about-row">
+        <span class="about-k" data-i18n="modal.about.supportProject">Благодарность</span>
+        <button type="button" class="link-btn" style="font-size:13px;" data-i18n="donate.title" onclick="openSupportAuthorFromAbout()">Поддержать разработку</button>
       </div>
     </div>
     <div class="row" style="justify-content:flex-end;">
-      <button class="btn sec" onclick="closeAboutModal()">Закрыть</button>
+      <button class="btn sec" data-i18n="common.close" onclick="closeAboutModal()">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Support Author -->
+<div class="modal-backdrop" id="supportAuthorModal" onclick="if(event.target===this)closeSupportAuthorModal()">
+  <div class="modal donate-modal" role="dialog" aria-modal="true" aria-labelledby="supportAuthorTitle">
+    <div class="modal-head">
+      <h2 class="modal-title" id="supportAuthorTitle" data-i18n="donate.title">Поддержать разработку</h2>
+      <button type="button" class="btn ghost icon-only" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeSupportAuthorModal()">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="donate-intro" data-i18n="donate.intro">Это абсолютно не обязательно, но если вы желаете — вы можете поблагодарить автора.</p>
+    <div class="donate-wallets">
+      <div class="donate-wallet">
+        <div class="donate-wallet-head">
+          <div class="donate-wallet-label">
+            <span class="donate-wallet-name">USDT TON</span>
+            <span class="tag" data-i18n="donate.tonTag">сеть TON</span>
+          </div>
+          <button type="button" class="btn sec sm" onclick="copyWalletAddress('ton')" aria-label="Скопировать адрес USDT TON" data-i18n-aria-label="donate.copyTonAria">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span data-i18n="common.copy">Скопировать</span>
+          </button>
+        </div>
+        <div class="donate-addr mono selectable" id="donateAddrTon">UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem</div>
+      </div>
+      <div class="donate-wallet">
+        <div class="donate-wallet-head">
+          <div class="donate-wallet-label">
+            <span class="donate-wallet-name">USDT TRC20</span>
+            <span class="tag" data-i18n="donate.trc20Tag">сеть TRC20</span>
+          </div>
+          <button type="button" class="btn sec sm" onclick="copyWalletAddress('trc20')" aria-label="Скопировать адрес USDT TRC20" data-i18n-aria-label="donate.copyTrc20Aria">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span data-i18n="common.copy">Скопировать</span>
+          </button>
+        </div>
+        <div class="donate-addr mono selectable" id="donateAddrTrc20">TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS</div>
+      </div>
+    </div>
+    <div class="donate-guides">
+      <div class="donate-guides-title" data-i18n="donate.guidesTitle">Как перевести, если раньше не пользовались криптовалютой</div>
+      <details class="donate-guide">
+        <summary data-i18n="donate.tonSummary">USDT TON — через Telegram</summary>
+        <div class="donate-guide-body" data-i18n-html="donate.tonStepsHtml">
+          <ol class="donate-steps">
+            <li>Откройте Telegram, введите в поиске <code class="selectable">@wallet</code> (официальный бот «Кошелёк» с синей галочкой) и нажмите «Запустить».</li>
+            <li>Внутри Кошелька нажмите «Пополнить» → «P2P Маркет» (или «Купить»), выберите <strong>USDT</strong>, удобный банк и нужную сумму в рублях, затем оплатите по подсказкам внутри бота.</li>
+            <li>Когда USDT появятся на балансе, нажмите «Отправить» → «Внешний кошелёк».</li>
+            <li>Нажмите «Скопировать» рядом с адресом <strong>USDT TON</strong> выше, вставьте его в Telegram, проверьте, что выбрана сеть <strong>TON</strong>, введите сумму и подтвердите перевод.</li>
+          </ol>
+          <div class="donate-note">Комиссия в сети TON обычно небольшая. Убедитесь, что отправляете именно в сети TON.</div>
+        </div>
+      </details>
+      <details class="donate-guide">
+        <summary data-i18n="donate.trc20Summary">USDT TRC20 — через обменник</summary>
+        <div class="donate-guide-body" data-i18n-html="donate.trc20StepsHtml">
+          <ol class="donate-steps">
+            <li>Откройте мониторинг обменников <strong>BestChange</strong> (<code class="selectable">bestchange.ru</code>) — там собраны проверенные обменники с отзывами и курсами.</li>
+            <li>В левой колонке («Отдадите») выберите ваш банк или способ оплаты (например, СБП или карту), а в правой («Получите») — <strong>Tether TRC20 (USDT)</strong>.</li>
+            <li>Выберите обменник из верхней части списка с высоким рейтингом и подходящей минимальной суммой.</li>
+            <li>На сайте обменника укажите сумму, в поле «Кошелёк получателя» вставьте скопированный выше адрес <strong>USDT TRC20</strong> и оплатите заявку — обменник сам переведёт USDT на этот адрес.</li>
+          </ol>
+          <div class="donate-note">Обязательно выбирайте именно сеть TRC20 (адрес начинается на <code>T</code>) и сверяйте первые и последние символы адреса.</div>
+        </div>
+      </details>
+    </div>
+    <div class="row" style="justify-content:flex-end;">
+      <button type="button" class="btn sec" data-i18n="common.close" onclick="closeSupportAuthorModal()">Закрыть</button>
     </div>
   </div>
 </div>

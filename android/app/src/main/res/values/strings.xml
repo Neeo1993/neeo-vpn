@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Neeo VPN</string>
-    <string name="notif_channel_name">Подключение Neeo VPN</string>
-    <string name="notif_channel_desc">Статус активного VPN-подключения</string>
-    <string name="notif_connect">Подключить</string>
-    <string name="notif_disconnect">Отключить</string>
+    <string name="notif_channel_name">Neeo VPN connection</string>
+    <string name="notif_channel_desc">Active VPN connection status</string>
+    <string name="notif_connect">Connect</string>
+    <string name="notif_disconnect">Disconnect</string>
 </resources>

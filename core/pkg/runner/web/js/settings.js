@@ -1,5 +1,5 @@
 /* ---------- GENERAL CONFIG SAVE & VPN TOGGLE ---------- */
-function confirmDisconnect(message, title='Отключить VPN и удалить сервер?', button='Отключить и удалить', choose=false) {
+function confirmDisconnect(message, title=t('modal.disconnect.title'), button=t('modal.disconnect.btn'), choose=false) {
   const modal = document.getElementById('disconnectModal');
   const cancel = document.getElementById('disconnectCancel');
   const accept = document.getElementById('disconnectAccept');
@@ -13,7 +13,7 @@ function confirmDisconnect(message, title='Отключить VPN и удали�
   accept.disabled = choose;
   select.onchange = () => { accept.disabled = !select.value; };
   const previous = document.activeElement;
-  accept.className = button.includes('Удалить') || button.includes('удалить') ? 'btn danger' : 'btn accent';
+  accept.className = /удалить|delete/i.test(button) ? 'btn danger' : 'btn accent';
   modal.classList.add('open');
   cancel.focus();
   return new Promise(resolve => {
@@ -74,6 +74,7 @@ function collectConfig() {
   cfg.split_tunnel_mode = document.getElementById('splitMode').value;
   cfg.split_tunnel_processes = document.getElementById('splitProcs').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
   cfg.theme = document.getElementById('themeSelect').value || 'light';
+  cfg.language = document.getElementById('languageSelect').value || 'system';
   return cfg;
 }
 
@@ -81,10 +82,10 @@ async function saveConfig(section='general') {
   try {
     if (!await saveSettings(section)) return;
 
-    toast('Настройки сохранены');
+    toast(t('settings.saved'));
     await loadState(false);
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
     await loadState(true);
   }
 }
@@ -93,11 +94,11 @@ async function toggleVPN() {
   await changeConnection(async () => {
     if (appState.status.state === 'connected') {
       await api('/api/stop', 'POST');
-      toast('Отключено');
+      toast(t('status.disconnected'));
     } else {
       if (!await saveSettings()) return;
       await api('/api/start', 'POST');
-      toast('Подключено');
+      toast(t('status.connected'));
     }
   });
 }
@@ -107,15 +108,15 @@ async function copyDebugReport() {
     const res = await apiFetch('/api/debug-report');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const txt = await res.text();
-    await navigator.clipboard.writeText(txt);
-    toast('Отчёт скопирован');
-  } catch (e) { toast('Не удалось скопировать: ' + e.message); }
+    await copyText(txt);
+    toast(t('settings.reportCopied'));
+  } catch (e) { toast(t('settings.copyFail', { msg: e.message })); }
 }
 
 async function downloadDebugReport() {
   try {
     if (androidUI) {
-      if (!androidPort) throw new Error('Нет связи с ядром');
+      if (!androidPort) throw new Error(t('common.noCoreLink'));
       androidPort.postMessage('share-report');
       return;
     }
@@ -130,5 +131,5 @@ async function downloadDebugReport() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-  } catch (e) { toast('Не удалось скачать отчёт: ' + e.message); }
+  } catch (e) { toast(t('settings.downloadFail', { msg: e.message })); }
 }

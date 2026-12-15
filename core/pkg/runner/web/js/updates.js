@@ -9,19 +9,19 @@ function renderUpdateUI(upd, problem) {
   const mobLbl = document.getElementById('mobUpdateLabel');
 
   if (upd && upd.applying) {
-    statusEl.textContent = 'Загрузка и установка обновления v' + (upd.latest_version || '') + '...';
+    statusEl.textContent = t('update.installing', { ver: upd.latest_version || '' });
     applyBtn.style.display = 'inline-flex';
     applyBtn.disabled = true;
-    applyBtn.textContent = 'Обновление...';
+    applyBtn.textContent = t('update.updating');
     checkBtn.disabled = true;
     sideBtn.style.display = 'inline-flex';
     sideBtn.disabled = true;
-    sideLbl.textContent = 'Обновление...';
-    if (mobBtn) { mobBtn.style.display = 'inline-flex'; mobBtn.disabled = true; mobLbl.textContent = 'Обновление...'; }
+    sideLbl.textContent = t('update.updating');
+    if (mobBtn) { mobBtn.style.display = 'inline-flex'; mobBtn.disabled = true; mobLbl.textContent = t('update.updating'); }
     return;
   }
   applyBtn.disabled = false;
-  applyBtn.textContent = 'Обновить';
+  applyBtn.textContent = t('sidebar.updateShort');
   checkBtn.disabled = checkingUpdates;
   sideBtn.disabled = false;
   if (mobBtn) mobBtn.disabled = false;
@@ -41,14 +41,14 @@ function renderUpdateUI(upd, problem) {
     return;
   }
   if (upd.available) {
-    statusEl.textContent = 'Доступна версия v' + upd.latest_version;
+    statusEl.textContent = t('update.available', { ver: upd.latest_version });
     const hasAsset = !!upd.download_url;
     applyBtn.style.display = hasAsset ? 'inline-flex' : 'none';
-    sideLbl.textContent = 'Обновить до v' + upd.latest_version;
+    sideLbl.textContent = t('update.toVersion', { ver: upd.latest_version });
     sideBtn.style.display = hasAsset ? 'inline-flex' : 'none';
     if (mobBtn) { mobLbl.textContent = 'v' + upd.latest_version; mobBtn.style.display = hasAsset ? 'inline-flex' : 'none'; }
   } else {
-    statusEl.textContent = 'Установлена последняя версия';
+    statusEl.textContent = t('update.upToDate');
     applyBtn.style.display = 'none';
     sideBtn.style.display = 'none';
     if (mobBtn) mobBtn.style.display = 'none';
@@ -79,7 +79,7 @@ async function dismissGeoMigration() {
   } catch (e) {
     cancelBtn.disabled = false;
     applyBtn.disabled = false;
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   }
 }
 async function applyGeoMigration() {
@@ -89,18 +89,18 @@ async function applyGeoMigration() {
   cancelBtn.disabled = true;
   applyBtn.disabled = true;
   st.style.display = 'block';
-  st.textContent = 'Загрузка и проверка новых баз GeoLite2...';
+  st.textContent = t('modal.geoMig.loading');
   try {
     const res = await api('/api/geo/migration-080', 'POST', { action: 'apply' });
     if (appState) appState.geo_migration_080_prompt = false;
     closeGeoMigrationModal();
     await loadState(true, true);
-    toast(res.warnings?.length ? ('Базы обновлены. ' + res.warnings.join(' ')) : 'Базы GeoLite2 и GeoLite2 ASN обновлены');
+    toast(res.warnings?.length ? t('modal.geoMig.doneWarn', { warn: res.warnings.join(' ') }) : t('modal.geoMig.done'));
   } catch (e) {
     cancelBtn.disabled = false;
     applyBtn.disabled = false;
     st.style.display = 'block';
-    st.textContent = 'Ошибка: ' + e.message;
+    st.textContent = t('common.errorPrefix', { msg: e.message });
   }
 }
 
@@ -113,21 +113,21 @@ async function applyUpdateFromSidebar() {
 async function checkForUpdates() {
   const btn = document.getElementById('checkUpdateBtn');
   checkingUpdates = true;
-  btn.disabled = true; btn.textContent = 'Проверка...';
+  btn.disabled = true; btn.textContent = t('settings.checkingUpdates');
   try {
     const res = await api('/api/updates/check', 'POST');
     const upd = res.update || {};
     if (appState) appState.update = upd;
     renderUpdateUI(upd, res.update_problem);
-    if (upd.error) toast('Ошибка проверки обновлений');
-    else if (upd.available) toast('Доступна версия v' + upd.latest_version);
-    else toast('Установлена последняя версия');
+    if (upd.error) toast(t('update.checkError'));
+    else if (upd.available) toast(t('update.available', { ver: upd.latest_version }));
+    else toast(t('update.upToDate'));
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   } finally {
     checkingUpdates = false;
     btn.disabled = !!(appState && appState.update && appState.update.applying);
-    btn.textContent = 'Проверить';
+    btn.textContent = t('settings.checkUpdates');
   }
 }
 
@@ -140,20 +140,20 @@ async function applyUpdate() {
   const mobLbl = document.getElementById('mobUpdateLabel');
   const statusEl = document.getElementById('updateStatusText');
   btn.disabled = true;
-  btn.textContent = 'Обновление...';
+  btn.textContent = t('update.updating');
   checkBtn.disabled = true;
   if (sideBtn) { sideBtn.disabled = true; }
-  if (sideLbl) { sideLbl.textContent = 'Обновление...'; }
+  if (sideLbl) { sideLbl.textContent = t('update.updating'); }
   if (mobBtn) { mobBtn.disabled = true; }
-  if (mobLbl) { mobLbl.textContent = 'Обновление...'; }
-  statusEl.textContent = 'Загрузка и установка обновления, приложение перезапустится автоматически...';
+  if (mobLbl) { mobLbl.textContent = t('update.updating'); }
+  statusEl.textContent = t('update.autoRestart');
   try {
     await api('/api/updates/apply', 'POST');
-    toast('Обновление загружено, перезапуск...');
+    toast(t('update.downloaded'));
   } catch (e) {
-    toast('Ошибка обновления: ' + e.message);
+    toast(t('update.error', { msg: e.message }));
     btn.disabled = false;
-    btn.textContent = 'Обновить';
+    btn.textContent = t('sidebar.updateShort');
     checkBtn.disabled = checkingUpdates;
     if (sideBtn) { sideBtn.disabled = false; }
     if (mobBtn) { mobBtn.disabled = false; }
@@ -166,16 +166,16 @@ async function openExternalURL(url) {
   try {
     await api('/api/open-url', 'POST', { url });
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   }
 }
 
 function updateGeoPills(conf) {
   const cPill = document.getElementById('countryDbPill');
-  cPill.textContent = 'Country.mmdb: ' + (conf.country_mmdb_cached ? 'загружена' : 'нет');
+  cPill.textContent = 'Country.mmdb: ' + (conf.country_mmdb_cached ? t('settings.geoPillLoaded') : t('settings.geoPillMissing'));
   cPill.className = 'tag ' + (conf.country_mmdb_cached ? 'direct' : '');
 
   const aPill = document.getElementById('asnDbPill');
-  aPill.textContent = 'Country-asn.mmdb: ' + (conf.asn_mmdb_cached ? 'загружена' : 'нет');
+  aPill.textContent = 'Country-asn.mmdb: ' + (conf.asn_mmdb_cached ? t('settings.geoPillLoaded') : t('settings.geoPillMissing'));
   aPill.className = 'tag ' + (conf.asn_mmdb_cached ? 'direct' : '');
 }

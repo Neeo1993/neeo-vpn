@@ -37,12 +37,12 @@ func TestRevisionAndPartialSettings(t *testing.T) {
 	}
 	tray := call("GET", "tray", "")
 	trayCfg := tray["config"].(map[string]any)
-	if len(tray) != 2 || len(trayCfg) > 6 || trayCfg["subscription_urls"] != nil {
+	if len(tray) != 2 || len(trayCfg) > 7 || trayCfg["language"] != "system" || trayCfg["subscription_urls"] != nil {
 		t.Fatal("unexpected tray data")
 	}
-	call("POST", "config", `{"theme":"dark","auto_connect":false,"conf_refresh_hours":0,"active_config_id":"two"}`)
+	call("POST", "config", `{"theme":"dark","language":"en","auto_connect":false,"conf_refresh_hours":0,"active_config_id":"two"}`)
 	cfg := diskSettings(t, m)
-	if cfg.Theme != "dark" || cfg.AutoConnect || cfg.ConfRefreshHours != 0 || cfg.ActiveConfigID != "one" || len(cfg.ManualNodeURIs) != 2 || len(cfg.Configs) != 2 {
+	if cfg.Theme != "dark" || cfg.Language != "en" || cfg.AutoConnect || cfg.ConfRefreshHours != 0 || cfg.ActiveConfigID != "one" || len(cfg.ManualNodeURIs) != 2 || len(cfg.Configs) != 2 {
 		t.Fatal("lost unrelated settings")
 	}
 	if v := call("GET", path, ""); v["config"] == nil || v["nodes_rev"] != start["nodes_rev"] {

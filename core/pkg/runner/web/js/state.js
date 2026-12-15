@@ -30,6 +30,7 @@ async function readState(fillInputs, force) {
   const conf = appState.conf || {};
 
   applyTheme(cfg.theme || 'light');
+  if (next.config) applyLanguage(cfg.language || 'system');
   if (next.config) renderSidebar(appState.platform, !!cfg.sidebar_collapsed);
   applyPlatformUI(appState.platform || '', !!appState.battery_unrestricted);
   if (appState.version) {
@@ -75,6 +76,7 @@ async function readState(fillInputs, force) {
     document.getElementById('splitMode').value = cfg.split_tunnel_mode || 'disabled';
     document.getElementById('splitProcs').value = (cfg.split_tunnel_processes || []).join('\n');
     document.getElementById('themeSelect').value = cfg.theme || 'light';
+    document.getElementById('languageSelect').value = cfg.language || 'system';
     draftModules = (cfg.modules || []).map(m => Object.assign({}, m));
     modulesLoaded = true;
     renderModules();
@@ -86,10 +88,14 @@ async function readState(fillInputs, force) {
     renderNodes(nodes, preserveGroups ? {oldNode} : null);
   }
 
+  renderBanners(st, cfg, next.problem);
+}
+
+function renderBanners(st, cfg, problem = appState?.problem) {
   if (st.last_error) {
     if (dismissedStatusError !== st.last_error) {
       dismissedStatusError = '';
-      showProblem(problemMessage(next.problem, st.last_error), next.problem, selectedNodeID(), false);
+      showProblem(problemMessage(problem, st.last_error), problem, selectedNodeID(), false);
     }
   } else {
     dismissedStatusError = '';
@@ -97,9 +103,9 @@ async function readState(fillInputs, force) {
   }
 
   const warnEl = document.getElementById('warnBanner');
-  const warns = [...(appState.warnings || [])];
+  const warns = [...(appState?.warnings || [])];
   const pending = (cfg.configs || []).filter(c => c.pending_id);
-  pending.forEach(c => warns.push('«' + c.name + '» · FINAL ' + c.effective_final + ' → ' + c.pending_final + '. Подтвердите изменение в разделе «Правила».'));
+  pending.forEach(c => warns.push(t('warn.pendingFinal', { name: c.name, cur: c.effective_final, next: c.pending_final })));
   const current = (cfg.configs || []).find(c => c.id === cfg.active_config_id);
   const effMode = (st.state === 'connected' && st.routing_mode) ? st.routing_mode : (cfg.routing_mode || 'config');
   if (effMode === 'config') {
@@ -108,10 +114,10 @@ async function readState(fillInputs, force) {
   if (current?.result?.startsWith('Обновление не применено')) warns.push(current.result);
   const hosts = [...new Set(Object.values(cfg.http_approved || {}))];
   const http = document.getElementById('httpSources');
-  http.textContent = hosts.length ? 'Разрешена загрузка без шифрования по HTTP · ' + hosts.join(', ') : '';
+  http.textContent = hosts.length ? t('warn.httpApproved', { hosts: hosts.join(', ') }) : '';
   http.style.display = hosts.length ? 'block' : 'none';
   updateLegacyASNWarning();
-  if (cfg.asn_mmdb_url === legacyASNUrl) warns.push('В старом пресете вместо ASN загружается база стран. Обновите адреса в «Настройки» → «Базы GeoLite2».');
+  if (cfg.asn_mmdb_url === legacyASNUrl) warns.push(t('warn.legacyAsn'));
   if (warns.length) { warnEl.style.display = 'block'; warnEl.textContent = warns.join('\n'); }
   else warnEl.style.display = 'none';
 }

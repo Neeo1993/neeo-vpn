@@ -19,7 +19,7 @@ let androidPort = null;
 let _sessionToken = '';
 function getApiToken() {
   if (_sessionToken) return _sessionToken;
-  if (androidUI) throw new Error('Нет связи с ядром');
+  if (androidUI) throw new Error(t('common.noCoreLink'));
   if (typeof window.__NEEO_TOKEN__ === 'string' && window.__NEEO_TOKEN__) {
     _sessionToken = window.__NEEO_TOKEN__;
     return _sessionToken;
@@ -53,7 +53,9 @@ function problemMessage(problem, detail) {
   if (!problem) return detail;
   const text = String(detail || '');
   const safe = text.length <= 240 && !/[:][/][/]|password|token|bearer|uuid|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text);
-  return [problem.stage, safe && text, problem.hint].filter(Boolean).join(' · ');
+  const stage = (problem.code && I18N[currentLang]?.['problem.' + problem.code + '.stage']) || problem.stage;
+  const hint = (problem.code && I18N[currentLang]?.['problem.' + problem.code + '.hint']) || problem.hint;
+  return [stage, safe && text, hint].filter(Boolean).join(' · ');
 }
 
 async function api(path, method='GET', body=null, extraHeaders={}) {
@@ -71,8 +73,12 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
   if (!res.ok) {
     if (res.status === 409 && (data.http_consent || data.choose_final)) {
       const choose = !!data.choose_final;
-      const answer = await confirmDisconnect(data.error, choose ? 'Итоговая политика' : 'Незащищённое соединение', 'Продолжить', choose);
-      if (!answer) throw new Error('Действие отменено');
+      const hosts = Array.isArray(data.http_consent?.hosts) ? data.http_consent.hosts.join('\n') : '';
+      const promptMsg = choose
+        ? t('modal.final.message')
+        : (hosts ? t('modal.http.message', { hosts }) : data.error);
+      const answer = await confirmDisconnect(promptMsg, choose ? t('modal.final.title') : t('modal.http.title'), t('modal.continue'), choose);
+      if (!answer) throw new Error(t('common.actionCanceled'));
       const headers = Object.assign({}, extraHeaders);
       if (choose) headers['X-Neeo-Final'] = answer;
       else {

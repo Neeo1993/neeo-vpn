@@ -32,6 +32,7 @@ var (
 	shell32Win                   = syscall.NewLazyDLL("shell32.dll")
 	dwmapi                       = syscall.NewLazyDLL("dwmapi.dll")
 	procGetModuleHandleW         = kernel32Win.NewProc("GetModuleHandleW")
+	procGetUserDefaultUILanguage = kernel32Win.NewProc("GetUserDefaultUILanguage")
 	procCreateMutexW             = kernel32Win.NewProc("CreateMutexW")
 	procLoadImageW               = user32Win.NewProc("LoadImageW")
 	procGetSystemMetrics         = user32Win.NewProc("GetSystemMetrics")
@@ -715,12 +716,47 @@ func applyTitlebarTheme(hwnd uintptr, theme string) {
 	)
 }
 
+func isEnglishUI(lang string) bool {
+	switch normalizeLanguage(lang) {
+	case "en":
+		return true
+	case "ru":
+		return false
+	default:
+		langID, _, _ := procGetUserDefaultUILanguage.Call()
+		if langID == 0 {
+			return false
+		}
+		return (langID & 0x3ff) != 0x19 // LANG_RUSSIAN
+	}
+}
+
 func formatTrayTooltip(st engine.StatusSnapshot, cfg UserConfig, busy bool) string {
+	en := isEnglishUI(cfg.Language)
 	node := strings.TrimSpace(st.ActiveNodeName)
 	if node == "" {
 		node = strings.TrimSpace(cfg.ActiveNodeName)
 	}
 	routeLbl := ActiveRouteLabel(st, cfg)
+
+	if en {
+		switch {
+		case busy:
+			return "Neeo VPN — Switching..."
+		case st.State == engine.StateConnected:
+			if node != "" {
+				return fmt.Sprintf("Neeo VPN — Connected\n%s · %s", node, routeLbl)
+			}
+			return fmt.Sprintf("Neeo VPN — Connected (%s)", routeLbl)
+		case st.State == engine.StateError:
+			return fmt.Sprintf("Neeo VPN — Error (%s)", routeLbl)
+		default:
+			if node != "" {
+				return fmt.Sprintf("Neeo VPN — Disconnected · %s\nServer: %s", routeLbl, node)
+			}
+			return fmt.Sprintf("Neeo VPN — Disconnected · %s", routeLbl)
+		}
+	}
 
 	switch {
 	case busy:
@@ -810,10 +846,31 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 						mode = "CONFIG"
 					}
 
+					en := isEnglishUI(cfg.Language)
 					statusLabel := "Статус: Отключено"
 					toggleLabel := "Подключить VPN"
+					showLabel := "Открыть Neeo VPN"
+					aboutLabel := "О программе"
+					exitLabel := "Выход"
 					toggleFlags := uintptr(mfString)
-					if busy {
+					if en {
+						statusLabel = "Status: Disconnected"
+						toggleLabel = "Connect VPN"
+						showLabel = "Open Neeo VPN"
+						aboutLabel = "About"
+						exitLabel = "Exit"
+						if busy {
+							statusLabel = "Status: Switching..."
+							toggleLabel = "Switching..."
+							toggleFlags = mfString | mfGrayed
+						} else if st.State == engine.StateConnected {
+							statusLabel = fmt.Sprintf("Connected (%s)", mode)
+							toggleLabel = "Disconnect VPN"
+						} else if st.State == engine.StateError {
+							statusLabel = "Status: Error"
+							toggleLabel = "Retry connection"
+						}
+					} else if busy {
 						statusLabel = "Статус: Переключение..."
 						toggleLabel = "Переключение..."
 						toggleFlags = mfString | mfGrayed
@@ -828,9 +885,9 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 					menu, _, _ := procCreatePopupMenu.Call()
 					sStatus, _ := syscall.UTF16PtrFromString(statusLabel)
 					sToggle, _ := syscall.UTF16PtrFromString(toggleLabel)
-					sShow, _ := syscall.UTF16PtrFromString("Открыть Neeo VPN")
-					sAbout, _ := syscall.UTF16PtrFromString("О программе")
-					sExit, _ := syscall.UTF16PtrFromString("Выход")
+					sShow, _ := syscall.UTF16PtrFromString(showLabel)
+					sAbout, _ := syscall.UTF16PtrFromString(aboutLabel)
+					sExit, _ := syscall.UTF16PtrFromString(exitLabel)
 
 					_, _, _ = procAppendMenuW.Call(menu, mfString|mfGrayed, idTrayStatus, uintptr(unsafe.Pointer(sStatus)))
 					_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)

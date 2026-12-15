@@ -28,7 +28,9 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import com.neeovpn.android.NeeoApp
+import com.neeovpn.android.core.AppStrings
 import com.neeovpn.android.core.UiSession
+import com.neeovpn.android.service.NeeoTileService
 import com.neeovpn.android.service.NeeoVpnService
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -128,7 +130,7 @@ class MainActivity : AppCompatActivity() {
                 NeeoApp.instance.runtime.maybeAutoConnectOnLaunch()
             } catch (e: Throwable) {
                 runOnUiThread {
-                    Toast.makeText(this, "Ошибка запуска ядра: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, AppStrings.coreStartError(this, e.message), Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -189,6 +191,12 @@ class MainActivity : AppCompatActivity() {
                 when (message.data) {
                     "theme:dark" -> applySystemBarsTheme(true)
                     "theme:light" -> applySystemBarsTheme(false)
+                    "lang:ru", "lang:en" -> {
+                        AppStrings.setLanguage(applicationContext, message.data.removePrefix("lang:"))
+                        val rt = NeeoApp.instance.runtime
+                        NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
+                        NeeoTileService.requestSync(applicationContext)
+                    }
                     "share-report" -> shareDebugReport(session)
                 }
             }
@@ -264,13 +272,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     if (uiPort === requestingPort && session === NeeoApp.instance.runtime.uiSession) {
-                        startActivity(Intent.createChooser(share, "Сохранить или отправить отчёт"))
+                        startActivity(Intent.createChooser(share, AppStrings.shareReportChooser(this)))
                     }
                 }
             } catch (e: Throwable) {
                 runOnUiThread {
                     if (uiPort === requestingPort) {
-                        Toast.makeText(this, "Ошибка экспорта отчёта: ${e.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, AppStrings.shareReportError(this, e.message), Toast.LENGTH_SHORT).show()
                     }
                 }
             }

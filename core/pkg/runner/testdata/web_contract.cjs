@@ -21,21 +21,25 @@ for (const [, body] of html.matchAll(/\bon\w+="([^"]+)"/g)) {
 }
 assert.deepEqual([...refs].filter(id => !ids.has(id)), [], 'unresolved element IDs');
 assert.deepEqual([...handlers].filter(fn => !functions.has(fn)), [], 'unresolved handlers');
+assert(html.includes('UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem'), 'missing TON address');
+assert(html.includes('TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS'), 'missing TRC20 address');
 console.log(refs.size, 'IDs,', handlers.size, 'handlers');
 
 const writes = [];
 const storage = new Map();
 const home = {addEventListener(type, cb) {this[type] = cb;}};
 const elements = new Map();
+const copied = [];
 const ctx = vm.createContext({
-  assert, writes, storage, home, elements, setTimeout, clearTimeout,
+  assert, writes, storage, home, elements, copied, html, js, setTimeout, clearTimeout,
+  navigator: {language: 'ru-RU', languages: ['ru-RU'], clipboard: {writeText: async t => { copied.push(t); }}},
   localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
   document: {
     documentElement: {hasAttribute: () => true},
     getElementById(id) {
       if (id === 'homeNodes') return home;
       if (!elements.has(id)) elements.set(id, {style:{}, addEventListener() {},
-        classList:{toggle(name, on) {this[name] = on;}, add() {}, remove() {}},
+        classList:{toggle(name, on) {this[name] = on;}, add(name) {this[name] = true;}, remove(name) {this[name] = false;}, contains(name) {return !!this[name];}},
         setAttribute(name, val) {this[name] = val;}, removeAttribute(name) {delete this[name];}});
       return elements.get(id);
     },
@@ -164,4 +168,42 @@ vm.runInContext(`
   assert.deepEqual(logsData.proxy.map(e => e.seq), [2, 1]);
   mergeLogs({reset:true, cursor:'c2', seq:5, counts:{proxy:1, dns:0, system:0}, proxy:[{seq:5}], dns:[], system:[]});
   assert.deepEqual(logsData.proxy.map(e => e.seq), [5]);
+
+  // Support author modal & wallet copy flow
+  openAboutModal();
+  assert.equal(elements.get('aboutModal').classList.contains('open'), true);
+  openSupportAuthorFromAbout();
+  assert.equal(elements.get('aboutModal').classList.contains('open'), false);
+  assert.equal(elements.get('supportAuthorModal').classList.contains('open'), true);
+  document.getElementById('donateAddrTon').textContent = 'UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem';
+  document.getElementById('donateAddrTrc20').textContent = 'TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS';
+  await copyWalletAddress('ton');
+  await copyWalletAddress('trc20');
+  assert.deepEqual(copied, [
+    'UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem',
+    'TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS'
+  ]);
+  closeSupportAuthorModal();
+  assert.equal(elements.get('supportAuthorModal').classList.contains('open'), false);
+
+  // Full RU/EN localization contract
+  const ruKeys = Object.keys(I18N.ru).sort();
+  const enKeys = Object.keys(I18N.en).sort();
+  assert.deepEqual(enKeys, ruKeys, 'I18N.ru and I18N.en key mismatch');
+  for (const [, key] of html.matchAll(/\bdata-i18n(?:-(?:html|placeholder|title|aria-label|title-aria))?="([^"]+)"/g)) {
+    assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru HTML key: ' + key);
+    assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en HTML key: ' + key);
+  }
+  for (const [, key] of js.matchAll(/\bt\(['"]([a-z0-9_.]+)['"]\s*[,)]/g)) {
+    assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru JS key: ' + key);
+    assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en JS key: ' + key);
+  }
+  applyLanguage('en');
+  assert.equal(currentLang, 'en');
+  assert.equal(t('nav.home'), 'Home');
+  assert.equal(t('donate.title'), 'Support development');
+  assert(problemMessage({code:'dns', category:'dns', stage:'Разрешение адреса', hint:'x'}, '').includes('DNS resolution'));
+  applyLanguage('ru');
+  assert.equal(currentLang, 'ru');
+  assert.equal(t('nav.home'), 'Главное');
 })()`, ctx).catch(err => { console.error(err); process.exitCode = 1; });

@@ -34,8 +34,9 @@ var (
 	user32               = syscall.NewLazyDLL("user32.dll")
 	shell32              = syscall.NewLazyDLL("shell32.dll")
 	ole32                = syscall.NewLazyDLL("ole32.dll")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
-	procLoadImageW       = user32.NewProc("LoadImageW")
+	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
+	procGetUserDefaultUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
+	procLoadImageW               = user32.NewProc("LoadImageW")
 	procSendMessageW     = user32.NewProc("SendMessageW")
 	procMessageBoxW      = user32.NewProc("MessageBoxW")
 	procSHChangeNotify   = shell32.NewProc("SHChangeNotify")
@@ -180,13 +181,18 @@ func main() {
 		_ = http.Serve(ln, mux)
 	}()
 
+	enUI := isEnglishWindowsUI()
+	winTitle := "Удаление Neeo VPN"
+	if enUI {
+		winTitle = "Uninstall Neeo VPN"
+	}
 	dataDir := filepath.Join(os.TempDir(), "neeo-vpn-uninstall-wv2")
 	wv = webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Удаление Neeo VPN",
+			Title:  winTitle,
 			Width:  520,
 			Height: 330,
 			Center: true,
@@ -208,22 +214,41 @@ func main() {
 		}
 	}
 
-	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;", sessionToken))
+	uiLang := "ru"
+	if enUI {
+		uiLang = "en"
+	}
+	wv.Init(fmt.Sprintf("window.__NEEO_TOKEN__=%q;window.__NEEO_LANG__=%q;", sessionToken, uiLang))
 	wv.SetSize(520, 330, webview2.HintFixed)
 	wv.Navigate("http://" + ln.Addr().String())
 	wv.Run()
 }
 
+func isEnglishWindowsUI() bool {
+	langID, _, _ := procGetUserDefaultUILanguage.Call()
+	return langID != 0 && (langID&0x3ff) != 0x19
+}
+
 func runFallbackDialog(installDir, exePath string) {
+	en := isEnglishWindowsUI()
+	title := "Удаление Neeo VPN"
 	msg := fmt.Sprintf("Удалить Neeo VPN из папки:\n%s?", installDir)
-	if showMessageBox(0, "Удаление Neeo VPN", msg, mbYesNo|mbIconQuestion) != idYes {
+	errPrefix := "Ошибка удаления:\n"
+	doneMsg := "Neeo VPN удалён."
+	if en {
+		title = "Uninstall Neeo VPN"
+		msg = fmt.Sprintf("Uninstall Neeo VPN from:\n%s?", installDir)
+		errPrefix = "Uninstall error:\n"
+		doneMsg = "Neeo VPN has been uninstalled."
+	}
+	if showMessageBox(0, title, msg, mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
 	if err := performUninstall(installDir, exePath, false); err != nil {
-		showMessageBox(0, "Удаление Neeo VPN", "Ошибка удаления:\n"+err.Error(), mbOK|mbIconError)
+		showMessageBox(0, title, errPrefix+err.Error(), mbOK|mbIconError)
 		return
 	}
-	showMessageBox(0, "Удаление Neeo VPN", "Neeo VPN удалён.", mbOK|mbIconInformation)
+	showMessageBox(0, title, doneMsg, mbOK|mbIconInformation)
 }
 
 func performUninstall(installDir, selfExe string, removeData bool) error {
@@ -392,27 +417,57 @@ const uninstallerHTML = `<!doctype html>
 <div class="wrap">
   <div class="head">
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
-    <h1>Удаление Neeo VPN</h1>
+    <h1 id="titleHeading">Удаление Neeo VPN</h1>
   </div>
 
   <div class="card">
     <div class="path" id="dirPath">...</div>
     <label class="toggle">
       <input id="chkData" type="checkbox" />
-      <span>Удалить настройки, подписки, наборы правил и кэш (data)</span>
+      <span id="lblData">Удалить настройки, подписки, наборы правил и кэш (data)</span>
     </label>
     <div class="status" id="st"></div>
   </div>
 
   <div class="foot" id="footPre">
-    <button class="btn sec" onclick="doClose()">Отмена</button>
+    <button class="btn sec" id="cancelBtn" onclick="doClose()">Отмена</button>
     <button class="btn danger" id="delBtn" onclick="doUninstall()">Удалить</button>
   </div>
   <div class="foot" id="footDone" style="display:none;">
-    <button class="btn accent" onclick="doClose()">Закрыть</button>
+    <button class="btn accent" id="closeBtn" onclick="doClose()">Закрыть</button>
   </div>
 </div>
 <script>
+const LANG = (window.__NEEO_LANG__ === 'en' || (!window.__NEEO_LANG__ && !(navigator.language || '').toLowerCase().startsWith('ru'))) ? 'en' : 'ru';
+const STR = LANG === 'en' ? {
+  title: 'Uninstall Neeo VPN',
+  removeData: 'Delete settings, subscriptions, rule sets, and cache (data)',
+  cancel: 'Cancel',
+  del: 'Uninstall',
+  close: 'Close',
+  busy: 'Uninstalling...',
+  done: 'Uninstalled',
+  err: 'Uninstall failed',
+  errPrefix: 'Error: '
+} : {
+  title: 'Удаление Neeo VPN',
+  removeData: 'Удалить настройки, подписки, наборы правил и кэш (data)',
+  cancel: 'Отмена',
+  del: 'Удалить',
+  close: 'Закрыть',
+  busy: 'Удаление...',
+  done: 'Удалено',
+  err: 'Ошибка удаления',
+  errPrefix: 'Ошибка: '
+};
+document.documentElement.lang = LANG;
+document.title = STR.title;
+document.getElementById('titleHeading').textContent = STR.title;
+document.getElementById('lblData').textContent = STR.removeData;
+document.getElementById('cancelBtn').textContent = STR.cancel;
+document.getElementById('delBtn').textContent = STR.del;
+document.getElementById('closeBtn').textContent = STR.close;
+
 function apiHeaders(extra) {
   return Object.assign({ 'X-Neeo-Token': window.__NEEO_TOKEN__ || '' }, extra || {});
 }
@@ -425,7 +480,7 @@ async function doUninstall() {
   const removeData = document.getElementById('chkData').checked;
   btn.disabled = true;
   st.className = 'status busy';
-  st.textContent = 'Удаление...';
+  st.textContent = STR.busy;
   try {
     const res = await fetch('/api/uninstall', {
       method: 'POST',
@@ -433,14 +488,14 @@ async function doUninstall() {
       body: JSON.stringify({ remove_data: removeData })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Ошибка удаления');
+    if (!res.ok) throw new Error(data.error || STR.err);
     st.className = 'status ok';
-    st.textContent = 'Удалено';
+    st.textContent = STR.done;
     document.getElementById('footPre').style.display = 'none';
     document.getElementById('footDone').style.display = 'flex';
   } catch (e) {
     st.className = 'status err';
-    st.textContent = 'Ошибка: ' + e.message;
+    st.textContent = STR.errPrefix + e.message;
     btn.disabled = false;
   }
 }

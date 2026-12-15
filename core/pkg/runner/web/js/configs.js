@@ -36,7 +36,7 @@ function renderConfigsList(cfg) {
     });
   }
   if (!list.length) {
-    el.innerHTML = '<div class="empty">Пока нет наборов правил. Нажмите «Добавить набор правил», чтобы загрузить файл .conf по ссылке или создать набор с нуля.</div>';
+    el.innerHTML = '<div class="empty">' + esc(t('rules.emptyList')) + '</div>';
     return;
   }
   el.innerHTML = list.map(c => {
@@ -44,40 +44,40 @@ function renderConfigsList(cfg) {
     const crCount = appState.rule_counts?.[c.id] || 0;
     const safeId = esc(c.id);
     function decision(action, token, text) {
-      return '<button class="btn sm ' + (action === 'apply' ? 'accent' : 'sec') + '" data-cfg-action="' + action + '" data-cfg-id="' + safeId + '" data-token="' + esc(token) + '">' + text + '</button>';
+      return '<button class="btn sm ' + (action === 'apply' ? 'accent' : 'sec') + '" data-cfg-action="' + action + '" data-cfg-id="' + safeId + '" data-token="' + esc(token) + '">' + esc(text) + '</button>';
     }
     const actions = c.pending_id
-      ? decision('keep', c.pending_id, 'Оставить текущую') + decision('apply', c.pending_id, 'Применить новую')
-      : (c.can_restore ? decision('restore', c.revision, 'Вернуть предыдущую версию') : '');
+      ? decision('keep', c.pending_id, t('rules.keepCurrent')) + decision('apply', c.pending_id, t('rules.applyNew'))
+      : (c.can_restore ? decision('restore', c.revision, t('rules.restorePrev')) : '');
     const report = (c.result || c.effective_final || actions)
       ? '<div class="route-result">' + (c.effective_final ? 'FINAL ' + esc(c.effective_final) + ' · ' : '')
         + esc([c.last_attempt, c.result].filter(Boolean).join(' · '))
-        + (c.pending_id ? '<div>Для остального трафика предлагается FINAL ' + esc(c.pending_final) + '</div>' : '')
+        + (c.pending_id ? '<div>' + esc(t('rules.pendingFinalPrompt', { final: c.pending_final })) + '</div>' : '')
         + (actions ? '<div class="row">' + actions + '</div>' : '') + '</div>' : '';
     return '<div class="list-row ' + (isAct ? 'selected' : '') + '">'
       + '<span class="radio-dot ' + (isAct ? 'on' : '') + '" style="cursor:pointer;" data-cfg-action="select" data-cfg-id="' + safeId + '"></span>'
       + '<div class="list-main" style="cursor:pointer;" data-cfg-action="select" data-cfg-id="' + safeId + '">'
       + '<div class="list-title">'
       + '<span>' + esc(c.name) + '</span>'
-      + (isAct ? '<span class="tag proxy">Активный</span>' : '')
-      + (crCount > 0 ? '<span class="tag direct">+' + crCount + ' правил</span>' : '')
+      + (isAct ? '<span class="tag proxy">' + esc(t('rules.activeTag')) + '</span>' : '')
+      + (crCount > 0 ? '<span class="tag direct">' + esc(t('rules.plusRules', { count: crCount })) + '</span>' : '')
       + '</div>'
-      + '<div class="list-meta">' + esc(c.source || 'Локальный набор правил') + (c.last_updated ? (' · обновлён ' + esc(c.last_updated)) : '') + '</div>'
+      + '<div class="list-meta">' + esc(c.source || t('rules.localSet')) + (c.last_updated ? esc(t('rules.updatedAt', { date: c.last_updated })) : '') + '</div>'
       + '</div>'
       + '<div class="row">'
-      + '<button class="btn sec sm" data-cfg-action="detail" data-cfg-id="' + safeId + '">Настроить</button>'
-      + '<button class="btn ghost sm icon-only" title="Обновить набор правил и зависимости" aria-label="Обновить" data-cfg-action="refresh" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>'
-      + '<button class="btn ghost sm icon-only" title="Удалить набор правил" aria-label="Удалить" data-cfg-action="delete" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
+      + '<button class="btn sec sm" data-cfg-action="detail" data-cfg-id="' + safeId + '">' + esc(t('rules.configure')) + '</button>'
+      + '<button class="btn ghost sm icon-only" title="' + esc(t('rules.refreshSetTitle')) + '" aria-label="' + esc(t('common.refresh')) + '" data-cfg-action="refresh" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" title="' + esc(t('rules.deleteSetTitle')) + '" aria-label="' + esc(t('common.delete')) + '" data-cfg-action="delete" data-cfg-id="' + safeId + '"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>'
       + '</div></div>' + report;
   }).join('');
 }
 
 async function decideConfig(id, action, token) {
-  if (action === 'restore' && !await confirmDisconnect('Текущие правила и связанные списки будут заменены предыдущей версией.', 'Восстановить набор правил?', 'Восстановить')) return;
+  if (action === 'restore' && !await confirmDisconnect(t('rules.restoreConfirmMsg'), t('rules.restoreConfirmTitle'), t('rules.restoreConfirmBtn'))) return;
   try {
     const res = await api('/api/configs/decision', 'POST', { id, action, token });
     if (editingConf?.id === id && action !== 'keep') renderConfigDetail(res.conf);
-    toast(action === 'keep' ? 'Оставлена текущая версия' : 'Версия применена');
+    toast(action === 'keep' ? t('rules.keptCurrent') : t('rules.versionApplied'));
   } catch (e) { toast(e.message); }
   finally { await loadState(false); }
 }
@@ -95,7 +95,7 @@ async function openConfigDetail(id, returnTo='configs') {
     renderConfigDetail(insp);
     setDetailTab('rules');
     go('config-detail');
-  } catch (e) { toast('Ошибка: ' + e.message); }
+  } catch (e) { toast(t('common.errorPrefix', { msg: e.message })); }
 }
 
 function closeConfigDetail() {
@@ -110,10 +110,10 @@ function renderConfigDetail(conf) {
   editingCustomRules = (conf.custom_rules || []).map(r => Object.assign({}, r));
 
   const isActive = selectedProfileID() === conf.id;
-  document.getElementById('detailTitle').textContent = conf.name || 'Набор правил';
-  document.getElementById('detailSubtitle').textContent = (conf.source || 'Локальный набор правил') + (conf.last_updated ? (' · обновлён ' + conf.last_updated) : '');
+  document.getElementById('detailTitle').textContent = conf.name || t('rules.setTitle');
+  document.getElementById('detailSubtitle').textContent = (conf.source || t('rules.localSet')) + (conf.last_updated ? t('rules.updatedAt', { date: conf.last_updated }) : '');
   document.getElementById('detailMakeActiveBtn').style.display = isActive ? 'none' : 'inline-flex';
-  document.getElementById('detailRefreshBtn').textContent = conf.source ? 'Обновить из URL' : 'Обновить зависимости';
+  document.getElementById('detailRefreshBtn').textContent = conf.source ? t('rules.refreshFromUrl') : t('rules.refreshDeps');
 
   document.getElementById('edName').value = conf.name || '';
   document.getElementById('edSource').value = conf.source || '';
@@ -148,27 +148,27 @@ async function addNewConfig() {
   const name = document.getElementById('newConfName').value.trim();
   const source = document.getElementById('newConfSource').value.trim();
   const btn = document.getElementById('addConfSubmitBtn');
-  btn.disabled = true; btn.textContent = source ? 'Загружаю...' : 'Создаю...';
+  btn.disabled = true; btn.textContent = source ? t('rules.loading') : t('rules.creating');
   try {
     const res = await api('/api/configs/add', 'POST', { name, source });
     closeAddConfigModal();
     await loadState(false);
-    toast('Набор правил «' + res.profile.name + '» добавлен');
+    toast(t('rules.setAdded', { name: res.profile.name }));
     renderConfigDetail(res.conf);
     setDetailTab('rules');
     previousNavBeforeDetail = 'configs';
     go('config-detail');
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   } finally {
-    btn.disabled = false; btn.textContent = 'Создать';
+    btn.disabled = false; btn.textContent = t('common.create');
   }
 }
 
 async function selectConfigProfile(id) {
   await changeConnection(async () => {
     await api('/api/configs/select', 'POST', { id });
-    toast('Активный набор правил изменён');
+    toast(t('rules.activeChanged'));
     if (editingConf && editingConf.id === id) {
       document.getElementById('detailMakeActiveBtn').style.display = 'none';
     }
@@ -181,14 +181,14 @@ async function activateEditedConfig() {
 }
 
 async function refreshConfigProfile(id) {
-  toast('Обновляю набор правил и RULE-SET...');
+  toast(t('rules.refreshingSet'));
   try {
     const res = await api('/api/configs/refresh', 'POST', { id });
     if (editingConf && editingConf.id === id) renderConfigDetail(res.conf);
     await loadState(false);
     const c = appState.config.configs.find(c => c.id === id);
-    toast(c?.pending_id ? 'Изменилась политика FINAL. Подтвердите её в разделе «Правила»' : 'Набор правил обновлён');
-  } catch (e) { toast('Ошибка обновления: ' + e.message); }
+    toast(c?.pending_id ? t('rules.finalChangedToast') : t('rules.setUpdated'));
+  } catch (e) { toast(t('rules.refreshError', { msg: e.message })); }
 }
 
 async function refreshEditedConfig() {
@@ -199,9 +199,9 @@ async function refreshEditedConfig() {
 async function deleteConfigProfile(id) {
   try {
     await api('/api/configs/delete', 'POST', { id });
-    toast('Набор правил удалён');
+    toast(t('rules.setDeleted'));
     await loadState(false);
-  } catch (e) { toast('Ошибка: ' + e.message); }
+  } catch (e) { toast(t('common.errorPrefix', { msg: e.message })); }
 }
 
 function updateRulePlaceholder() {
@@ -226,9 +226,9 @@ function addCustomRule() {
   const value = document.getElementById('crValue').value.trim();
   const policy = document.getElementById('crPolicy').value;
   const noResolve = document.getElementById('crNoResolve').checked;
-  if (!value) { toast('Укажите значение или URL'); return; }
+  if (!value) { toast(t('rules.enterValue')); return; }
   if (type === 'DST-PORT' && (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 65535)) {
-    toast('Укажите номер порта от 1 до 65535');
+    toast(t('rules.invalidPort'));
     return;
   }
   editingCustomRules.push({
@@ -247,7 +247,7 @@ function renderCustomRulesTable() {
 
   const body = document.getElementById('customRulesBody');
   if (!editingCustomRules.length) {
-    body.innerHTML = '<tr><td colspan="6" class="empty">Своих правил и RULE-SET пока нет</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" class="empty">' + esc(t('rules.noCustomRules')) + '</td></tr>';
     return;
   }
   const rsMap = {};
@@ -259,7 +259,7 @@ function renderCustomRulesTable() {
       const info = rsMap[r.value];
       cacheCell = info && info.cached
         ? '<span class="tag direct mono">' + fmtBytes(info.size_bytes) + '</span>'
-        : '<span class="tag warn">сохраните</span>';
+        : '<span class="tag warn">' + esc(t('rules.saveToFetch')) + '</span>';
     }
     return '<tr>'
       + '<td><input type="checkbox" style="width:15px; height:15px; accent-color:var(--accent);" ' + (r.enabled ? 'checked' : '') + ' onchange="editingCustomRules[' + i + '].enabled=this.checked" /></td>'
@@ -272,9 +272,9 @@ function renderCustomRulesTable() {
       + '</select></td>'
       + '<td>' + cacheCell + '</td>'
       + '<td><div class="row" style="gap:4px;">'
-      + '<button class="btn ghost sm icon-only" aria-label="Выше" onclick="moveCustomRule(' + i + ',-1)"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg></button>'
-      + '<button class="btn ghost sm icon-only" aria-label="Ниже" onclick="moveCustomRule(' + i + ',1)"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg></button>'
-      + '<button class="btn ghost sm icon-only" aria-label="Удалить" onclick="delCustomRule(' + i + ')"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" aria-label="' + esc(t('rules.moveUp')) + '" onclick="moveCustomRule(' + i + ',-1)"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" aria-label="' + esc(t('rules.moveDown')) + '" onclick="moveCustomRule(' + i + ',1)"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg></button>'
+      + '<button class="btn ghost sm icon-only" aria-label="' + esc(t('common.delete')) + '" onclick="delCustomRule(' + i + ')"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
       + '</div></td></tr>';
   }).join('');
 }
@@ -296,7 +296,7 @@ function delCustomRule(i) {
 function renderBaseRulesTable() {
   const rules = (editingConf && editingConf.parsed && editingConf.parsed.rules) || [];
   const rsList = (editingConf && editingConf.rule_sets) || [];
-  document.getElementById('baseRulesSummary').textContent = 'Правил: ' + rules.length + ' · RULE-SET: ' + rsList.length;
+  document.getElementById('baseRulesSummary').textContent = t('rules.baseRulesSummary', { rules: rules.length, sets: rsList.length });
 
   const q = (document.getElementById('baseRulesFilter').value || '').toLowerCase();
   const rsMap = {};
@@ -309,11 +309,11 @@ function renderBaseRulesTable() {
       const info = rsMap[r.value];
       cacheCell = info && info.cached
         ? '<span class="tag direct mono">' + fmtBytes(info.size_bytes) + '</span>'
-        : '<span class="tag err">не загружен</span>';
+        : '<span class="tag err">' + esc(t('rules.notLoaded')) + '</span>';
     }
     const pCls = r.policy === 'DIRECT' ? 'direct' : (r.policy === 'REJECT' ? 'reject' : 'proxy');
     return '<tr><td class="mono">' + esc(r.type) + '</td><td class="wrap selectable mono">' + esc(r.value) + '</td><td><span class="tag ' + pCls + '">' + esc(r.policy) + '</span></td><td>' + cacheCell + '</td></tr>';
-  }).join('') : '<tr><td colspan="4" class="empty">Правила не найдены</td></tr>';
+  }).join('') : '<tr><td colspan="4" class="empty">' + esc(t('rules.noRulesFound')) + '</td></tr>';
 }
 
 function buildRawFromGeneralFields() {
@@ -370,7 +370,7 @@ function buildRawFromGeneralFields() {
 async function saveEditedConfig(overrideRaw) {
   if (!editingConf) return;
   const btn = document.getElementById('detailSaveBtn');
-  btn.disabled = true; btn.textContent = 'Сохраняю...';
+  btn.disabled = true; btn.textContent = t('rules.saving');
   try {
     let rawToSave = overrideRaw;
     if (rawToSave === undefined) {
@@ -393,12 +393,12 @@ async function saveEditedConfig(overrideRaw) {
     };
     const res = await api('/api/configs/update', 'POST', payload);
     renderConfigDetail(res.conf);
-    toast('Изменения сохранены');
+    toast(t('rules.changesSaved'));
     await loadState(false);
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   } finally {
-    btn.disabled = false; btn.textContent = 'Сохранить';
+    btn.disabled = false; btn.textContent = t('common.save');
   }
 }
 
@@ -424,19 +424,19 @@ function useGeoDefaults(asnOnly = false) {
   if (!asnOnly) country.value = country.dataset.defaultUrl;
   asn.value = asn.dataset.defaultUrl;
   updateLegacyASNWarning();
-  toast('Нажмите «Сохранить и скачать» для применения');
+  toast(t('settings.geoClickSave'));
 }
 
 async function saveAndFetchGeo() {
   const btn = document.getElementById('geoSaveBtn');
-  btn.disabled = true; btn.textContent = 'Загружаю...';
+  btn.disabled = true; btn.textContent = t('rules.loading');
   try {
     const res = await api('/api/geo/refresh', 'POST', {
       country:document.getElementById('mmdbUrl').value.trim(), asn:document.getElementById('asnMmdbUrl').value.trim()
     });
     if (res.conf) updateGeoPills(res.conf);
-    toast(res.warnings?.length ? ('Проверка баз. ' + res.warnings.join(' ')) : 'Базы GeoLite2 проверены');
+    toast(res.warnings?.length ? t('settings.geoCheckedWarn', { warn: res.warnings.join(' ') }) : t('settings.geoCheckedOk'));
     await loadState(false);
-  } catch (e) { toast('Ошибка: ' + e.message); }
-  finally { btn.disabled = false; btn.textContent = 'Сохранить и скачать'; }
+  } catch (e) { toast(t('common.errorPrefix', { msg: e.message })); }
+  finally { btn.disabled = false; btn.textContent = t('settings.geoSaveFetch'); }
 }

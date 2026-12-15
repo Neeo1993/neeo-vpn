@@ -24,6 +24,7 @@ type settingsPatch struct {
 	SplitTunnelProcesses *[]string   `json:"split_tunnel_processes,omitempty"`
 	KillSwitchEnabled    *bool       `json:"kill_switch_enabled"`
 	Theme                *string     `json:"theme"`
+	Language             *string     `json:"language,omitempty"`
 	CollapsedGroups      *[]string   `json:"collapsed_groups,omitempty"`
 	ClashAPIAddr         *string     `json:"clash_api_addr,omitempty"`
 }
@@ -93,6 +94,9 @@ func (p settingsPatch) apply(cfg *UserConfig) error {
 	}
 	if p.Theme != nil {
 		cfg.Theme = *p.Theme
+	}
+	if p.Language != nil {
+		cfg.Language = *p.Language
 	}
 	if p.SidebarCollapsed != nil {
 		cfg.SidebarCollapsed = *p.SidebarCollapsed

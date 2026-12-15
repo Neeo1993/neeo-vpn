@@ -5,6 +5,50 @@ function closeAboutModal() {
   document.getElementById('aboutModal').classList.remove('open');
 }
 
+function openSupportAuthorModal() {
+  document.getElementById('supportAuthorModal').classList.add('open');
+}
+function closeSupportAuthorModal() {
+  document.getElementById('supportAuthorModal').classList.remove('open');
+}
+function openSupportAuthorFromAbout() {
+  closeAboutModal();
+  openSupportAuthorModal();
+}
+
+async function copyText(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (_) {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand && document.execCommand('copy');
+  ta.remove();
+  if (!ok) throw new Error(t('donate.clipboardUnavailable'));
+}
+
+async function copyWalletAddress(kind) {
+  const isTon = kind === 'ton';
+  const el = isTon ? document.getElementById('donateAddrTon') : document.getElementById('donateAddrTrc20');
+  const label = isTon ? 'USDT TON' : 'USDT TRC20';
+  const addr = (el?.textContent || '').trim();
+  if (!addr) return;
+  try {
+    await copyText(addr);
+    toast(t('donate.copied', { label }));
+  } catch (e) {
+    toast(t('settings.copyFail', { msg: e.message }));
+  }
+}
+
 let androidAppsCache = [];
 let androidAppsSelected = new Set();
 
@@ -12,7 +56,7 @@ function renderSidebar(platform, collapsed) {
   const button = document.getElementById('toggleSidebar');
   button.hidden = platform !== 'windows';
   document.getElementById('appShell').classList.toggle('compact-sidebar', !button.hidden && collapsed);
-  button.title = collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель';
+  button.title = collapsed ? t('sidebar.expand') : t('sidebar.collapse');
   button.setAttribute('aria-label', button.title);
   button.setAttribute('aria-expanded', String(!collapsed));
 }
@@ -36,34 +80,34 @@ async function toggleSidebar() {
 
 function applyPlatformUI(platform, batteryUnrestricted) {
   const isAndroid = platform === 'android';
-  document.getElementById('exportReport').textContent = isAndroid ? 'Поделиться' : 'Скачать';
+  document.getElementById('exportReport').textContent = isAndroid ? t('common.share') : t('common.download');
   document.getElementById('rowMinimizeToTray').style.display = isAndroid ? 'none' : '';
   document.getElementById('rowAndroidBattery').style.display = isAndroid ? '' : 'none';
   if (isAndroid) {
     const tag = document.getElementById('batteryStatusTag');
     const btn = document.getElementById('batteryOptBtn');
     if (batteryUnrestricted) {
-      tag.textContent = 'Без ограничений';
+      tag.textContent = t('settings.batteryUnrestricted');
       tag.className = 'tag direct';
-      btn.textContent = 'Настроить';
+      btn.textContent = t('settings.batteryConfigure');
     } else {
-      tag.textContent = 'Ограничено';
+      tag.textContent = t('settings.batteryRestricted');
       tag.className = 'tag warn';
-      btn.textContent = 'Разрешить';
+      btn.textContent = t('settings.batteryAllow');
     }
   }
   document.getElementById('autoStartLabel').textContent = isAndroid
-    ? 'Запускать при включении устройства'
-    : 'Запускать вместе с Windows';
+    ? t('settings.autoStartAndroid')
+    : t('settings.autoStartWin');
   document.getElementById('splitTitle').textContent = isAndroid
-    ? 'Приложения с VPN'
-    : 'Программы с VPN';
+    ? t('settings.splitTitleAndroid')
+    : t('settings.splitTitleWin');
   document.getElementById('splitProcsLabel').textContent = isAndroid
-    ? 'Пакеты приложений'
-    : 'Имена процессов';
+    ? t('settings.splitProcsAndroid')
+    : t('settings.splitProcsWin');
   document.getElementById('splitProcsDesc').textContent = isAndroid
-    ? 'Выберите из списка или укажите пакеты по одному на строку'
-    : 'По одному имени на строку';
+    ? t('settings.splitDescAndroid')
+    : t('settings.splitDescWin');
   document.getElementById('splitProcs').placeholder = isAndroid
     ? 'com.whatsapp\nru.sberbankmobile\norg.telegram.messenger'
     : 'steam.exe\ndiscord.exe\nqbittorrent.exe';
@@ -74,7 +118,7 @@ async function requestBatteryUnrestricted() {
   try {
     await api('/api/android/battery-optimization', 'POST');
   } catch (e) {
-    toast('Ошибка: ' + e.message);
+    toast(t('common.errorPrefix', { msg: e.message }));
   }
 }
 
@@ -82,14 +126,14 @@ async function openAppsPickerModal() {
   const cur = (document.getElementById('splitProcs').value || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
   androidAppsSelected = new Set(cur);
   document.getElementById('appsSearchInput').value = '';
-  document.getElementById('appsPickerList').innerHTML = '<div class="empty">Загрузка списка приложений...</div>';
+  document.getElementById('appsPickerList').innerHTML = '<div class="empty">' + esc(t('modal.apps.loading')) + '</div>';
   document.getElementById('appsPickerModal').classList.add('open');
   try {
     const res = await api('/api/android/apps');
     androidAppsCache = (res.apps || []).slice().sort((a, b) => (a.label || a.package_name).localeCompare(b.label || b.package_name));
     renderAppsPickerList();
   } catch (e) {
-    document.getElementById('appsPickerList').innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + '</div>';
+    document.getElementById('appsPickerList').innerHTML = '<div class="empty">' + esc(t('common.errorPrefix', { msg: e.message })) + '</div>';
   }
 }
 
@@ -118,7 +162,7 @@ function renderAppsPickerList() {
     });
   }
   if (!list.length) {
-    el.innerHTML = '<div class="empty">Приложения не найдены</div>';
+    el.innerHTML = '<div class="empty">' + esc(t('modal.apps.empty')) + '</div>';
     return;
   }
   el.innerHTML = list.map(a => {

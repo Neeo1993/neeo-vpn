@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.neeovpn.android.NeeoApp
 import com.neeovpn.android.R
+import com.neeovpn.android.core.AppStrings
 import com.neeovpn.android.core.NeeoCoreBridge
 import com.neeovpn.android.ui.MainActivity
 import org.json.JSONObject
@@ -56,13 +57,8 @@ class NeeoVpnService : VpnService() {
         ): Notification {
             ensureChannel(context)
             val route = routeLabel.ifBlank { "CONFIG" }
-            val title = when (state) {
-                "connected" -> "Подключено · $route"
-                "connecting", "reloading" -> "Подключение... · $route"
-                "error" -> "Ошибка · $route"
-                else -> "Отключено · $route"
-            }
-            val content = if (node.isNotBlank()) "Сервер: $node" else "Сервер не выбран"
+            val title = AppStrings.notifTitle(context, state, route)
+            val content = AppStrings.notifContent(context, node)
 
             val openPi = PendingIntent.getActivity(
                 context,
@@ -92,11 +88,7 @@ class NeeoVpnService : VpnService() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
-            val actionLabel = if (isActive) {
-                context.getString(R.string.notif_disconnect)
-            } else {
-                context.getString(R.string.notif_connect)
-            }
+            val actionLabel = AppStrings.notifAction(context, isActive)
 
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vpn_key)

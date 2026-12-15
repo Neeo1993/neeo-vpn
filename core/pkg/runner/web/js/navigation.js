@@ -51,7 +51,7 @@ function go(viewName) {
 
 function fmtBytes(n) {
   n = Number(n || 0);
-  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const u = t('common.bytes').split(',');
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i === 0 ? n : n.toFixed(1)) + ' ' + u[i];
