@@ -865,7 +865,7 @@ function applyLanguage(mode, rerender = false) {
     androidPort.postMessage('lang:' + nextLang);
   }
   applyStaticTranslations();
-  if ((changed || rerender) && typeof appState !== 'undefined' && appState) {
+  if ((changed || rerender) && typeof uiStarted !== 'undefined' && uiStarted && typeof appState !== 'undefined' && appState) {
     const st = appState.status || {};
     const cfg = appState.config || {};
     const nodes = appState.nodes || [];

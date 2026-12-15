@@ -29,9 +29,13 @@ const writes = [];
 const storage = new Map();
 const home = {addEventListener(type, cb) {this[type] = cb;}};
 const elements = new Map();
+const i18nKeys = [
+  ...collect(html, /\bdata-i18n(?:-(?:html|placeholder|title|aria-label|title-aria))?="([^"]+)"/g),
+  ...collect(js, /\bt\(['"]([a-z0-9_.]+)['"]\s*[,)]/g)
+];
 const copied = [];
 const ctx = vm.createContext({
-  assert, writes, storage, home, elements, copied, html, js, setTimeout, clearTimeout,
+  assert, writes, storage, home, elements, copied, i18nKeys, setTimeout, clearTimeout,
   navigator: {language: 'ru-RU', languages: ['ru-RU'], clipboard: {writeText: async t => { copied.push(t); }}},
   localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
   document: {
@@ -179,24 +183,17 @@ vm.runInContext(`
   document.getElementById('donateAddrTrc20').textContent = 'TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS';
   await copyWalletAddress('ton');
   await copyWalletAddress('trc20');
-  assert.deepEqual(copied, [
-    'UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem',
-    'TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS'
-  ]);
+  assert.equal(copied.join(','), 'UQDLjbi_MfbXsfdAIfHU2lVsT_GNbHpzoroaH9VIx1_qAGem,TFQavtqzQeEeybX3iAfsnuX1aZBNoFqMhS');
   closeSupportAuthorModal();
   assert.equal(elements.get('supportAuthorModal').classList.contains('open'), false);
 
   // Full RU/EN localization contract
   const ruKeys = Object.keys(I18N.ru).sort();
   const enKeys = Object.keys(I18N.en).sort();
-  assert.deepEqual(enKeys, ruKeys, 'I18N.ru and I18N.en key mismatch');
-  for (const [, key] of html.matchAll(/\bdata-i18n(?:-(?:html|placeholder|title|aria-label|title-aria))?="([^"]+)"/g)) {
-    assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru HTML key: ' + key);
-    assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en HTML key: ' + key);
-  }
-  for (const [, key] of js.matchAll(/\bt\(['"]([a-z0-9_.]+)['"]\s*[,)]/g)) {
-    assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru JS key: ' + key);
-    assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en JS key: ' + key);
+  assert.equal(enKeys.join(','), ruKeys.join(','), 'I18N.ru and I18N.en key mismatch');
+  for (const key of i18nKeys) {
+    assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru key: ' + key);
+    assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en key: ' + key);
   }
   applyLanguage('en');
   assert.equal(currentLang, 'en');

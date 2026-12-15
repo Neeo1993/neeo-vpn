@@ -61,10 +61,10 @@ function updateStatusUI(st, cfg, nodes) {
   const firstUse = empty && !appState.sources?.length;
   const add = document.getElementById('addSourceBtn');
   const target = document.querySelector(firstUse ? '#view-home .conn-panel' : '#view-home .page-head');
-  if (target && add.parentElement !== target) target.appendChild(add);
+  if (target?.appendChild && add.parentElement !== target) target.appendChild(add);
   add.classList.toggle('accent', firstUse);
   add.classList.toggle('sec', !firstUse);
-  document.querySelector('.connection-card')?.classList.toggle('first-use', firstUse);
+  document.querySelector('.connection-card')?.classList?.toggle('first-use', firstUse);
   if (!isOn && !activeId) btn.disabled = true;
   if (empty) {
     document.getElementById('heroNode').textContent = appState.sources?.length ? t('status.noAvailableServers') : t('status.addFirstConnection');
