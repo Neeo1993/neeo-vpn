@@ -75,7 +75,8 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	cr := m.uiSession + "-" + strconv.FormatUint(m.configRev, 10)
 	nr := m.uiSession + "-" + strconv.FormatUint(m.nodesRev, 10)
 	result["config_rev"], result["nodes_rev"] = cr, nr
-	result["warnings"], result["last_refresh"] = m.lastWarnings, m.lastRefresh
+	warnings := m.lastWarnings
+	result["warnings"], result["last_refresh"] = warnings, m.lastRefresh
 	result["geo_migration_080_prompt"] = shouldPromptGeoMigration080(m.cfg)
 	nodes := m.nodes
 	nodesChanged := q.Get("nodes") != nr
@@ -85,6 +86,7 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 		cfg = m.uiConfigLocked()
 	}
 	m.mu.Unlock()
+	result["warning_messages"] = warningMessages(warnings)
 	if nodesChanged {
 		result["nodes"] = compactServerRows(nodes)
 	}
@@ -94,12 +96,21 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 		cfg.DefaultRoutes = ConfigProfile{}
 		cfg.ConfRawCache = ""
 		counts := make(map[string]int, len(cfg.Configs))
+		diagnostics := make(map[string][]uiNotice)
+		reasons := make(map[string]string)
 		for i := range cfg.Configs {
 			p := &cfg.Configs[i]
 			counts[p.ID] = len(p.CustomRules)
+			if len(p.Diagnostics) > 0 {
+				diagnostics[p.ID] = warningMessages(p.Diagnostics)
+			}
+			if p.ResultCode == resultFailed {
+				reasons[p.ID] = noticeReason(p.Result)
+			}
 			p.RawCache, p.CustomRules, p.Resources, p.ListASNs = "", nil, nil, nil
 		}
 		result["rule_counts"] = counts
+		result["diagnostic_messages"], result["result_reasons"] = diagnostics, reasons
 		result["sources"] = sourceRows(cfg)
 		// The overview uses opaque removal keys. Keep the original links out
 		// of the WebView, including when a subscription is offline.

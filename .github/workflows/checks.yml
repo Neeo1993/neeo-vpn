@@ -29,7 +29,6 @@ jobs:
             core/go.sum
             installer/windows/go.sum
       - uses: actions/setup-node@v4
-        if: matrix.target == 'check-core'
         with:
           node-version: '22'
       - run: make ${{ matrix.target }}

@@ -53,21 +53,21 @@ var embeddedLogoMarkPNG []byte
 var embeddedIconICO []byte
 
 var (
-	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
-	user32                   = syscall.NewLazyDLL("user32.dll")
-	shell32                  = syscall.NewLazyDLL("shell32.dll")
-	ole32                    = syscall.NewLazyDLL("ole32.dll")
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	ole32                        = syscall.NewLazyDLL("ole32.dll")
 	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
 	procGetUserDefaultUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
 	procLoadImageW               = user32.NewProc("LoadImageW")
-	procSendMessageW         = user32.NewProc("SendMessageW")
-	procMessageBoxW          = user32.NewProc("MessageBoxW")
-	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
-	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
-	procSHChangeNotify       = shell32.NewProc("SHChangeNotify")
-	procCoInitializeEx       = ole32.NewProc("CoInitializeEx")
-	procCoTaskMemFree        = ole32.NewProc("CoTaskMemFree")
-	procCoUninitialize       = ole32.NewProc("CoUninitialize")
+	procSendMessageW             = user32.NewProc("SendMessageW")
+	procMessageBoxW              = user32.NewProc("MessageBoxW")
+	procSHBrowseForFolderW       = shell32.NewProc("SHBrowseForFolderW")
+	procSHGetPathFromIDListW     = shell32.NewProc("SHGetPathFromIDListW")
+	procSHChangeNotify           = shell32.NewProc("SHChangeNotify")
+	procCoInitializeEx           = ole32.NewProc("CoInitializeEx")
+	procCoTaskMemFree            = ole32.NewProc("CoTaskMemFree")
+	procCoUninitialize           = ole32.NewProc("CoUninitialize")
 )
 
 const (
@@ -839,6 +839,8 @@ const installerHTML = `<!doctype html>
   .status.ok { color: var(--ok); }
   .status.err { color: var(--err); }
 
+  #stepDone { min-height: 0; overflow-y: auto; }
+  #postError { overflow-wrap: anywhere; user-select: text; }
   .done-title {
     font-size: 14px;
     font-weight: 600;
@@ -933,6 +935,7 @@ const installerHTML = `<!doctype html>
         <span id="lblPostTray">Не закрывать приложение при закрытии окна</span>
       </label>
     </div>
+    <div id="postError" class="status err" role="alert" hidden></div>
   </div>
 
   <div class="foot" id="footPre">
@@ -940,6 +943,7 @@ const installerHTML = `<!doctype html>
     <button class="btn" id="installBtn" onclick="doInstall()">Установить</button>
   </div>
   <div class="foot" id="footDone" style="display:none;">
+    <button class="btn sec" id="closeWithoutRetry" onclick="doClose()" hidden>Закрыть</button>
     <button class="btn" id="finishBtn" onclick="doFinishAndClose()">Закрыть</button>
   </div>
 </div>
@@ -960,7 +964,8 @@ const STR = LANG === 'en' ? {
   install: 'Install',
   close: 'Close',
   installErr: 'Installation failed',
-  postErr: 'Final setup failed',
+  postErr: 'Could not finish saving preferences.',
+  retry: 'Try again',
   errPrefix: 'Error: '
 } : {
   title: 'Установка Neeo VPN',
@@ -976,7 +981,8 @@ const STR = LANG === 'en' ? {
   install: 'Установить',
   close: 'Закрыть',
   installErr: 'Ошибка установки',
-  postErr: 'Ошибка финальной настройки',
+  postErr: 'Не удалось завершить сохранение настроек.',
+  retry: 'Повторить',
   errPrefix: 'Ошибка: '
 };
 document.documentElement.lang = LANG;
@@ -993,6 +999,7 @@ document.getElementById('lblPostTray').textContent = STR.postTray;
 document.getElementById('cancelBtn').textContent = STR.cancel;
 document.getElementById('installBtn').textContent = STR.install;
 document.getElementById('finishBtn').textContent = STR.close;
+document.getElementById('closeWithoutRetry').textContent = STR.close;
 
 let installedDir = '';
 function apiHeaders(extra) {
@@ -1053,7 +1060,11 @@ async function doInstall() {
 
 async function doFinishAndClose() {
   const btn = document.getElementById('finishBtn');
+  const close = document.getElementById('closeWithoutRetry');
+  const error = document.getElementById('postError');
+  if (btn.disabled) return;
   btn.disabled = true;
+  close.hidden = error.hidden = true;
   try {
     const res = await fetch('/api/post-install', {
       method:'POST',
@@ -1068,8 +1079,11 @@ async function doFinishAndClose() {
       throw new Error(data.error || STR.postErr);
     }
   } catch (e) {
+    error.textContent = STR.postErr + (e.message && e.message !== STR.postErr ? ' ' + e.message : '');
+    close.hidden = error.hidden = false;
+    btn.textContent = STR.retry;
     btn.disabled = false;
-    await fetch('/api/close', { method: 'POST', headers: apiHeaders() });
+    error.scrollIntoView({block:'nearest'});
   }
 }
 

@@ -30,6 +30,7 @@ README описывает текущую ветку. Список изменен
   - Поддержка наборов правил `.conf` (формат Shadowrocket / Surge, включая `DST-PORT`) и дополнительных модулей (`.sgmodule` / `.conf`) с приоритетом модулей над базовым набором правил.
   - Визуальный конструктор правил (`RULE-SET` и пользовательские правила), редактор `[General]` и текстовый редактор набора правил.
   - Базы GeoLite2 Country и ASN, подтверждение изменения `FINAL`, возврат к предыдущему набору правил и раздельное туннелирование.
+  - Смена режима маршрутизации, выбор и редактирование набора правил сохраняют адрес работающего сервера. Если адрес изменился в подписке, клиент использует новый адрес при следующем подключении.
   - Автовосстановление соединения с тем же сервером включено по умолчанию. Ручное отключение прекращает попытки. Восстановление можно выключить независимо от автоподключения при запуске. Во время разрыва VPN эта функция не блокирует трафик.
   - Настраиваемое автообновление подписок, наборов правил и баз GeoLite2. Для списков `RULE-SET` и баз MMDB предусмотрена резервная загрузка через активный VPN.
 - **Безопасность, диагностика и приватность**:
@@ -132,6 +133,7 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
   - Support for `.conf` rule sets (Shadowrocket / Surge format, including `DST-PORT`) and additional modules (`.sgmodule` / `.conf`) with module priority over the base rule set.
   - Visual rule builder (`RULE-SET` and custom rules), `[General]` settings editor, and raw text rule set editor.
   - GeoLite2 Country and ASN databases, confirmation of `FINAL` changes, rollback to the previous rule set, and split tunneling.
+  - Changing the routing mode, selecting a rule set, or editing rules keeps the current server address. If the subscription updates that address, the client uses the new one on the next connection.
   - Automatic recovery uses the same server and is enabled by default. Disconnecting manually cancels recovery. You can disable recovery independently of auto-connect on launch. Recovery does not block traffic while the VPN is down.
   - Configurable automatic updates for subscriptions, rule sets, and GeoLite2 databases. Downloads of `RULE-SET` lists and MMDB databases can fall back to the active VPN.
 - **Security, Diagnostics & Privacy**:

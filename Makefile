@@ -76,6 +76,7 @@ check-core:
 	NEEO_STRESS=1 GOFLAGS="-mod=readonly -race -count=1 -timeout=5m" $(MAKE) test-core
 
 check-windows:
+	node installer/windows/testdata/web_contract.cjs
 	$(GO) -C installer/windows mod verify
 	$(GO) -C installer/windows test -mod=readonly -count=1 .
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \

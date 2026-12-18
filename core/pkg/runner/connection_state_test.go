@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -241,5 +242,58 @@ func TestManualStartSupersedesAutoConnect(t *testing.T) {
 	}, started, release)
 	if !errors.Is(err, context.Canceled) || m.pending != nil || b.starts != 1 || m.applied().State != engine.StateConnected {
 		t.Errorf("late automatic start changed connection: %v", err)
+	}
+}
+
+func TestRoutingKeepsLiveServerAfterRotation(t *testing.T) {
+	for _, action := range []string{"mode", "edit", "profile"} {
+		t.Run(action, func(t *testing.T) {
+			m, _ := setupSelection(t)
+			cfg := m.GetConfig()
+			cfg.SubscriptionURLs = []string{"https://example.test/servers"}
+			cfg.ManualNodeURIs = nil
+			if err := m.SaveConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			uri := nodeA
+			m.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return textResponse(r, uri), nil })}
+			first, err := m.Start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			uri = strings.Replace(nodeA, "192.0.2.1", "192.0.2.4", 1)
+			if _, _, err = m.RefreshNodes(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			next := m.GetConfig().ActiveNodeID
+			if next == first.ActiveNodeID || m.applied().ActiveNodeID != first.ActiveNodeID {
+				t.Fatal("setup failed")
+			}
+			switch action {
+			case "mode":
+				_, err = m.SetRoutingMode(t.Context(), "proxy")
+			case "profile":
+				_, err = m.SelectConfigProfile(t.Context(), "two")
+			case "edit":
+				p := m.GetConfig().Configs[0]
+				p.RawCache = "[Rule]\nDOMAIN,example.org,DIRECT\nFINAL,PROXY\n"
+				_, err = m.UpdateConfigProfile(t.Context(), p)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			if m.applied().ActiveNodeID != first.ActiveNodeID {
+				t.Error("active server changed on " + action)
+			}
+			if m.GetConfig().ActiveNodeID != next || diskSettings(t, m).ActiveNodeID != next {
+				t.Error("lost desired node")
+			}
+			if _, err = m.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := m.Start(t.Context()); err != nil || st.ActiveNodeID != next {
+				t.Fatalf("new connection did not use updated subscription: %v", err)
+			}
+		})
 	}
 }

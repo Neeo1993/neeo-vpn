@@ -57,6 +57,18 @@ func TestProblemCategories(t *testing.T) {
 	}
 }
 
+func TestProblemPreservesRollbackOutcome(t *testing.T) {
+	for msg, want := range map[string]string{
+		"Предыдущее подключение восстановлено. Ошибка переключения: timeout":                                   "restored",
+		"VPN отключён. Не удалось восстановить предыдущее подключение (timeout). Ошибка переключения: timeout": "rollbackFailed",
+	} {
+		p := diagnose(errors.New(msg), "connection")
+		if p == nil || p.Code != "timeout" || p.DetailCode != want {
+			t.Fatalf("lost connection result: %+v", p)
+		}
+	}
+}
+
 func TestProblemDoesNotCopyCredentialsOrAlterConsent(t *testing.T) {
 	const private = "https://private.example/path?token=secret"
 	issue := diagnose(errors.New("failed to load RULE-SET "+private), "configuration")

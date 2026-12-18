@@ -81,6 +81,7 @@ type ConfigProfile struct {
 	EffectiveFinal confparser.Policy   `json:"effective_final,omitempty"`
 	LastAttempt    string              `json:"last_attempt,omitempty"`
 	Result         string              `json:"result,omitempty"`
+	ResultCode     string              `json:"result_code,omitempty"`
 	PendingID      string              `json:"pending_id,omitempty"`
 	PendingFinal   confparser.Policy   `json:"pending_final,omitempty"`
 	Pending        *ConfigProfile      `json:"pending,omitempty"`

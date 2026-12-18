@@ -140,7 +140,7 @@ func TestModulePriorityAndMandatoryCache(t *testing.T) {
 	}
 	set("<html>")
 	insp, err := m.RefreshConfigProfile(ctx, "one")
-	if err != nil || len(insp.Warnings) == 0 || b.starts != 1 {
+	if err != nil || len(insp.Warnings) == 0 || len(insp.WarningMessages) == 0 || insp.WarningMessages[0].Code != "moduleCached" || b.starts != 1 {
 		t.Fatal("did not reuse module", err, insp.Warnings)
 	}
 	set("[Rule]\nFINAL,PROXY")
@@ -148,7 +148,7 @@ func TestModulePriorityAndMandatoryCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	p = diskSettings(t, m).Configs[0]
-	if p.EffectiveFinal != "DIRECT" || p.PendingFinal != "PROXY" || b.starts != 1 {
+	if p.EffectiveFinal != "DIRECT" || p.PendingFinal != "PROXY" || p.ResultCode != resultPending || b.starts != 1 {
 		t.Fatal("module change not held")
 	}
 	set("invalid")

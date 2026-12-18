@@ -237,3 +237,136 @@ func TestRecoveryKeepsLiveNodeAfterSubscriptionRotation(t *testing.T) {
 		}
 	})
 }
+
+func TestRecoveryFailuresAcrossInitialTimer(t *testing.T) {
+	m, b := setupRecovery(t)
+	synctest.Test(t, func(t *testing.T) {
+		defer m.Close()
+		if _, err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		for _, delay := range []time.Duration{time.Second, 2 * time.Second, time.Second} {
+			time.Sleep(delay)
+			synctest.Wait()
+			m.orch.Logs().Ingest("ERROR", "sing-box", "connection: open connection to example.test:443 using outbound/vless[proxy]: dial tcp: i/o timeout")
+			synctest.Wait()
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if b.starts != 2 {
+			t.Errorf("starts=%d after 3 failures at t=1,3,4s, want 2", b.starts)
+		}
+	})
+}
+
+func TestRecoveryDNSDuringFailedSwitch(t *testing.T) {
+	testRecoveryDuringFailedSwitch(t, true)
+}
+
+func TestRecoveryTrafficResumesDuringFailedSwitch(t *testing.T) {
+	testRecoveryDuringFailedSwitch(t, false)
+}
+
+func testRecoveryDuringFailedSwitch(t *testing.T, changeDNS bool) {
+	t.Helper()
+	m, b := setupRecovery(t)
+	cfg := m.GetConfig()
+	cfg.RoutingMode = "proxy"
+	cfg.Configs = []ConfigProfile{{ID: "one", Name: "First", RawCache: slowRules}}
+	cfg.ActiveConfigID = "one"
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.androidMode = true
+	dns := "192.0.2.52"
+	m.androidHooks = &AndroidHooks{GetSystemDNS: func() string { return dns }}
+	synctest.Test(t, func(t *testing.T) {
+		defer m.Close()
+		if _, err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		release := make(chan struct{})
+		m.cache.DirectClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-release
+			return textResponse(r, "<html>not a rule set</html>"), nil
+		})}
+		done := make(chan error, 1)
+		go func() { _, err := m.SetRoutingMode(t.Context(), "config"); done <- err }()
+		synctest.Wait()
+		if m.pending == nil || !m.pending.preparing {
+			t.Fatal("setup: no pending operation")
+		}
+		if changeDNS {
+			dns = "192.0.2.53"
+			b.change <- struct{}{}
+		} else {
+			for range 3 {
+				m.orch.Logs().Ingest("ERROR", "sing-box", "connection: open connection to example.test:443 using outbound/vless[proxy]: dial tcp: i/o timeout")
+			}
+		}
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if !changeDNS {
+			b.down.Add(1)
+		}
+		close(release)
+		if err := <-done; err == nil {
+			t.Fatal("switch was supposed to fail")
+		}
+		synctest.Wait()
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		if m.appliedInput.SystemDNSServer != dns {
+			t.Errorf("failed switch dropped DNS signal: mode=%s DNS=%s", m.applied().RoutingMode, m.appliedInput.SystemDNSServer)
+		}
+		if !changeDNS && b.starts != 1 {
+			t.Errorf("unexpected restart after traffic resumed: starts=%d", b.starts)
+		}
+	})
+}
+
+func TestRecoveryDNSAfterCooldown(t *testing.T) {
+	m, b := setupRecovery(t)
+	m.androidMode = true
+	dns := "192.0.2.52"
+	m.androidHooks = &AndroidHooks{GetSystemDNS: func() string { return dns }}
+	synctest.Test(t, func(t *testing.T) {
+		defer m.Close()
+		if _, err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		for _, d := range recoveryDelays {
+			for range 3 {
+				m.orch.Logs().Ingest("ERROR", "sing-box", "connection: open connection to example.test:443 using outbound/vless[proxy]: dial tcp: i/o timeout")
+			}
+			synctest.Wait()
+			time.Sleep(d)
+			synctest.Wait()
+		}
+		if b.starts != 1+len(recoveryDelays) {
+			t.Fatalf("setup: starts=%d", b.starts)
+		}
+		dns = "192.0.2.53"
+		b.change <- struct{}{}
+		synctest.Wait()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		m.opMu.Lock()
+		starts := b.starts
+		m.opMu.Unlock()
+		if starts != 1+len(recoveryDelays) {
+			t.Fatal("cooldown ignored")
+		}
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if m.appliedInput.SystemDNSServer != dns {
+			t.Errorf("still using old DNS after 3 quiet minutes: %s", m.appliedInput.SystemDNSServer)
+		}
+	})
+}

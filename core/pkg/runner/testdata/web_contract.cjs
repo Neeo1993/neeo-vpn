@@ -31,28 +31,42 @@ const home = {addEventListener(type, cb) {this[type] = cb;}};
 const elements = new Map();
 const i18nKeys = [
   ...collect(html, /\bdata-i18n(?:-(?:html|placeholder|title|aria-label|title-aria))?="([^"]+)"/g),
-  ...collect(js, /\bt\(['"]([a-z0-9_.]+)['"]\s*[,)]/g)
+  ...collect(js, /\bt\(['"]([a-zA-Z0-9_.-]+)['"]\s*[,)]/g)
 ];
+assert(i18nKeys.includes('common.noCoreLink'), 'camelCase literal keys must be checked');
+const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort().join(',');
+const translated = new Map();
 const copied = [];
 const ctx = vm.createContext({
-  assert, writes, storage, home, elements, copied, i18nKeys, setTimeout, clearTimeout,
+  assert, writes, storage, home, elements, copied, i18nKeys, placeholders, setTimeout, clearTimeout,
   navigator: {language: 'ru-RU', languages: ['ru-RU'], clipboard: {writeText: async t => { copied.push(t); }}},
   localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
   document: {
     documentElement: {hasAttribute: () => true},
     getElementById(id) {
       if (id === 'homeNodes') return home;
-      if (!elements.has(id)) elements.set(id, {style:{}, addEventListener() {},
+      if (!elements.has(id)) elements.set(id, {style:{}, dataset:{}, focus() {}, addEventListener() {},
         classList:{toggle(name, on) {this[name] = on;}, add(name) {this[name] = true;}, remove(name) {this[name] = false;}, contains(name) {return !!this[name];}},
         setAttribute(name, val) {this[name] = val;}, removeAttribute(name) {delete this[name];}});
       return elements.get(id);
     },
     querySelector: () => ({focus() {}}),
-    querySelectorAll: () => [],
+    querySelectorAll: selector => translated.get(selector) || [],
     addEventListener() {}
   },
   window: {addEventListener() {}}
 });
+// Use the actual translation attributes, including controls whose text changes at runtime.
+for (const [tag] of html.matchAll(/<[^<>]*\bdata-i18n[^<>]*>/g)) {
+  const id = tag.match(/\bid="([^"]+)"/)?.[1];
+  const el = ctx.document.getElementById(id || Symbol());
+  for (const [, attr, key] of tag.matchAll(/\b(data-i18n[\w-]*)="([^"]+)"/g)) {
+    const selector = '[' + attr + ']';
+    if (!translated.has(selector)) translated.set(selector, []);
+    translated.get(selector).push(el);
+    el.dataset[attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = key;
+  }
+}
 script.runInContext(ctx);
 vm.runInContext(`
 (async () => {
@@ -191,6 +205,9 @@ vm.runInContext(`
   const ruKeys = Object.keys(I18N.ru).sort();
   const enKeys = Object.keys(I18N.en).sort();
   assert.equal(enKeys.join(','), ruKeys.join(','), 'I18N.ru and I18N.en key mismatch');
+  for (const key of ruKeys) {
+    assert.equal(placeholders(I18N.ru[key]), placeholders(I18N.en[key]), 'placeholder mismatch: ' + key);
+  }
   for (const key of i18nKeys) {
     assert(Object.prototype.hasOwnProperty.call(I18N.ru, key), 'missing ru key: ' + key);
     assert(Object.prototype.hasOwnProperty.call(I18N.en, key), 'missing en key: ' + key);
@@ -200,7 +217,47 @@ vm.runInContext(`
   assert.equal(t('nav.home'), 'Home');
   assert.equal(t('donate.title'), 'Support development');
   assert(problemMessage({code:'dns', category:'dns', stage:'Разрешение адреса', hint:'x'}, '').includes('DNS resolution'));
+  const failedProfile = {id:'one', result:'Обновление не применено. Истекло время загрузки', result_code:'failed'};
+  appState.result_reasons = {one:'timeout'};
+  assert.equal(profileResult(failedProfile), 'Update was not applied. The download timed out.');
+  assert.equal(profileResult({result_code:'pending', effective_final:'PROXY', pending_final:'DIRECT'}).includes('PROXY → DIRECT'), true);
+  assert.equal(profileResult({result_code:'checked'}), 'Verified');
+  assert.equal(profileResult({result:'legacy'}), 'legacy');
+  assert.equal(warningTexts(['Модуль'], [{code:'moduleCached', value:'Test'}])[0], 'Using the cached copy of module “Test”.');
+  assert.equal(warningTexts(['База'], [{code:'databaseCached', value:'Country.mmdb'}])[0], 'Using the cached Country.mmdb database.');
+  const restored = problemMessage({code:'connection',detail_code:'restored'},'Предыдущее подключение восстановлено');
+  assert(restored.includes('previous connection was restored') && !restored.includes('Предыдущее'));
+  assert(!problemMessage({code:'dns'},'ошибка адреса').includes('ошибка'));
   applyLanguage('ru');
+  assert.equal(profileResult(failedProfile), failedProfile.result);
   assert.equal(currentLang, 'ru');
   assert.equal(t('nav.home'), 'Главное');
+  paused = true;
+  pingJob = {};
+  const consent = confirmDisconnect(() => t('modal.http.message', {hosts:'example.test'}),
+    () => t('modal.http.title'), () => t('modal.continue'));
+  applyLanguage('en');
+  applyLanguage('en'); // Full snapshot on foreground resume.
+  assert.equal(elements.get('disconnectTitle').textContent, 'Unencrypted connection');
+  assert.equal(elements.get('disconnectAccept').textContent, 'Continue');
+  assert(elements.get('disconnectMessage').textContent.includes('example.test'));
+  assert.equal(elements.get('pauseBtn').textContent, t('logs.resume'));
+  assert.equal(elements.get('homePingBtn').title, t('home.stopPing'));
+  elements.get('disconnectCancel').onclick();
+  assert.equal(await consent, false);
+  const choice = confirmDisconnect(() => t('modal.final.message'), () => t('modal.final.title'), () => t('modal.continue'), {choose:true});
+  const select = elements.get('finalChoice');
+  select.value = 'PROXY';
+  select.onchange();
+  applyLanguage('ru');
+  assert.equal(elements.get('disconnectTitle').textContent, t('modal.final.title'));
+  assert.equal(elements.get('disconnectAccept').disabled, false);
+  elements.get('disconnectAccept').onclick();
+  assert.equal(await choice, 'PROXY');
+  const deletion = confirmDisconnect(() => t('group.disconnectActiveSourceMsg'), () => t('group.disconnectVpnTitle'), () => t('modal.disconnect.btn'), {destructive:true});
+  applyLanguage('en');
+  assert.equal(elements.get('disconnectAccept').className, 'btn danger');
+  assert.equal(elements.get('disconnectAccept').textContent, 'Disconnect and delete');
+  elements.get('disconnectCancel').onclick();
+  assert.equal(await deletion, false);
 })()`, ctx).catch(err => { console.error(err); process.exitCode = 1; });

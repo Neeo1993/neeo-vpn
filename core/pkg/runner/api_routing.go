@@ -129,7 +129,11 @@ func registerRoutingAPI(mux *http.ServeMux, mgr *Manager) {
 			return
 		}
 		if err := mgr.DeleteConfigProfile(req.ID); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			body := map[string]any{"error": err.Error()}
+			if issue := diagnose(err, "configuration"); issue != nil {
+				body["problem"] = issue
+			}
+			writeJSON(w, http.StatusInternalServerError, body)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})

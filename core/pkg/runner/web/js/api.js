@@ -55,7 +55,9 @@ function problemMessage(problem, detail) {
   const safe = text.length <= 240 && !/[:][/][/]|password|token|bearer|uuid|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text);
   const stage = (problem.code && I18N[currentLang]?.['problem.' + problem.code + '.stage']) || problem.stage;
   const hint = (problem.code && I18N[currentLang]?.['problem.' + problem.code + '.hint']) || problem.hint;
-  return [stage, safe && text, hint].filter(Boolean).join(' · ');
+  const translated = currentLang === 'en' && reasonText(problem.detail_code);
+  const technical = safe && (currentLang !== 'en' || !/[а-яё]/i.test(text)) ? text : '';
+  return [stage, translated || technical, hint].filter(Boolean).join(' · ');
 }
 
 async function api(path, method='GET', body=null, extraHeaders={}) {
@@ -74,10 +76,10 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
     if (res.status === 409 && (data.http_consent || data.choose_final)) {
       const choose = !!data.choose_final;
       const hosts = Array.isArray(data.http_consent?.hosts) ? data.http_consent.hosts.join('\n') : '';
-      const promptMsg = choose
+      const promptMsg = () => choose
         ? t('modal.final.message')
         : (hosts ? t('modal.http.message', { hosts }) : data.error);
-      const answer = await confirmDisconnect(promptMsg, choose ? t('modal.final.title') : t('modal.http.title'), t('modal.continue'), choose);
+      const answer = await confirmDisconnect(promptMsg, () => choose ? t('modal.final.title') : t('modal.http.title'), () => t('modal.continue'), {choose});
       if (!answer) throw new Error(t('common.actionCanceled'));
       const headers = Object.assign({}, extraHeaders);
       if (choose) headers['X-Neeo-Final'] = answer;
@@ -87,7 +89,7 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
       }
       return api(path, method, body, headers);
     }
-    const detail = data.error || ('HTTP ' + res.status);
+    const detail = res.status === 413 ? t('reason.requestSize') : data.error || ('HTTP ' + res.status);
     const err = new Error(problemMessage(data.problem, detail));
     err.problem = data.problem;
     err.sentHeaders = extraHeaders;

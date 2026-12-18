@@ -95,7 +95,7 @@ async function applyGeoMigration() {
     if (appState) appState.geo_migration_080_prompt = false;
     closeGeoMigrationModal();
     await loadState(true, true);
-    toast(res.warnings?.length ? t('modal.geoMig.doneWarn', { warn: res.warnings.join(' ') }) : t('modal.geoMig.done'));
+    toast(res.warnings?.length ? t('modal.geoMig.doneWarn', { warn: warningTexts(res.warnings, res.conf?.warning_messages).join(' ') }) : t('modal.geoMig.done'));
   } catch (e) {
     cancelBtn.disabled = false;
     applyBtn.disabled = false;

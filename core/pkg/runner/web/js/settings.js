@@ -1,24 +1,30 @@
 /* ---------- GENERAL CONFIG SAVE & VPN TOGGLE ---------- */
-function confirmDisconnect(message, title=t('modal.disconnect.title'), button=t('modal.disconnect.btn'), choose=false) {
+let renderConfirmation = null;
+function confirmDisconnect(message, title=() => t('modal.disconnect.title'), button=() => t('modal.disconnect.btn'), {choose=false, destructive=false}={}) {
   const modal = document.getElementById('disconnectModal');
   const cancel = document.getElementById('disconnectCancel');
   const accept = document.getElementById('disconnectAccept');
   if (modal.classList.contains('open')) return Promise.resolve(false);
-  document.getElementById('disconnectTitle').textContent = title;
-  document.getElementById('disconnectMessage').textContent = message;
+  const label = value => typeof value === 'function' ? value() : value;
+  renderConfirmation = () => {
+    document.getElementById('disconnectTitle').textContent = label(title);
+    document.getElementById('disconnectMessage').textContent = label(message);
+    accept.textContent = label(button);
+  };
+  renderConfirmation();
   const select = document.getElementById('finalChoice');
   select.style.display = choose ? 'block' : 'none';
   select.value = '';
-  accept.textContent = button;
   accept.disabled = choose;
   select.onchange = () => { accept.disabled = !select.value; };
   const previous = document.activeElement;
-  accept.className = /удалить|delete/i.test(button) ? 'btn danger' : 'btn accent';
+  accept.className = destructive ? 'btn danger' : 'btn accent';
   modal.classList.add('open');
   cancel.focus();
   return new Promise(resolve => {
     function finish(ok) {
       modal.classList.remove('open');
+      renderConfirmation = null;
       cancel.onclick = accept.onclick = modal.onkeydown = null;
       previous?.focus();
       select.onchange = null;

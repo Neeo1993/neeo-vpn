@@ -318,6 +318,47 @@ const I18N = {
     'update.downloaded': 'Обновление загружено, перезапуск...',
     'update.error': 'Ошибка обновления: {msg}',
 
+    'result.checked': 'Проверено',
+    'result.notes': 'Проверено. Есть примечания в редакторе',
+    'result.warnings': 'Проверено с предупреждениями',
+    'result.kept': 'Оставлена текущая версия',
+    'result.pending': 'FINAL {cur} → {next}. До подтверждения действует прежняя версия',
+    'result.failed': 'Обновление не применено.',
+    'notice.moduleCached': 'Модуль «{value}». Применена сохранённая копия.',
+    'notice.moduleSkipped': 'Модуль «{value}» пропущен.',
+    'notice.databaseCached': 'Используется сохранённая база {value}.',
+    'notice.listCached': 'RULE-SET {value}. Используется сохранённый список.',
+    'notice.unsupported': 'RULE-SET {value}. Пропущено неподдерживаемых директив — {count}.',
+    'notice.subscription': 'Не удалось обновить подписку №{value}. {count}',
+    'notice.dnsServer': 'Неподдерживаемый DNS-сервер №{value} пропущен.',
+    'notice.privateIP': 'Параметр private-ip-answer=false не поддерживается. Ответы с частными IP не отбрасываются.',
+    'notice.dnsFallback': 'При сбое dns-fallback-system не переводит запросы PROXY на системный DNS.',
+    'notice.dnsFailed': 'Модификатор dns-failed не поддерживается. После ошибки DNS действует обычная политика FINAL {value}.',
+    'notice.wireguard': 'WireGuard пока не поддерживается. Пропущено узлов — {count}.',
+    'notice.ruleLine': 'Проверьте строку {value} в наборе правил.',
+    'notice.corrupt': 'Файл user_config.json повреждён. Автоподключение приостановлено.',
+    'reason.timeout': 'Истекло время загрузки.',
+    'reason.unavailable': 'Источник не ответил.',
+    'reason.partial': 'Получена только часть файла.',
+    'reason.invalidAddress': 'Некорректный адрес.',
+    'reason.readError': 'Не удалось прочитать ответ.',
+    'reason.tooLarge': 'Превышен допустимый размер ответа.',
+    'reason.lostFinal': 'Из набора правил исчезла директива FINAL.',
+    'reason.noNodes': 'Нет подходящих серверов.',
+    'reason.restored': 'Предыдущее подключение восстановлено.',
+    'reason.rollbackFailed': 'VPN отключён. Восстановить предыдущее подключение не удалось.',
+    'reason.staleProfile': 'Набор правил изменился. Откройте его заново.',
+    'reason.activeProfile': 'Сначала выберите другой набор правил или отключите VPN.',
+    'reason.invalidName': 'Введите однострочное имя до 80 символов.',
+    'reason.duplicateSubscription': 'Эта подписка уже добавлена.',
+    'reason.duplicateServer': 'Этот сервер уже добавлен.',
+    'reason.invalidLink': 'Проверьте ссылку на подписку или сервер.',
+    'reason.missingSubscription': 'Укажите подписку для обновления.',
+    'reason.unknownSubscription': 'Подписка не найдена.',
+    'reason.changedFinal': 'Обновите набор правил и подтвердите изменение FINAL в разделе «Правила».',
+    'reason.changedSettings': 'Настройки изменились. Повторите операцию.',
+    'reason.requestSize': 'Уменьшите размер запроса или текста набора правил до 8 МиБ.',
+
     'warn.pendingFinal': '«{name}» · FINAL {cur} → {next}. Подтвердите изменение в разделе «Правила».',
     'warn.httpApproved': 'Разрешена загрузка без шифрования по HTTP · {hosts}',
     'warn.legacyAsn': 'В старом пресете вместо ASN загружается база стран. Обновите адреса в «Настройки» → «Базы GeoLite2».',
@@ -715,6 +756,47 @@ const I18N = {
     'update.downloaded': 'Update downloaded, restarting...',
     'update.error': 'Update error: {msg}',
 
+    'result.checked': 'Verified',
+    'result.notes': 'Verified. See notes in the editor.',
+    'result.warnings': 'Verified with warnings',
+    'result.kept': 'Kept the current version',
+    'result.pending': 'FINAL {cur} → {next}. The current version stays active until you confirm.',
+    'result.failed': 'Update was not applied.',
+    'notice.moduleCached': 'Using the cached copy of module “{value}”.',
+    'notice.moduleSkipped': 'Skipped module “{value}”.',
+    'notice.databaseCached': 'Using the cached {value} database.',
+    'notice.listCached': 'Using the cached RULE-SET {value}.',
+    'notice.unsupported': 'RULE-SET {value}. Unsupported directives skipped — {count}.',
+    'notice.subscription': 'Could not refresh subscription #{value}. {count}',
+    'notice.dnsServer': 'Skipped unsupported DNS server #{value}.',
+    'notice.privateIP': 'private-ip-answer=false is unsupported. Responses containing private IP addresses are accepted.',
+    'notice.dnsFallback': 'With dns-fallback-system enabled, PROXY queries still cannot fall back to system DNS.',
+    'notice.dnsFailed': 'The dns-failed modifier is unsupported. DNS errors follow the regular FINAL {value} policy.',
+    'notice.wireguard': 'WireGuard is unsupported. Servers skipped — {count}.',
+    'notice.ruleLine': 'Check line {value} in the rule set.',
+    'notice.corrupt': 'user_config.json is damaged. Auto-connect is paused.',
+    'reason.timeout': 'The download timed out.',
+    'reason.unavailable': 'The source did not respond.',
+    'reason.partial': 'The download is incomplete.',
+    'reason.invalidAddress': 'Invalid address.',
+    'reason.readError': 'Could not read the response.',
+    'reason.tooLarge': 'The response exceeds the size limit.',
+    'reason.lostFinal': 'The updated rule set is missing the previous FINAL rule.',
+    'reason.noNodes': 'No usable servers found.',
+    'reason.restored': 'The previous connection was restored.',
+    'reason.rollbackFailed': 'VPN disconnected. The previous connection could not be restored.',
+    'reason.staleProfile': 'The rule set changed. Reopen it before editing.',
+    'reason.activeProfile': 'Select another rule set or disconnect the VPN before deleting this one.',
+    'reason.invalidName': 'Enter a single line of up to 80 characters.',
+    'reason.duplicateSubscription': 'This subscription already exists.',
+    'reason.duplicateServer': 'This server already exists.',
+    'reason.invalidLink': 'Check the subscription or server link.',
+    'reason.missingSubscription': 'Select a subscription to refresh.',
+    'reason.unknownSubscription': 'Subscription not found.',
+    'reason.changedFinal': 'Refresh the rule set and confirm the FINAL change in Rules.',
+    'reason.changedSettings': 'Settings changed. Try again.',
+    'reason.requestSize': 'Reduce the request size or keep the rule set text within 8 MiB.',
+
     'warn.pendingFinal': '"{name}" · FINAL {cur} → {next}. Confirm this change in Rules.',
     'warn.httpApproved': 'Unencrypted HTTP downloads allowed · {hosts}',
     'warn.legacyAsn': 'The legacy preset downloads a Country DB instead of ASN. Update URLs in Settings → GeoLite2 databases.',
@@ -824,10 +906,31 @@ function t(key, vars) {
   if (s === undefined) return key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      s = s.replaceAll('{' + k + '}', String(v ?? ''));
+      s = s.replaceAll('{' + k + '}', () => String(v ?? ''));
     }
   }
   return s;
+}
+
+function reasonText(code) {
+  return I18N[currentLang]['reason.' + code] || '';
+}
+
+function profileResult(profile) {
+  const key = 'result.' + profile.result_code;
+  if (currentLang === 'ru' || !I18N[currentLang][key]) return profile.result || '';
+  const text = t(key, {cur:profile.effective_final, next:profile.pending_final});
+  return [text, reasonText(appState?.result_reasons?.[profile.id])].filter(Boolean).join(' ');
+}
+
+function warningTexts(warnings, messages) {
+  return (warnings || []).map((original, i) => {
+    const info = messages?.[i];
+    const key = 'notice.' + info?.code;
+    if (currentLang === 'ru' || !I18N[currentLang][key]) return original;
+    const text = t(key, {value:info.value, count:info.count}).trim();
+    return [text, reasonText(info.reason)].filter(Boolean).join(' ');
+  });
 }
 
 function applyStaticTranslations() {
@@ -861,11 +964,15 @@ function applyLanguage(mode, rerender = false) {
   currentLanguageMode = nextMode;
   currentLang = nextLang;
   try { localStorage.setItem('neeo_lang', nextMode); } catch (_) {}
+  if (!changed && !rerender) return;
   if (typeof androidPort !== 'undefined' && androidPort) {
     androidPort.postMessage('lang:' + nextLang);
   }
   applyStaticTranslations();
-  if ((changed || rerender) && typeof uiStarted !== 'undefined' && uiStarted && typeof appState !== 'undefined' && appState) {
+  renderConfirmation?.();
+  if (typeof setPingAction === 'function') setPingAction(!!pingJob);
+  if (typeof paused !== 'undefined') document.getElementById('pauseBtn').textContent = paused ? t('logs.resume') : t('logs.pause');
+  if (typeof uiStarted !== 'undefined' && uiStarted && typeof appState !== 'undefined' && appState) {
     const st = appState.status || {};
     const cfg = appState.config || {};
     const nodes = appState.nodes || [];
@@ -880,11 +987,10 @@ function applyLanguage(mode, rerender = false) {
     if (typeof renderModules === 'function') renderModules();
     if (typeof renderLogFilterChips === 'function') renderLogFilterChips();
     if (typeof renderActiveLogTab === 'function') renderActiveLogTab();
-    if (typeof setPingAction === 'function') setPingAction(!!pingJob);
-    const pauseBtn = document.getElementById('pauseBtn');
-    if (pauseBtn) pauseBtn.textContent = paused ? t('logs.resume') : t('logs.pause');
-    if (typeof editingConf !== 'undefined' && editingConf && typeof renderConfigDetail === 'function') {
-      renderConfigDetail(editingConf);
+    if (editingConf) {
+      renderConfigLabels(editingConf);
+      renderCustomRulesTable();
+      renderBaseRulesTable();
     }
     if (typeof renderBanners === 'function') renderBanners(st, cfg);
   }

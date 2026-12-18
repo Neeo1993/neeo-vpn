@@ -48,38 +48,45 @@ func (m *Manager) watchRecoveryLocked(attempt int, retry bool) {
 // No periodic health check. Debounce a handoff, or require three transport
 // failures within 15s followed by a quiet receive counter before restarting.
 func (m *Manager) observeRecovery(s *recoverySession, attempt int, retry bool) {
-	var timer *time.Timer
-	var tick <-chan time.Time
-	var first time.Time
+	// DNS debounce and transport backoff are independent. In particular the
+	// initial DNS check must not consume a partial burst of transport errors.
+	var networkTick, failureTick <-chan time.Time
+	var first, second time.Time
 	var down int64
-	var failures int
-	started := time.Now()
-	arm := func() {
-		if attempt >= len(recoveryDelays) {
-			return
-		}
-		if timer == nil {
-			timer = time.NewTimer(recoveryDelays[attempt])
-		} else {
-			timer.Reset(recoveryDelays[attempt])
-		}
-		tick = timer.C
-	}
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	// A later incident gets a fresh budget only after a quiet interval.
+	lastFailure := time.Now()
 	resetBudget := func() {
-		if attempt > 0 && time.Since(started) > 2*time.Minute {
+		if attempt > 0 && time.Since(lastFailure) >= 2*time.Minute {
 			attempt = 0
-			started = time.Now()
-			failures = 0
 		}
 	}
-	if retry || attempt == 0 {
-		arm()
+	armNetwork := func() {
+		if attempt < len(recoveryDelays) {
+			networkTick = time.After(recoveryDelays[attempt])
+		} else {
+			// Retain a handoff during the cooldown without probing any server.
+			networkTick = time.After(time.Until(lastFailure.Add(2 * time.Minute)))
+		}
+	}
+	if attempt == 0 {
+		armNetwork()
+	}
+	if retry && attempt < len(recoveryDelays) {
+		failureTick = time.After(recoveryDelays[attempt])
+	}
+	tryRecovery := func(failed bool) bool {
+		if !m.lockRecovery(s) {
+			return true
+		}
+		defer m.opMu.Unlock()
+		// Traffic may have resumed while a manual operation was preparing.
+		if failed && !retry {
+			_, now, _ := m.orch.Traffic()
+			if now > down {
+				attempt = 0
+				return false
+			}
+		}
+		return m.recoverSessionLocked(s, attempt, failed)
 	}
 	for {
 		select {
@@ -87,42 +94,45 @@ func (m *Manager) observeRecovery(s *recoverySession, attempt int, retry bool) {
 			return
 		case <-s.changed:
 			resetBudget()
-			failures = 0
 			if !s.online() {
-				if timer != nil {
-					timer.Stop()
-				}
-				tick = nil
+				networkTick, failureTick = nil, nil
+				first, second = time.Time{}, time.Time{}
 				continue
 			}
-			arm()
+			armNetwork()
+			if retry && failureTick == nil && attempt < len(recoveryDelays) {
+				failureTick = time.After(recoveryDelays[attempt])
+			}
 		case <-s.failures:
 			resetBudget()
-			started = time.Now()
-			if !s.online() || retry || failures >= 3 || attempt >= len(recoveryDelays) {
+			lastFailure = time.Now()
+			if !s.online() || failureTick != nil || attempt >= len(recoveryDelays) {
 				continue
 			}
-			if failures == 0 || time.Since(first) > 15*time.Second {
-				first = time.Now()
-				failures = 0
-				_, down, _ = m.orch.Traffic()
+			_, received, _ := m.orch.Traffic()
+			if received > down {
+				first, second = time.Time{}, time.Time{}
 			}
-			failures++
-			if failures == 3 {
-				arm()
+			down = received
+			// The last two errors and this one form a sliding 15s window.
+			if !first.IsZero() && lastFailure.Sub(first) <= 15*time.Second {
+				failureTick = time.After(recoveryDelays[attempt])
 			}
-		case <-tick:
-			tick = nil
-			failed := retry || failures >= 3
-			if failed && !retry {
-				_, now, _ := m.orch.Traffic()
-				if now > down {
-					failed = false
-					attempt = 0
-				}
+			first, second = second, lastFailure
+		case <-networkTick:
+			networkTick = nil
+			resetBudget()
+			if attempt >= len(recoveryDelays) {
+				armNetwork()
+				continue
 			}
-			failures = 0
-			if m.recoverSession(s, attempt, failed) {
+			if tryRecovery(false) {
+				return
+			}
+		case <-failureTick:
+			failureTick = nil
+			first, second = time.Time{}, time.Time{}
+			if tryRecovery(true) {
 				return
 			}
 			retry = false
@@ -130,21 +140,38 @@ func (m *Manager) observeRecovery(s *recoverySession, attempt int, retry bool) {
 	}
 }
 
+// A failed manual preparation leaves this observer alive. Wait without
+// opMu and return with the lock held only if we still own the session.
+func (m *Manager) lockRecovery(s *recoverySession) bool {
+	for {
+		m.opMu.Lock()
+		if m.recovery != s {
+			m.opMu.Unlock()
+			return false
+		}
+		if m.pending == nil {
+			return true
+		}
+		done := m.pending.done
+		m.opMu.Unlock()
+		select {
+		case <-done:
+		case <-s.done:
+			return false
+		}
+	}
+}
+
 // Recompile only the previously applied input. A subscription may already
 // point at a different server for the next manual start. Never publish that
 // selection, reload a remote profile or write settings during recovery.
-func (m *Manager) recoverSession(s *recoverySession, attempt int, failed bool) bool {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	if m.recovery != s {
-		return true
-	}
-	if m.pending != nil || !s.online() || attempt >= len(recoveryDelays) {
+func (m *Manager) recoverSessionLocked(s *recoverySession, attempt int, failed bool) bool {
+	if !s.online() || attempt >= len(recoveryDelays) {
 		return false
 	}
 	st := m.applied()
 	in := m.appliedInput
-	if st.State != engine.StateConnected || in.ActiveNode == nil || in.ActiveNode.ID != st.ActiveNodeID || in.ActiveNode.SourceID != st.ActiveNodeSourceID {
+	if m.liveNode(st) == nil {
 		return false
 	}
 	m.mu.Lock()

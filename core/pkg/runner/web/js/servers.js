@@ -497,8 +497,8 @@ async function removeSource(button) {
   if (!source) return;
   const manual = source.source_id === 'manual';
   const name = button.closest('.node-group-head, .server-row')?.querySelector('.node-group-name, .node-name')?.textContent || source.name;
-  const message = manual ? t('group.removeServerMsg', { name: source.name }) : t('group.removeSubMsg', { name });
-  if (!await confirmDisconnect(message, manual ? t('group.removeServerTitle') : t('group.removeSubTitle'), t('common.delete'))) return;
+  const message = () => manual ? t('group.removeServerMsg', { name: source.name }) : t('group.removeSubMsg', { name });
+  if (!await confirmDisconnect(message, () => manual ? t('group.removeServerTitle') : t('group.removeSubTitle'), () => t('common.delete'), {destructive:true})) return;
   sourceBusy = true;
   updateSourceButtons();
   const patch = {source_edit:{remove:source.key}};
@@ -507,7 +507,7 @@ async function removeSource(button) {
       await api('/api/config', 'POST', patch);
     } catch (e) {
       if (!e.confirmNodeID) throw e;
-      if (!await confirmDisconnect(t('group.disconnectActiveSourceMsg'), t('group.disconnectVpnTitle'))) return;
+      if (!await confirmDisconnect(() => t('group.disconnectActiveSourceMsg'), () => t('group.disconnectVpnTitle'), () => t('modal.disconnect.btn'), {destructive:true})) return;
       await api('/api/config', 'POST', patch, Object.assign({}, e.sentHeaders, {'X-Neeo-Confirm-Disconnect':e.confirmNodeID}));
     }
     cancelPing();

@@ -146,6 +146,22 @@ func TestGroupRefreshAPIAndPreferences(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("%s: got %d, want %d", path, w.Code, status)
 		}
+		if status == http.StatusBadRequest {
+			var reply struct {
+				Error   string   `json:"error"`
+				Problem *problem `json:"problem"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Error == "" || reply.Problem == nil || reply.Problem.Code != "subscription" {
+				t.Fatalf("missing subscription problem: %s", w.Body)
+			}
+			want := "missingSubscription"
+			if body == `{"source_id":"unknown"}` {
+				want = "unknownSubscription"
+			}
+			if reply.Problem.DetailCode != want {
+				t.Fatalf("subscription detail = %q, want %q", reply.Problem.DetailCode, want)
+			}
+		}
 	}
 	const all = "/api/refresh-nodes?compact=1"
 	const single = all + "&scope=single"

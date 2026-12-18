@@ -14,6 +14,7 @@ import (
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/engine"
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
 
 func routeTime() string { return time.Now().Format("02.01.2006 15:04:05") }
@@ -286,7 +287,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 			}
 			if op.decision == "keep" {
 				p.clearPending()
-				p.Result = "Оставлена текущая версия"
+				p.ResultCode, p.Result = resultKept, "Оставлена текущая версия"
 				return b.publish(ctx, before, cfg, p, compiler.CompileInput{}, false)
 			}
 			*p = *p.Pending
@@ -347,12 +348,20 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		cfg.HTTPApproved = a.approved
 		if !op.refresh && (p.ID == "" || p.RawCache == "") && len(cfg.Modules) == 0 {
 			insp, err = b.publish(ctx, before, cfg, p, compiler.CompileInput{}, false)
-			insp.Warnings = b.warnings
+			insp.setWarnings(b.warnings)
 			return insp, err
 		}
 	}
 	expected := p.EffectiveFinal
-	node := selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
+	var node *subparser.Node
+	if p.ID == cfg.ActiveConfigID && cfg.RoutingMode == string(compiler.RoutingModeConfig) {
+		m.opMu.Lock()
+		node = m.liveNode(m.applied())
+		m.opMu.Unlock()
+	}
+	if node == nil {
+		node = selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
+	}
 	input, err := b.prepare(p, node)
 	if err != nil {
 		return insp, err
@@ -371,7 +380,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		*p = old
 		p.Resources, p.NetworkFormat = refs, format
 		insp, err = b.publish(ctx, before, cfg, p, input, false)
-		insp.Warnings = b.warnings
+		insp.setWarnings(b.warnings)
 		return insp, err
 	}
 	p.LastAttempt = routeTime()
@@ -380,12 +389,12 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		p.Revision = GenerateSessionToken()
 		p.Started = false
 	}
-	p.Result = "Проверено"
+	p.ResultCode, p.Result = resultChecked, "Проверено"
 	if len(p.Advisories) > 0 {
-		p.Result = "Проверено. Есть примечания в редакторе"
+		p.ResultCode, p.Result = resultNotes, "Проверено. Есть примечания в редакторе"
 	}
 	if len(b.warnings) > 0 {
-		p.Result = "Проверено с предупреждениями"
+		p.ResultCode, p.Result = resultWarnings, "Проверено с предупреждениями"
 	}
 	if !b.pinned && op.modules == nil && op.edit == nil && final != "" && final != p.EffectiveFinal {
 		if p.ID == "" {
@@ -397,7 +406,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		p.Pending, p.PendingFinal, p.PendingID = proposal, proposal.EffectiveFinal, GenerateSessionToken()
 		p.EffectiveFinal = final
 		p.LastAttempt = routeTime()
-		p.Result = fmt.Sprintf("FINAL %s → %s. До подтверждения действует прежняя версия", final, p.PendingFinal)
+		p.ResultCode, p.Result = resultPending, fmt.Sprintf("FINAL %s → %s. До подтверждения действует прежняя версия", final, p.PendingFinal)
 		cfg.Databases = before.Databases
 		cfg.CountryMMDBURL, cfg.ASNMMDBURL = before.CountryMMDBURL, before.ASNMMDBURL
 		return b.publish(ctx, before, cfg, p, input, false)
@@ -415,7 +424,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 	}
 	insp, err = b.publish(ctx, before, cfg, p, input, changed)
 	if op.geo && !op.refresh {
-		insp.Warnings = b.warnings
+		insp.setWarnings(b.warnings)
 	}
 	return insp, err
 }
@@ -435,7 +444,7 @@ func (b *routeBuild) publish(ctx context.Context, before, cfg UserConfig, p *Con
 	}
 	st := m.applied()
 	if changed && st.State == engine.StateConnected && st.RoutingMode == "config" && p.ID == cfg.ActiveConfigID {
-		if in.ActiveNode == nil || st.ActiveNodeID != in.ActiveNode.ID {
+		if in.ActiveNode == nil || st.ActiveNodeID != in.ActiveNode.ID || st.ActiveNodeSourceID != in.ActiveNode.SourceID {
 			return ConfInspection{}, errors.New("активный сервер изменился, выберите сервер заново")
 		}
 		if b.planHash != "" && b.planHash == m.activePlanHash && st.ActiveConfigID == p.ID && st.ActiveNodeSourceID == in.ActiveNode.SourceID && st.ActiveNodeName == in.ActiveNode.Name {
@@ -471,7 +480,7 @@ func (m *Manager) recordAttempt(ctx context.Context, background bool, before Use
 		return
 	}
 	p.LastAttempt = routeTime()
-	p.Result = "Обновление не применено. " + engine.RedactSecrets(reason.Error())
+	p.ResultCode, p.Result = resultFailed, "Обновление не применено. "+engine.RedactSecrets(reason.Error())
 	if err := m.commitRoutes(cfg, false); err != nil {
 		m.orch.Logs().Ingest("WARN", "updater", "не удалось сохранить результат проверки")
 	}

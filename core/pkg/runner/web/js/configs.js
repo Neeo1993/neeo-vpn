@@ -51,7 +51,7 @@ function renderConfigsList(cfg) {
       : (c.can_restore ? decision('restore', c.revision, t('rules.restorePrev')) : '');
     const report = (c.result || c.effective_final || actions)
       ? '<div class="route-result">' + (c.effective_final ? 'FINAL ' + esc(c.effective_final) + ' · ' : '')
-        + esc([c.last_attempt, c.result].filter(Boolean).join(' · '))
+        + esc([c.last_attempt, profileResult(c)].filter(Boolean).join(' · '))
         + (c.pending_id ? '<div>' + esc(t('rules.pendingFinalPrompt', { final: c.pending_final })) + '</div>' : '')
         + (actions ? '<div class="row">' + actions + '</div>' : '') + '</div>' : '';
     return '<div class="list-row ' + (isAct ? 'selected' : '') + '">'
@@ -73,7 +73,7 @@ function renderConfigsList(cfg) {
 }
 
 async function decideConfig(id, action, token) {
-  if (action === 'restore' && !await confirmDisconnect(t('rules.restoreConfirmMsg'), t('rules.restoreConfirmTitle'), t('rules.restoreConfirmBtn'))) return;
+  if (action === 'restore' && !await confirmDisconnect(() => t('rules.restoreConfirmMsg'), () => t('rules.restoreConfirmTitle'), () => t('rules.restoreConfirmBtn'))) return;
   try {
     const res = await api('/api/configs/decision', 'POST', { id, action, token });
     if (editingConf?.id === id && action !== 'keep') renderConfigDetail(res.conf);
@@ -102,19 +102,22 @@ function closeConfigDetail() {
   go(previousNavBeforeDetail || 'configs');
 }
 
-function renderConfigDetail(conf) {
-  editingConf = conf;
+function renderConfigLabels(conf) {
   const notice = document.getElementById('routeWarnings');
-  notice.textContent = (conf.warnings || []).join('\n');
+  notice.textContent = warningTexts(conf.warnings, conf.warning_messages).join('\n');
   notice.style.display = notice.textContent ? 'block' : 'none';
-  editingCustomRules = (conf.custom_rules || []).map(r => Object.assign({}, r));
 
   const isActive = selectedProfileID() === conf.id;
   document.getElementById('detailTitle').textContent = conf.name || t('rules.setTitle');
   document.getElementById('detailSubtitle').textContent = (conf.source || t('rules.localSet')) + (conf.last_updated ? t('rules.updatedAt', { date: conf.last_updated }) : '');
   document.getElementById('detailMakeActiveBtn').style.display = isActive ? 'none' : 'inline-flex';
   document.getElementById('detailRefreshBtn').textContent = conf.source ? t('rules.refreshFromUrl') : t('rules.refreshDeps');
+}
 
+function renderConfigDetail(conf) {
+  editingConf = conf;
+  renderConfigLabels(conf);
+  editingCustomRules = (conf.custom_rules || []).map(r => Object.assign({}, r));
   document.getElementById('edName').value = conf.name || '';
   document.getElementById('edSource').value = conf.source || '';
   document.getElementById('confRawEditor').value = conf.raw || '';
@@ -435,7 +438,7 @@ async function saveAndFetchGeo() {
       country:document.getElementById('mmdbUrl').value.trim(), asn:document.getElementById('asnMmdbUrl').value.trim()
     });
     if (res.conf) updateGeoPills(res.conf);
-    toast(res.warnings?.length ? t('settings.geoCheckedWarn', { warn: res.warnings.join(' ') }) : t('settings.geoCheckedOk'));
+    toast(res.warnings?.length ? t('settings.geoCheckedWarn', { warn: warningTexts(res.warnings, res.conf?.warning_messages).join(' ') }) : t('settings.geoCheckedOk'));
     await loadState(false);
   } catch (e) { toast(t('common.errorPrefix', { msg: e.message })); }
   finally { btn.disabled = false; btn.textContent = t('settings.geoSaveFetch'); }

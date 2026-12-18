@@ -103,15 +103,15 @@ function renderBanners(st, cfg, problem = appState?.problem) {
   }
 
   const warnEl = document.getElementById('warnBanner');
-  const warns = [...(appState?.warnings || [])];
+  const warns = warningTexts(appState?.warnings, appState?.warning_messages);
   const pending = (cfg.configs || []).filter(c => c.pending_id);
   pending.forEach(c => warns.push(t('warn.pendingFinal', { name: c.name, cur: c.effective_final, next: c.pending_final })));
   const current = (cfg.configs || []).find(c => c.id === cfg.active_config_id);
   const effMode = (st.state === 'connected' && st.routing_mode) ? st.routing_mode : (cfg.routing_mode || 'config');
   if (effMode === 'config') {
-    (current?.diagnostics || []).forEach(w => { if (!warns.includes(w)) warns.push(w); });
+    warningTexts(current?.diagnostics, appState?.diagnostic_messages?.[current?.id]).forEach(w => { if (!warns.includes(w)) warns.push(w); });
   }
-  if (current?.result?.startsWith('Обновление не применено')) warns.push(current.result);
+  if (current?.result_code === 'failed') warns.push(profileResult(current));
   const hosts = [...new Set(Object.values(cfg.http_approved || {}))];
   const http = document.getElementById('httpSources');
   http.textContent = hosts.length ? t('warn.httpApproved', { hosts: hosts.join(', ') }) : '';

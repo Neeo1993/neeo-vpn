@@ -162,3 +162,42 @@ func TestThemeSaveWithLargeProfiles(t *testing.T) {
 		t.Fatal("large profile in summary")
 	}
 }
+
+func TestLocalizedNoticesKeepLegacyData(t *testing.T) {
+	m, _ := setupSelection(t)
+	cfg := m.GetConfig()
+	p := &cfg.Configs[0]
+	p.Result = "Обновление не применено. истекло время загрузки"
+	p.Diagnostics = []string{"Модуль «Example» пропущен. не удалось получить ответ от источника", "Country.mmdb. Используется сохранённая база. истекло время загрузки"}
+	if err := m.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.lastWarnings = []string{"Подписка 2. HTTP 503"}
+	m.mu.Unlock()
+	w := httptest.NewRecorder()
+	m.serveState(w, nil)
+	var state struct {
+		Config      UserConfig
+		Warnings    []string
+		Messages    []uiNotice            `json:"warning_messages"`
+		Diagnostics map[string][]uiNotice `json:"diagnostic_messages"`
+		Reasons     map[string]string     `json:"result_reasons"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Config.Configs[0].ResultCode != resultFailed || state.Config.Configs[0].Result != p.Result || state.Reasons[p.ID] != "timeout" {
+		t.Fatal("lost legacy result or localized reason")
+	}
+	if len(state.Messages) != 1 || state.Messages[0] != (uiNotice{Code: "subscription", Value: "2", Count: "HTTP 503"}) || state.Warnings[0] != "Подписка 2. HTTP 503" {
+		t.Fatal("subscription warning changed")
+	}
+	d := state.Diagnostics[p.ID]
+	if len(d) != 2 || d[0] != (uiNotice{Code: "moduleSkipped", Value: "Example", Reason: "unavailable"}) || d[1].Code != "databaseCached" || d[1].Value != "Country.mmdb" {
+		t.Fatalf("unexpected diagnostics: %+v", d)
+	}
+	if m.GetConfig().Configs[0].ResultCode != "" || diskSettings(t, m).Configs[0].ResultCode != "" {
+		t.Fatal("UI read changed persisted profile")
+	}
+}

@@ -8,7 +8,7 @@
 | --- | --- |
 | `make test-core` | Тесты Go. Для проверки собранного JavaScript установите Node.js, иначе соответствующий тест пропускается |
 | `make check-core` | Наличие Node.js, модули Go, `go vet`, тесты с `-race` и `NEEO_STRESS=1` |
-| `make check-windows` | Модуль и тесты установщика, `go vet` и кросс-компиляцию `main_windows.go` (во временной копии с фиктивными `.gz`), деинсталлятора и клиента amd64 без упаковки DLL |
+| `make check-windows` | Встроенные страницы установщика и деинсталлятора через Node.js, модуль и тесты установщика, `go vet` и кросс-компиляцию `main_windows.go` (во временной копии с фиктивными `.gz`), деинсталлятора и клиента amd64 без упаковки DLL |
 | `make check-android` | Контрольные суммы обёртки Gradle, затем `testDebugUnitTest` с JDK 17 и Android SDK |
 | `make build-test` | Локальные тесты и сборку обеих платформ, проверку содержимого установщика, `testReleaseUnitTest`, подпись APK и соответствие встроенного ядра |
 
@@ -27,14 +27,14 @@ NEEO_TEST_BUNDLE="$PWD/dist/release/X.Y.Z" make check-core
 | Область | Проверки |
 | --- | --- |
 | Настройки и протоколы | [compatibility_test.go](../core/pkg/runner/compatibility_test.go) проверяет перезапуск, разные типы узлов в режимах PROXY, CONFIG и DIRECT, компиляцию и схему с имитацией туннеля |
-| Группы подписок | [ui_sources_test.go](../core/pkg/runner/ui_sources_test.go) проверяет количество обращений к каждому источнику, ошибочные запросы, переименование, удаление и сохранение настроек. [grouping_test.go](../core/pkg/runner/grouping_test.go) проверяет одинаковые названия и старый кэш |
-| Переключение и остановка | [connection_state_test.go](../core/pkg/runner/connection_state_test.go), [selection_test.go](../core/pkg/runner/selection_test.go) и [node_cache_test.go](../core/pkg/runner/node_cache_test.go) проверяют приоритет ручных действий, отмену, откат и обновление во время работы |
-| Восстановление | [recovery_test.go](../core/pkg/runner/recovery_test.go) проверяет таймеры, физический DNS, старые настройки и сохранение работающего узла при смене адреса в подписке |
+| Группы подписок | [ui_sources_test.go](../core/pkg/runner/ui_sources_test.go) проверяет количество обращений к каждому источнику, ответы HTTP 400 с полями `error` и `problem` для ошибочных запросов, переименование, удаление и сохранение настроек. [grouping_test.go](../core/pkg/runner/grouping_test.go) проверяет одинаковые названия и старый кэш |
+| Переключение и остановка | [connection_state_test.go](../core/pkg/runner/connection_state_test.go), [selection_test.go](../core/pkg/runner/selection_test.go) и [node_cache_test.go](../core/pkg/runner/node_cache_test.go) проверяют приоритет ручных действий, отмену, откат, смену режима и обновление активных правил после смены адреса в подписке |
+| Восстановление | [recovery_test.go](../core/pkg/runner/recovery_test.go) проверяет независимость таймеров, смену DNS и возобновление трафика во время неудачного переключения, старые настройки и сохранение работающего узла при смене адреса в подписке |
 | Правила и DNS | [route_update_test.go](../core/pkg/runner/route_update_test.go), [geo_cache_test.go](../core/pkg/runner/geo_cache_test.go) и [dns_policy_test.go](../core/pkg/engine/dns_policy_test.go) проверяют согласие на HTTP, обновление правил, кэш и маршрутизацию DNS |
-| Интерфейс | `TestWebDocumentContract` проверяет страницы обеих платформ и маршруты API. [web_contract.cjs](../core/pkg/runner/testdata/web_contract.cjs) проверяет синтаксис, идентификаторы, обработчики, паритет словарей `I18N.ru`/`I18N.en` и ключей `data-i18n*`/`t(...)`, переключение языка, модальное окно «Поддержать разработку», действия групп, пинг и боковую панель |
+| Интерфейс | `TestWebDocumentContract` проверяет страницы обеих платформ и маршруты API. [web_contract.cjs](../core/pkg/runner/testdata/web_contract.cjs) проверяет синтаксис, идентификаторы, обработчики, паритет словарей `I18N.ru`/`I18N.en` и ключей `data-i18n*`/`t(...)`, ключи в camelCase, параметры подстановки, переключение языка при открытых диалогах HTTP и FINAL, модальное окно «Поддержать разработку», действия групп, пинг и боковую панель |
 | Android | [Модульные тесты](../android/app/src/test/java/com/neeovpn/android/core/) проверяют адрес и токен сессии, выбор физической сети и исключение DNS туннеля. Для входа в WebView есть также `TestAndroidUIOriginAndDocument` |
 
-При изменениях в установщике или деинсталляторе отдельно проверьте JavaScript, идентификаторы, обработчики и маршруты встроенных страниц. Проверка WebUI ядра охватывает только клиент.
+[Тест встроенных страниц Windows](../installer/windows/testdata/web_contract.cjs) входит в `make check-windows`. Он проверяет JavaScript, идентификаторы, обработчики, маршруты и оба языка. При ошибке сохранения настроек после установки проверяет повторную попытку и закрытие по команде пользователя.
 
 ## Измерения
 

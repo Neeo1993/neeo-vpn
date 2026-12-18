@@ -56,7 +56,7 @@ func (m *Manager) SetRoutingMode(ctx context.Context, mode string) (engine.Statu
 		return m.applied(), nil
 	}
 	cfg.RoutingMode = norm
-	return m.applySelectionLocked(ctx, cfg, true)
+	return m.applySelectionLocked(ctx, cfg, reloadRoutes)
 }
 
 // SelectNode switches directly from the current node to a validated candidate.
@@ -77,15 +77,35 @@ func (m *Manager) SelectNode(ctx context.Context, id string) (engine.StatusSnaps
 		return st, nil
 	}
 	cfg.chooseNode(node)
-	return m.applySelectionLocked(ctx, cfg, true)
+	return m.applySelectionLocked(ctx, cfg, switchServer)
 }
 
-func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, reload bool) (engine.StatusSnapshot, error) {
+type connectionAction int
+
+const (
+	startTunnel connectionAction = iota
+	switchServer
+	reloadRoutes
+	saveProfile
+)
+
+// The catalog can already contain the next server after a subscription refresh.
+// Routing changes must use the live transport, even if it is no longer listed.
+// Caller holds opMu.
+func (m *Manager) liveNode(st engine.StatusSnapshot) *subparser.Node {
+	n := m.appliedInput.ActiveNode
+	if st.State != engine.StateConnected || n == nil || n.ID != st.ActiveNodeID || n.SourceID != st.ActiveNodeSourceID {
+		return nil
+	}
+	return n
+}
+
+func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, action connectionAction) (engine.StatusSnapshot, error) {
 	ctx, op := m.beginConnection(ctx, cfg, false)
 	defer m.finishConnection(op)
 	st := m.applied()
-	if reload && st.State == engine.StateConnected {
-		return m.startLocked(ctx, cfg, op, true)
+	if action != saveProfile && st.State == engine.StateConnected {
+		return m.startLocked(ctx, cfg, op, action)
 	}
 	err := m.commitSelection(cfg)
 	m.notifyStatus()
@@ -128,7 +148,11 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 	for _, c := range cfg.Configs {
 		if c.ID == id {
 			cfg.ActiveConfigID = id
-			return m.applySelectionLocked(ctx, cfg, cfg.RoutingMode == string(compiler.RoutingModeConfig))
+			action := saveProfile
+			if cfg.RoutingMode == string(compiler.RoutingModeConfig) {
+				action = reloadRoutes
+			}
+			return m.applySelectionLocked(ctx, cfg, action)
 		}
 	}
 	return m.applied(), errors.New("набор правил не найден")
@@ -185,20 +209,28 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 		}
 		cfg = m.GetConfig()
 	}
-	return m.startLocked(ctx, cfg, op, false)
+	return m.startLocked(ctx, cfg, op, startTunnel)
 }
 
-func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, op *connectionOperation, allowConnected bool) (engine.StatusSnapshot, error) {
+func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, op *connectionOperation, action connectionAction) (engine.StatusSnapshot, error) {
 	defer m.notifyStatus()
 	if cfg.NodeSelectionRequired {
 		return m.applied(), errors.New("выберите сервер для подключения")
 	}
-	activeNode := selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
+	var activeNode *subparser.Node
+	if action == reloadRoutes {
+		activeNode = m.liveNode(m.applied())
+	} else {
+		activeNode = selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
+	}
 	if activeNode == nil {
 		return m.applied(), errors.New("выбранный сервер недоступен (обновите подписку или выберите другой сервер)")
 	}
-	cfg.chooseNode(activeNode)
+	if action != reloadRoutes {
+		cfg.chooseNode(activeNode)
+	}
 	op.target = cfg.desired()
+	op.target.nodeID, op.target.nodeName, op.target.sourceID = activeNode.ID, activeNode.Name, activeNode.SourceID
 	var compileInput compiler.CompileInput
 	var planHash string
 	var warnings []string
@@ -234,13 +266,19 @@ func (m *Manager) startLocked(ctx context.Context, cfg UserConfig, op *connectio
 		if err != nil {
 			return m.applied(), err
 		}
-		if !allowConnected {
+		if action == startTunnel {
 			if st := m.applied(); st.State == engine.StateConnected {
 				return st, nil
 			}
 		}
+		var current *subparser.Node
+		if action == reloadRoutes {
+			current = m.liveNode(m.applied())
+		}
 		m.mu.Lock()
-		current := selectNode(m.nodes, activeNode.ID, "", activeNode.SourceID)
+		if action != reloadRoutes {
+			current = selectNode(m.nodes, activeNode.ID, "", activeNode.SourceID)
+		}
 		stale := sources != m.sourcesVersion || !sameConnectionSettings(before, m.cfg) ||
 			!reflect.DeepEqual(activeNode, current)
 		m.mu.Unlock()
@@ -334,7 +372,7 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 	m.orch.Logs().Ingest("INFO", "service", "auto-connecting to last selected server on launch")
 	ctx, op := m.beginConnection(ctx, cfg, true)
 	defer m.finishConnection(op)
-	_, err := m.startLocked(ctx, cfg, op, false)
+	_, err := m.startLocked(ctx, cfg, op, startTunnel)
 	return true, err
 }
 

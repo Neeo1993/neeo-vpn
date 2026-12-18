@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -68,7 +69,7 @@ func registerSubscriptionsAPI(mux *http.ServeMux, mgr *Manager) {
 		if err != nil || (len(body) > 0 && (json.Unmarshal(body, &req) != nil || req == nil)) ||
 			(scope != "" && scope != "single") || len(req) > 1 ||
 			((scope == "single" || len(req) != 0) && strings.TrimSpace(req["source_id"]) == "") {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Укажите подписку для обновления"})
+			writeOperationError(w, "subscription", errors.New("Укажите подписку для обновления"), nil)
 			return
 		}
 		nodes, warnings, err := mgr.RefreshSubscription(sourceContext(r), req["source_id"])

@@ -38,20 +38,26 @@ type RuleSetCacheInfo struct {
 
 // ConfInspection gives the UI both the raw .conf text, custom rules, and parsed structure for editing.
 type ConfInspection struct {
-	Revision    string             `json:"revision,omitempty"`
-	Fallback    confparser.Policy  `json:"fallback_final,omitempty"`
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Source      string             `json:"source"`
-	Loaded      bool               `json:"loaded"`
-	Raw         string             `json:"raw"`
-	CustomRules []CustomRuleEntry  `json:"custom_rules"`
-	LastUpdated string             `json:"last_updated,omitempty"`
-	Parsed      *confparser.Config `json:"parsed,omitempty"`
-	RuleSets    []RuleSetCacheInfo `json:"rule_sets"`
-	CountryDB   bool               `json:"country_mmdb_cached"`
-	ASNDB       bool               `json:"asn_mmdb_cached"`
-	Warnings    []string           `json:"warnings,omitempty"`
+	Revision        string             `json:"revision,omitempty"`
+	Fallback        confparser.Policy  `json:"fallback_final,omitempty"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Source          string             `json:"source"`
+	Loaded          bool               `json:"loaded"`
+	Raw             string             `json:"raw"`
+	CustomRules     []CustomRuleEntry  `json:"custom_rules"`
+	LastUpdated     string             `json:"last_updated,omitempty"`
+	Parsed          *confparser.Config `json:"parsed,omitempty"`
+	RuleSets        []RuleSetCacheInfo `json:"rule_sets"`
+	CountryDB       bool               `json:"country_mmdb_cached"`
+	ASNDB           bool               `json:"asn_mmdb_cached"`
+	Warnings        []string           `json:"warnings,omitempty"`
+	WarningMessages []uiNotice         `json:"warning_messages,omitempty"`
+}
+
+func (c *ConfInspection) setWarnings(warnings []string) {
+	c.Warnings = warnings
+	c.WarningMessages = warningMessages(warnings)
 }
 
 // prefetchUnloadedPresets downloads preset .conf profiles (with Source set but empty RawCache)
@@ -165,6 +171,7 @@ func (m *Manager) uiConfigLocked() UserConfig {
 	for i := range cfg.Configs {
 		p := &cfg.Configs[i]
 		p.CanRestore = p.Previous != nil
+		p.ResultCode = p.uiResultCode()
 		p.Pending, p.Previous = nil, nil
 	}
 	return cfg
@@ -242,6 +249,7 @@ func (m *Manager) inspectConf(cfg UserConfig, id string) ConfInspection {
 			}
 		}
 	}
+	insp.WarningMessages = warningMessages(insp.Warnings)
 	return insp
 }
 
