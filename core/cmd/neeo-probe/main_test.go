@@ -37,6 +37,29 @@ func TestProbeAddress(t *testing.T) {
 	}
 }
 
+func TestLandingPageProbe(t *testing.T) {
+	for _, tt := range []struct {
+		code, size int
+		ok         bool
+	}{{200, 2048, true}, {200, 100, false}, {302, 2048, false}, {404, 2048, false}} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/" || r.Host != "www.youtube.com" || r.Header.Get("Cookie") != "" {
+				t.Error("unexpected request")
+			}
+			w.WriteHeader(tt.code)
+			_, _ = w.Write(make([]byte, tt.size))
+		}))
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		cfg := &tls.Config{RootCAs: roots, ServerName: "example.com"}
+		result := request(t.Context(), "www.youtube.com", srv.Listener.Addr().String(), false, cfg)
+		srv.Close()
+		if result.OK != tt.ok || result.HTTP != tt.code {
+			t.Fatalf("landing %+v: %+v", tt, result)
+		}
+	}
+}
+
 func TestHTTP3Probe(t *testing.T) {
 	// Reuse a test-only certificate. No external DNS or Internet connection.
 	fixture := httptest.NewTLSServer(nil)

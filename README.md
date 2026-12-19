@@ -52,11 +52,15 @@ README описывает текущую ветку. Список изменен
 
 При обновлении Neeo сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
 
-На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля и не скрывает ваш IP. В разделе «Стратегии» можно добавлять сервисы и домены, учитывать поддомены, выбирать цели проверки и закреплять стратегию. По умолчанию включены YouTube, Discord и Telegram Web. GitHub доступен как дополнительный профиль.
+На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля и не скрывает ваш IP. В стандартном списке три сервиса — YouTube, Discord и Telegram. Обновление сохраняет изменённые и добавленные сервисы.
 
-Откройте «Стратегии» → «Сервисы» → нужный сервис. Выберите «HTTPS · TCP» или «QUIC · HTTP/3». В списке «Все варианты» откройте «Подробнее», посмотрите параметры и нажмите «Выбрать». Выбор действует для текущей сети до следующего успешного подбора. «Закрепить стратегию» сохраняет вариант для всех сетей. «Проверить сейчас» сравнивает варианты выбранного протокола. Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Совпадающие правила объединены. В «Ресурсах» можно загрузить обновлённые стандартные домены и проверить список перед сохранением. Обновление приложения сохраняет ваши списки.
+«Управлять стратегиями автоматически» включено по умолчанию. При запуске AntiDPI, раз в час и после смены сети Neeo проверяет сервисы, сохраняет результаты по сети и применяет рабочие варианты. На HTTPS проверяются отмеченные домены, на HTTP/3 — первый отмеченный домен. Фоновая проверка длится до четырёх минут. При следующем запуске приоритет получают ещё не проверенные варианты. HTTP/3 доступен не на всех сайтах.
 
-Автоподбор включён по умолчанию. Во время работы AntiDPI клиент проверяет отмеченные хосты при запуске, каждый час и после смены сети. Для TCP 443 проверяются все отмеченные хосты, для HTTP/3 по UDP 443 — первый отмеченный домен. Выбор и закрепление независимы для каждого протокола. Отсутствие ответа по QUIC может означать, что сайт не поддерживает HTTP/3. Воспроизведение видео и голосовые звонки проверяйте отдельно.
+В «Стратегиях» можно начать полную проверку и посмотреть замеры по каждому сервису. Чтобы самому выбрать вариант, отключите автоматическое управление в настройках AntiDPI. Откройте сервис, выберите HTTPS или QUIC и нажмите «Применить» в строке стратегии. «Закрепить стратегию» сохраняет выбор для всех сетей. Можно изменить ресурсы сервиса и отдельно включить периодические проверки. При обновлении установок с ручными закреплениями или отключённым автоподбором остаётся ручное управление.
+
+Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Одинаковые правила объединены.
+
+«Голосовые вызовы» — отдельная экспериментальная настройка, изначально выключенная. Она обрабатывает установление голосового соединения в Discord и Telegram Desktop. В браузерах для Discord обрабатываются только отдельные сигналы. Открытие страницы не подтверждает воспроизведение видео или звук в звонке. Проверьте их отдельно.
 
 Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
 
@@ -173,11 +177,15 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
 
 Neeo keeps identical WinDivert files during updates. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
 
-Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI runs without a tunnel and leaves your IP visible. Strategies lets you add services and domains, include subdomains, select test targets and pin a strategy. YouTube, Discord and Telegram Web are enabled by default. GitHub is available as an optional profile.
+Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI works without a tunnel and leaves your IP visible. The three default services are YouTube, Discord and Telegram. Updates preserve edited and custom services.
 
-Open Strategies → Services and select a service. Choose HTTPS · TCP or QUIC · HTTP/3. Under All options, open Details to inspect the parameters and choose Select. This choice applies to the current network until the next successful selection. Pin strategy keeps it on all networks. Test now compares options for the selected protocol. Including an untreated control, there are 58 TCP and 14 QUIC options. These include 45 TLS and 13 QUIC profiles from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0), with duplicates merged. In Resources, load the updated default domains and review the list before saving. App updates preserve your lists.
+Manage strategies automatically is on by default. When AntiDPI starts, every hour and after a network change, Neeo checks services, saves results per network and applies working options. HTTPS tests cover all marked hosts. HTTP/3 tests use the first marked host. Background checks run for up to four minutes. The next check prioritizes untested options. Some sites do not offer HTTP/3.
 
-Automatic selection is on by default. While AntiDPI is active, the client checks selected hosts on start, hourly and after a network change. TCP 443 checks cover all marked hosts. HTTP/3 over UDP 443 checks use the first marked domain. Each protocol has its own selection and pin. A failed QUIC check can mean that the site does not support HTTP/3. Verify video playback and voice calls separately.
+Open Strategies to run a full check and see measurements by service. For manual selection, turn off automatic management in AntiDPI settings. Open a service, choose HTTPS or QUIC and click Apply next to a strategy. Pin strategy keeps it on all networks. You can edit service resources and enable periodic checks separately. Upgrades keep manual management for installations with existing pins or automatic selection turned off.
+
+Including the untreated control, there are 58 TCP and 14 QUIC options. These include 45 TLS and 13 QUIC profiles from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0), with duplicates merged.
+
+Voice calls is a separate experimental option, off by default. It handles call setup for Discord and Telegram Desktop. Browser support covers only specific Discord signals. Loading the site cannot verify video playback or audio in calls. Check those separately.
 
 VPN assistance is also on by default. It applies only to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. VPN mode does not start winws2. You can turn off either feature independently in Settings.
 

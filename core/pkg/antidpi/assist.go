@@ -153,7 +153,7 @@ func (c *Controller) TestTLS(ep Endpoint, manual bool) error {
 	}
 	if !manual {
 		id := strings.TrimPrefix(ep.ID, "tls:")
-		if c.cancel != nil || !c.data.Config.Auto || c.data.Config.VPN[id] != "" || c.data.Config.Sources[id] != "" {
+		if c.cancel != nil || !c.data.Config.Auto || (!c.data.Config.Managed && (c.data.Config.VPN[id] != "" || c.data.Config.Sources[id] != "")) {
 			return nil
 		}
 	}

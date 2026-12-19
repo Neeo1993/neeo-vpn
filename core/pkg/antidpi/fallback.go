@@ -64,7 +64,7 @@ func (s *Session) policy() policy {
 		pin = cfg.VPN[s.id]
 	}
 	return policy{c.net, c.state.Generation, c.data.Networks[c.net]["verified:"+s.id].Choice,
-		!c.closed && c.state.Error != "corrupt" && cfg.Assist && cfg.Auto && pin == ""}
+		!c.closed && c.state.Error != "corrupt" && cfg.Assist && cfg.Auto && (cfg.Managed || pin == "")}
 }
 
 func (s *Session) Status() TransportStatus {

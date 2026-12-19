@@ -1,0 +1,252 @@
+package antidpi
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"sync"
+	"time"
+)
+
+// A working primary origin matters even when a CDN or gateway is down.
+// A candidate must keep every stable host and pass both rounds on the
+// primary. For equal coverage avoid switching on small timing fluctuations.
+func winner(scores []Score, prior string) string {
+	if prior == "" {
+		prior = Strategies()[1]
+	}
+	var current, best *Score
+	for i := range scores {
+		if scores[i].Strategy == prior {
+			current = &scores[i]
+		}
+	}
+	for i := range scores {
+		s := &scores[i]
+		if !stablePrimary(*s) {
+			continue
+		}
+		if current != nil && stablePrimary(*current) && !preserves(*s, *current) {
+			continue
+		}
+		if best == nil || coverage(*s) > coverage(*best) || coverage(*s) == coverage(*best) && s.MS < best.MS {
+			best = s
+		}
+	}
+	if best == nil || current != nil && stablePrimary(*current) && coverage(*best) == coverage(*current) && best.MS*100 >= current.MS*80 {
+		return prior
+	}
+	return best.Strategy
+}
+
+func stable(h HostScore) bool { return h.Total >= 2 && h.OK == h.Total }
+func stablePrimary(s Score) bool {
+	if len(s.Hosts) == 0 {
+		return s.Total >= 2 && s.OK == s.Total
+	}
+	return stable(s.Hosts[0])
+}
+func preserves(s, old Score) bool {
+	for i, h := range old.Hosts {
+		if i > 0 && stable(h) && (i >= len(s.Hosts) || !stable(s.Hosts[i])) {
+			return false
+		}
+	}
+	return true
+}
+func coverage(s Score) int {
+	n := 0
+	for _, h := range s.Hosts {
+		if stable(h) {
+			n++
+		}
+	}
+	return n
+}
+
+// Retained measurements are for display and rotation only. winner is only
+// called on the current sweep, before this merge.
+func mergeScores(fresh []Score, previous Result) []Score {
+	out := slices.Clone(fresh)
+	for _, s := range previous.Scores {
+		if slices.ContainsFunc(out, func(v Score) bool { return v.Strategy == s.Strategy }) {
+			continue
+		}
+		if s.Measured == 0 && !previous.At.IsZero() {
+			s.Measured = previous.At.UnixMilli()
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+type testSet struct {
+	Service
+	indexes []int
+}
+
+func quickLimit(id string) int {
+	if isQUIC(id) {
+		return 3
+	}
+	return 6
+}
+
+// Test direct and the last choice first. Prefer service-specific Flowseal
+// profiles among equally old measurements. Rotation survives app restarts.
+func (c *Controller) candidates(s Service) []int {
+	all := catalog(isQUIC(s.ID))
+	result := c.data.Networks[c.net][s.ID]
+	current := s.Strategy
+	if current == "" {
+		current = result.Choice
+	}
+	if current == "" {
+		current = defaultStrategy(s.ID)
+	}
+	indexes := []int{0}
+	if k := slices.Index(all, current); k > 0 {
+		indexes = append(indexes, k)
+	}
+	measured := map[string]int64{}
+	for _, score := range result.Scores {
+		measured[score.Strategy] = score.Measured
+	}
+	preferred := "flow-tls-general"
+	if isQUIC(s.ID) {
+		preferred = "flow-quic-general"
+	} else if s.ID == "youtube" {
+		preferred = "flow-youtube-general"
+	}
+	if k := slices.Index(all, preferred); k > 0 && !slices.Contains(indexes, k) {
+		indexes = append(indexes, k)
+	}
+	from := len(indexes)
+	for i := 1; i < len(all); i++ {
+		if !slices.Contains(indexes, i) {
+			indexes = append(indexes, i)
+		}
+	}
+	slices.SortStableFunc(indexes[from:], func(a, b int) int { return cmp.Compare(measured[all[a]], measured[all[b]]) })
+	return indexes
+}
+
+func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
+	if !manual {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+	}
+	defer c.finish(epoch, nil)
+	measured := map[string][]Score{}
+	// Round robin across services. Never leave a whole service waiting
+	// behind a slow, full sweep of another service.
+	for off := 0; len(targets) > 0; off += 3 {
+		var next []testSet
+		for _, s := range targets {
+			if ctx.Err() != nil {
+				return
+			}
+			c.mu.Lock()
+			if c.epoch != epoch {
+				c.mu.Unlock()
+				return
+			}
+			c.state.Testing = s.ID
+			c.state.Version++
+			c.mu.Unlock()
+			end := min(off+3, len(s.indexes))
+			scores := c.measureBatch(ctx, epoch, s, s.indexes[off:end])
+			if ctx.Err() != nil {
+				return
+			}
+			measured[s.ID] = append(measured[s.ID], scores...)
+			fresh := measured[s.ID]
+			result := Result{At: time.Now(), Scores: fresh}
+			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
+				return
+			}
+			if end == len(s.indexes) {
+				continue
+			}
+			if !manual && end >= quickLimit(s.ID) {
+				c.mu.Lock()
+				tested := len(c.data.Networks[c.net][s.ID].Scores)
+				c.mu.Unlock()
+				if tested >= len(s.indexes) && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total }) {
+					continue
+				}
+				// Fill missing measurements and expand a failing set. Only count work
+				// actually queued and keep incomplete rounds out of ranking.
+				c.mu.Lock()
+				if c.epoch != epoch {
+					c.mu.Unlock()
+					return
+				}
+				c.state.Total += 2 * len(scores[0].Hosts) * min(3, len(s.indexes)-end)
+				c.mu.Unlock()
+			}
+			next = append(next, s)
+		}
+		targets = next
+	}
+}
+
+func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, indexes []int) []Score {
+	quic := isQUIC(s.ID)
+	all := catalog(quic)
+	scores := make([]Score, len(indexes))
+	for round := 0; round < 2; round++ {
+		var wg sync.WaitGroup
+		for j, i := range indexes {
+			wg.Go(func() {
+				v := &scores[j]
+				v.Strategy = all[i]
+				host := 0
+				for _, r := range s.Resources {
+					if !r.Test {
+						continue
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					p := c.probe(ctx, i, r.Host, quic)
+					if round == 0 {
+						v.Hosts = append(v.Hosts, HostScore{})
+					}
+					h := &v.Hosts[host]
+					host++
+					h.Total++
+					if !p.OK || h.Sample.Failure == "" {
+						h.Sample = p
+					}
+					if p.OK {
+						v.OK++
+						h.OK++
+						v.MS += p.MS
+					}
+					v.Total++
+					c.mu.Lock()
+					if epoch != c.epoch {
+						c.mu.Unlock()
+						return
+					}
+					c.state.Done++
+					c.state.Version++
+					c.mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+	for i := range scores {
+		if scores[i].OK > 0 {
+			scores[i].MS /= int64(scores[i].OK)
+		}
+		scores[i].Measured = time.Now().UnixMilli()
+	}
+	return scores
+}

@@ -84,6 +84,7 @@ func TestFallbackStopsOnUnsafeOrStaleAttempt(t *testing.T) {
 	}
 	simulate(t, s, "", "direct")
 	cfg = Defaults()
+	cfg.Managed = false
 	cfg.VPN["server"] = "packet"
 	if err := c.Save(2, cfg); err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestSubscriptionRetriesOnlyBeforeGET(t *testing.T) {
 func TestLocalReportIsAnonymous(t *testing.T) {
 	c := newTest(t, &fakePlatform{}, t.TempDir())
 	cfg := Defaults()
-	cfg.Auto = false
+	cfg.Managed, cfg.Auto = false, false
 	cfg.Local = true
 	if err := c.Save(1, cfg); err != nil {
 		t.Fatal(err)

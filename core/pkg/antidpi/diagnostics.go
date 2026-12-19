@@ -10,6 +10,8 @@ import (
 // Report contains only allowlisted counters and categories. It is the entire
 // service response consumed by the offline Windows diagnostic tool.
 type Report struct {
+	Managed         bool             `json:"managed"`
+	Voice           bool             `json:"voice_enabled"`
 	Flowseal        string           `json:"flowseal,omitempty"`
 	Schema          int              `json:"schema"`
 	Version         string           `json:"version"`
@@ -121,7 +123,7 @@ type Check struct {
 func (c *Controller) Report() Report {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Report{Schema: 1, RebootRequired: c.state.DriverUpdate == "reboot", Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.DriverUpdate == "repair" || c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
+	return Report{Schema: 1, Managed: c.data.Config.Managed, Voice: c.data.Config.Voice, RebootRequired: c.state.DriverUpdate == "reboot", Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.DriverUpdate == "repair" || c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
 }
 
 // Check a bounded sample without committing the result or changing the
@@ -134,7 +136,7 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	c.diagnostic = cancel
-	targets := c.data.Config.Services
+	targets := c.data.Config.profiles()
 	results := c.data.Networks[c.net]
 	report.Testing = c.cancel != nil
 	report.Flowseal = "2.0.0"

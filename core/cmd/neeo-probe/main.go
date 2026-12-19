@@ -110,7 +110,14 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 		defer q.Close()
 		transport = q
 	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+h+"/", nil)
+	// Only the built-in landing pages have predictable content. Do not fetch
+	// bodies from user-configured sites, gateways or CDN roots.
+	method := http.MethodHead
+	switch h {
+	case "www.youtube.com", "discord.com", "web.telegram.org":
+		method = http.MethodGet
+	}
+	req, e := http.NewRequestWithContext(ctx, method, "https://"+h+"/", nil)
 	if e != nil {
 		return antidpi.Probe{Failure: "request"}
 	}
@@ -118,7 +125,17 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 	if e != nil {
 		return antidpi.Probe{Failure: antidpi.FailureCategory(e), Stage: []string{"tcp", "tls", "http", "quic"}[stage.Load()]}
 	}
-	res.Body.Close()
+	defer res.Body.Close()
+	if method == http.MethodGet {
+		// A successful handshake or response header alone misses stalls
+		// during the initial page load. Never store or follow the response.
+		if res.StatusCode != http.StatusOK {
+			return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
+		}
+		if _, err := io.CopyN(io.Discard, res.Body, 1024); err != nil {
+			return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
+		}
+	}
 	if h3 && res.ProtoMajor != 3 {
 		return antidpi.Probe{Stage: "quic", Failure: "http"}
 	}

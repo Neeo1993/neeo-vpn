@@ -20,7 +20,7 @@ import (
 var probeHash string
 
 var runtimeFiles = map[string]string{
-	"neeo-flow.lua":      "dc15faa1972869e751d1a80501161808b2119080947977e5ab43d03b3c43c0e2",
+	"neeo-flow.lua":      "da87aa21ccc1969e08161cb75868a108414928d330afa6764ace39fd263c4a59",
 	"cygwin1.dll":        "103104a52e5293ce418944725df19e2bf81ad9269b9a120d71d39028e821499b",
 	"WinDivert.dll":      "16abd6a029e65557c6a309bea7b13bf81fff4e193567582e1cddbf6719f323e0",
 	"WinDivert64.sys":    "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",

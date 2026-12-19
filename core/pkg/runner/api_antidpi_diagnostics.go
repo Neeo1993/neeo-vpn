@@ -66,7 +66,7 @@ func (m *Manager) serveDiagnostics(w http.ResponseWriter, r *http.Request) {
 			id = item.ID
 			applied = item.Applied
 			report.Eligible = item.Supported
-			report.Pinned = snapshot.Config.VPN[id] != ""
+			report.Pinned = !snapshot.Config.Managed && snapshot.Config.VPN[id] != ""
 		} else {
 			report.Sources++
 			if len(report.SourceChecks) < 32 {

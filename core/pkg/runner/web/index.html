@@ -426,7 +426,8 @@
         <div id="dpiToolbar" class="dpi-line">
           <div id="dpiHint" class="card-hint"></div>
           <button class="btn sec" id="dpiAdd" data-i18n="dpi.add" onclick="dpiEdit(-1)">Добавить сервис</button>
-          <button class="btn accent" id="dpiTest" onclick="dpiTest()"></button>
+          <button class="btn sec" id="dpiFull" data-i18n="dpi.checkMore" onclick="dpiFullTest()" hidden></button>
+          <button class="btn accent" id="dpiTest" onclick="dpiCheck()"></button>
         </div>
         <div id="dpiProgress" role="status" hidden><span></span><progress></progress></div>
         <div id="dpiList"></div>
@@ -496,8 +497,13 @@
         <div class="banner warn" id="httpSources"></div>
         <section class="card" id="dpiSettings" hidden>
           <h2 class="card-title">AntiDPI</h2>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.manage"></span><input class="switch" type="checkbox" id="dpiManaged" onchange="dpiManage(this.checked)"></label>
+          <div class="card-hint" data-i18n="dpi.manageHint"></div>
+          <div id="dpiAdvanced">
           <label class="setting-row"><span class="setting-label" data-i18n="dpi.auto"></span><input class="switch" type="checkbox" id="dpiAuto" onchange="dpiChange('auto',this.checked)"></label>
-          <div class="card-hint" data-i18n="dpi.autoHint"></div>
+          <div class="card-hint" data-i18n="dpi.autoHint"></div></div>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.voice"></span><input class="switch" type="checkbox" id="dpiVoice" onchange="dpiChange('voice',this.checked)"></label>
+          <div class="card-hint" data-i18n="dpi.voiceHint"></div>
           <label class="setting-row"><span class="setting-label" data-i18n="dpi.assist"></span><input class="switch" type="checkbox" id="dpiAssist" onchange="dpiChange('assist',this.checked)"></label>
           <div class="card-hint" data-i18n="dpi.assistHint"></div>
         </section>

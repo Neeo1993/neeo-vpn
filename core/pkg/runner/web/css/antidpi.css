@@ -1,4 +1,4 @@
-#dpiNav[hidden], #dpiSettings[hidden], #dpiModes[hidden], #dpiSummary[hidden],
+#dpiAdvanced[hidden], #dpiNav[hidden], #dpiSettings[hidden], #dpiModes[hidden], #dpiSummary[hidden],
 #view-strategies [hidden], #dpiEditor [hidden], .dpi-local .home-controls,
 .dpi-local .server-section, .dpi-local #addSourceBtn, .dpi-local #homeEditConfLink,
 .dpi-local #trafficStats { display:none !important; }
@@ -70,7 +70,30 @@ button.dpi-row:focus-visible { outline-offset:-3px; }
 .dpi-tag, #dpiList .dpi-link { color:var(--accent-ink); font-size:13px; }
 .dpi-tag { gap:4px; vertical-align:middle; }
 .dpi-variant { grid-template-columns:minmax(0,1fr) minmax(84px,20%) auto; }
-button.dpi-selected { background:var(--accent-soft); }
+.dpi-option { display:flex; align-items:center; min-width:0; }
+.dpi-option .dpi-row { border:0; flex:1; }
+.dpi-option .btn { margin-right:12px; }
+@media(min-width:721px) {
+  .dpi-option.dpi-editable > .btn { flex:0 0 108px; }
+  .dpi-option.dpi-editable.dpi-selected { padding-right:120px; }
+}
+.dpi-selected { background:var(--accent-soft); }
+.dpi-protocol { display:none; }
+#dpiToolbar[aria-busy=true] button { opacity:.65; cursor:progress; }
+#dpiList .dpi-row:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+#dpiList .dpi-variant .dpi-link { display:inline-flex; align-items:center; gap:4px; }
+#dpiList .dpi-service { grid-template-columns:minmax(140px,1.3fr) repeat(2,minmax(120px,1fr)) 16px; }
+@media(max-width:720px) {
+  #dpiList .dpi-columns { display:none; }
+  #dpiList .dpi-service { grid-template-columns:1fr 16px; }
+  #dpiList .dpi-service > :nth-child(2), #dpiList .dpi-service > :nth-child(3) { grid-column:1/-1; }
+  #dpiList .dpi-service > svg { grid-area:1/2; }
+  .dpi-protocol { display:inline; color:var(--muted); }
+  #dpiList .dpi-service > span > small { display:inline; margin-left:8px; }
+  .dpi-option { flex-wrap:wrap; }
+  .dpi-option .dpi-row { flex-basis:100%; }
+  .dpi-option > .btn { margin:0 12px 12px; width:100%; }
+}
 .dpi-ok { color:var(--ok-ink); }
 .dpi-warn { color:var(--warn-ink); }
 #dpiProgress progress { display:block; width:100%; height:6px; margin-top:8px; accent-color:var(--accent); }

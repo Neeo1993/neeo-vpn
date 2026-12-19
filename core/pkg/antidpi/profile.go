@@ -33,6 +33,8 @@ type Service struct {
 	Resources []Resource `json:"resources"`
 }
 type Config struct {
+	Voice    bool              `json:"voice"`
+	Managed  bool              `json:"managed"`
 	Local    bool              `json:"local"`
 	Auto     bool              `json:"auto"`
 	Assist   bool              `json:"assist"`
@@ -42,14 +44,30 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
+	return Config{Managed: true, Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
 		{"youtube", "YouTube", true, "", "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
 			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
 		{"discord", "Discord", true, "", "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true},
 			{"discord.gg", false, false}, {"discordapp.net", true, false}, {"discordapp.com", false, false}}},
-		{"telegram", "Telegram Web", true, "", "", []Resource{{"web.telegram.org", false, true}}},
-		{"github", "GitHub", false, "", "", []Resource{{"github.com", false, true}, {"raw.githubusercontent.com", false, false}}},
+		{"telegram", "Telegram", true, "", "", []Resource{{"web.telegram.org", false, true}}},
 	}}
+}
+
+// Manual pins are kept intact while Neeo manages strategies. Editing a
+// service is a separate operation and must not silently disable management.
+func (c Config) profiles() []Service {
+	if !c.Managed {
+		return c.Services
+	}
+	out := slices.Clone(c.Services)
+	for i := range out {
+		out[i].Strategy, out[i].QUIC = "", ""
+	}
+	return out
+}
+
+func (c Config) hasPins() bool {
+	return len(c.VPN)+len(c.Sources) > 0 || slices.ContainsFunc(c.Services, func(s Service) bool { return s.Strategy != "" || s.QUIC != "" })
 }
 
 // Only IDs leave the catalog on config writes. Step lists are compiled
@@ -108,6 +126,9 @@ func transportService(s Service, quic bool) Service {
 }
 
 func defaultStrategy(id string) string {
+	if id == "youtube" {
+		return "flow-youtube-general"
+	}
 	if isQUIC(id) {
 		return "direct"
 	}
@@ -215,6 +236,7 @@ func probeName(i int) string { return fmt.Sprintf("neeo-probe-%d.exe", i) }
 // the two protocols have disjoint filters. Index zero is always a control.
 func arguments(c Config, results map[string]Result) []string {
 	a := []string{"--wf-tcp-out=443", "--wf-udp-out=443", "--lua-init=@zapret-lib.lua", "--lua-init=@zapret-antidpi.lua", "--lua-init=@neeo-flow.lua"}
+	a = voiceProfiles(a, c)
 	steps := map[string][]string{}
 	for _, r := range flowCatalog {
 		steps[r.ID] = r.Steps
@@ -237,7 +259,7 @@ func arguments(c Config, results map[string]Result) []string {
 	}
 	var active []pair
 	used := map[string]bool{}
-	for _, s := range c.Services {
+	for _, s := range c.profiles() {
 		if !s.Enabled {
 			continue
 		}

@@ -27,6 +27,7 @@ type HostScore struct {
 	Sample Probe `json:"sample"` // Last failure, or the last successful response if both passed.
 }
 type Score struct {
+	Measured int64       `json:"measured,omitempty"`
 	Hosts    []HostScore `json:"hosts,omitempty"`
 	Strategy string      `json:"strategy"`
 	OK       int         `json:"ok"`
@@ -34,12 +35,15 @@ type Score struct {
 	MS       int64       `json:"ms"`
 }
 type Result struct {
+	Manual   bool      `json:"manual,omitempty"`
 	Previous string    `json:"previous,omitempty"`
 	Choice   string    `json:"choice"`
 	At       time.Time `json:"at"`
 	Scores   []Score   `json:"scores"`
 }
 type State struct {
+	Quick        bool      `json:"quick,omitempty"`
+	Published    uint64    `json:"published"`
 	DriverUpdate string    `json:"driver_update,omitempty"`
 	Generation   uint64    `json:"-"`
 	Local        bool      `json:"local"`
@@ -89,7 +93,6 @@ type Controller struct {
 	closed       bool
 	next         time.Time
 	diagnostic   context.CancelFunc
-	rotation     int
 	firstService int
 }
 
@@ -105,6 +108,7 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 			// service. Preserve it until the user unpins the UDP setting.
 			var legacy struct {
 				Config struct {
+					Managed  *bool `json:"managed"`
 					Services []struct {
 						QUIC *string `json:"quic"`
 					}
@@ -112,10 +116,22 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 			}
 			if json.Unmarshal(b, &legacy) == nil {
 				for i, v := range legacy.Config.Services {
-					if v.QUIC == nil && d.Config.Services[i].Strategy == "direct" {
+					if v.QUIC == nil && i < len(d.Config.Services) && d.Config.Services[i].Strategy == "direct" {
 						d.Config.Services[i].QUIC = "direct"
 					}
 				}
+				if legacy.Config.Managed == nil {
+					d.Config.Managed = d.Config.Auto && !d.Config.hasPins()
+					// Remove only the untouched, disabled legacy preset.
+					old := Service{"github", "GitHub", false, "", "", []Resource{{"github.com", false, true}, {"raw.githubusercontent.com", false, false}}}
+					d.Config.Services = slices.DeleteFunc(d.Config.Services, func(s Service) bool { return reflect.DeepEqual(s, old) })
+					for i, s := range d.Config.Services {
+						if s.ID == "telegram" && s.Name == "Telegram Web" && !slices.ContainsFunc(d.Config.Services, func(o Service) bool { return strings.EqualFold(o.Name, "Telegram") }) {
+							d.Config.Services[i].Name = "Telegram"
+						}
+					}
+				}
+
 			}
 			for key, rs := range d.Networks {
 				for id, r := range rs {
@@ -171,7 +187,7 @@ func (c *Controller) Assist(vpn bool, id string) string {
 	if vpn {
 		m = c.data.Config.VPN
 	}
-	if v := m[id]; v != "" {
+	if v := m[id]; !c.data.Config.Managed && v != "" {
 		return v
 	}
 	if c.data.Config.Auto {
@@ -272,6 +288,9 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	if c.closed || rev != c.state.Revision {
 		return errors.New("stale")
 	}
+	if c.data.Config.Managed {
+		return errors.New("managedLock")
+	}
 	if c.net == "" || c.net != c.network() {
 		return errors.New("network")
 	}
@@ -292,6 +311,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	if r.Choice != strategy {
 		r.Previous, r.Choice = r.Choice, strategy
 	}
+	r.Manual = true
 	next[id] = r
 	if err := c.commit(stored{c.data.Config, networks}, c.net); err != nil {
 		return err
@@ -308,6 +328,11 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	if c.closed || rev != c.state.Revision || c.state.Running && !cfg.Local {
 		return errors.New("stale")
 	}
+	if cfg.Managed && (!cfg.Auto || !reflect.DeepEqual(cfg.Services, c.data.Config.Services) ||
+		!maps.Equal(cfg.VPN, c.data.Config.VPN) || !maps.Equal(cfg.Sources, c.data.Config.Sources)) {
+		return errors.New("managedLock")
+	}
+	wasTesting := c.cancel != nil
 	c.stopDiagnostic()
 	c.cancelTest()
 	networks := maps.Clone(c.data.Networks)
@@ -331,7 +356,7 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 		}
 		networks[n] = next
 	}
-	retest := !c.data.Config.Auto
+	retest := wasTesting || !c.data.Config.Auto || cfg.Managed != c.data.Config.Managed
 	for _, s := range cfg.Services {
 		if s.Enabled && (s.Strategy == "" || s.QUIC == "") && !slices.ContainsFunc(c.data.Config.Services, func(old Service) bool {
 			return old.ID == s.ID && old.Enabled && slices.Equal(old.Resources, s.Resources)
@@ -351,7 +376,13 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	}
 	return nil
 }
-func (c *Controller) Start() error {
+func (c *Controller) Start() error { return c.start(false, "") }
+
+// StartTest starts only the local engine, without spawning a competing
+// automatic sweep. It cannot change mode or start a VPN connection.
+func (c *Controller) StartTest(id string) error { return c.start(true, id) }
+
+func (c *Controller) start(test bool, id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state.DriverUpdate != "" {
@@ -361,7 +392,15 @@ func (c *Controller) Start() error {
 		return errors.New("inactive")
 	}
 	if c.proc != nil {
+		if test {
+			return errors.New("busy")
+		}
 		return nil
+	}
+	if test && !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
+		return s.Enabled && (id == "" || id == s.ID || id == "quic:"+s.ID) && slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test })
+	}) {
+		return errors.New("empty")
 	}
 	if key := c.network(); key != c.net {
 		c.net = key
@@ -374,6 +413,9 @@ func (c *Controller) Start() error {
 	}
 	c.state.Error = ""
 	c.next = time.Now().Add(time.Hour)
+	if test {
+		return c.startTest(id, true)
+	}
 	if c.data.Config.Auto {
 		c.startTest("", false)
 	}
@@ -438,6 +480,7 @@ func (c *Controller) cancelTest() {
 		c.cancel()
 		c.cancel = nil
 		c.epoch++
+		c.state.Quick = false
 		c.state.Testing = ""
 		c.state.Version++
 	}
@@ -457,7 +500,7 @@ func (c *Controller) Test(id string, stop bool) error {
 func (c *Controller) startTest(id string, manual bool) error {
 	var targets []testSet
 	count := 0
-	for _, original := range c.data.Config.Services {
+	for _, original := range c.data.Config.profiles() {
 		for _, quic := range []bool{false, true} {
 			s := transportService(original, quic)
 			if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
@@ -470,9 +513,13 @@ func (c *Controller) startTest(id string, manual bool) error {
 				}
 			}
 			if n > 0 {
-				candidates := c.candidates(s, manual)
+				candidates := c.candidates(s)
 				targets = append(targets, testSet{s, candidates})
-				count += n * len(candidates)
+				size := len(candidates)
+				if !manual {
+					size = min(size, quickLimit(s.ID))
+				}
+				count += n * size
 			}
 		}
 	}
@@ -490,182 +537,13 @@ func (c *Controller) startTest(id string, manual bool) error {
 		targets = append(targets[start:], targets[:start]...)
 		c.firstService = (start + 1) % len(targets)
 	}
+	c.state.Quick = !manual
 	c.state.Testing = targets[0].ID
 	c.state.Done = 0
 	c.state.Total = count * 2
-	if !manual {
-		c.rotation++
-	}
+
 	go c.run(ctx, c.epoch, targets, manual)
 	return nil
-}
-
-// A candidate must preserve every working resource. Require two successful
-// rounds and a material latency gain before replacing another complete result.
-func winner(scores []Score, prior string) string {
-	if prior == "" {
-		prior = Strategies()[1]
-	}
-	var best, current *Score
-	for i := range scores {
-		s := &scores[i]
-		if s.OK != s.Total || s.Total == 0 {
-			continue
-		}
-		if s.Strategy == prior {
-			current = s
-		}
-		if best == nil || s.MS < best.MS {
-			best = s
-		}
-	}
-	if best == nil || current != nil && best.MS*100 >= current.MS*80 {
-		return prior
-	}
-	return best.Strategy
-}
-
-type testSet struct {
-	Service
-	indexes []int
-}
-
-// Always include the baseline and the previous winner. Rotate the rest of
-// the quick sample, leaving the full matrix available on manual request.
-func (c *Controller) candidates(s Service, manual bool) []int {
-	quic := isQUIC(s.ID)
-	all := catalog(quic)
-	if manual {
-		indexes := make([]int, len(all))
-		for i := range indexes {
-			indexes[i] = i
-		}
-		return indexes
-	}
-	indexes := []int{0}
-	current := slices.Index(all, c.data.Networks[c.net][s.ID].Choice)
-	if current < 0 {
-		current = slices.Index(all, defaultStrategy(s.ID))
-	}
-	if current > 0 {
-		indexes = append(indexes, current)
-	}
-	// Include Flowseal in the first run rather than waiting through
-	// multiple rotations of the original split positions.
-	limit, start := 6, slices.Index(all, "flow-tls-general")
-	if quic {
-		limit, start = 3, 1
-	} else if s.ID == "youtube" {
-		start = slices.Index(all, "flow-youtube-general")
-	}
-	for i := 0; len(indexes) < limit; i++ {
-		index := 1 + (start-1+c.rotation*(limit-2)+i)%(len(all)-1)
-		if index != current {
-			indexes = append(indexes, index)
-		}
-	}
-	return indexes
-}
-
-func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
-	if !manual {
-		var cancel context.CancelFunc
-		// Six HTTPS hosts and three HTTP/3 origins take up to 180 seconds
-		// at the helper deadline, plus process overhead.
-		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
-	}
-	results := map[string]Result{}
-	defer c.finish(epoch, results)
-	for i, s := range targets {
-		c.mu.Lock()
-		if epoch != c.epoch {
-			c.mu.Unlock()
-			return
-		}
-		c.state.Testing = s.ID
-		c.state.Version++
-		c.mu.Unlock()
-		quic := isQUIC(s.ID)
-		strategies := catalog(quic)
-		scores := make([]Score, len(s.indexes))
-	batches:
-		for off := 0; off < len(s.indexes); off += 3 {
-			for round := 0; round < 2; round++ {
-				var wg sync.WaitGroup
-				// Each worker owns a different score. Run at most three child processes.
-				for j := off; j < min(off+3, len(s.indexes)); j++ {
-					wg.Go(func() {
-						i := s.indexes[j]
-						v := &scores[j]
-						v.Strategy = strategies[i]
-						host := 0
-						for _, r := range s.Resources {
-							if !r.Test {
-								continue
-							}
-							if ctx.Err() != nil {
-								return
-							}
-							p := c.probe(ctx, i, r.Host, quic)
-							if round == 0 {
-								v.Hosts = append(v.Hosts, HostScore{})
-							}
-							h := &v.Hosts[host]
-							host++
-							h.Total++
-							if !p.OK || h.Sample.Failure == "" {
-								h.Sample = p
-							}
-							if p.OK {
-								v.OK++
-								h.OK++
-								v.MS += p.MS
-							}
-							v.Total++
-							c.mu.Lock()
-							if epoch != c.epoch {
-								c.mu.Unlock()
-								return
-							}
-							c.state.Testing = s.ID
-							c.state.Done++
-							c.state.Version++
-							c.mu.Unlock()
-						}
-					})
-				}
-				wg.Wait()
-				if ctx.Err() != nil {
-					// Never rank unfinished rounds. Completed batches include
-					// both the control and the previous choice.
-					scores = scores[:off]
-					break batches
-				}
-			}
-		}
-		if len(scores) == 0 {
-			return
-		}
-		for i := range scores {
-			if scores[i].OK > 0 {
-				scores[i].MS /= int64(scores[i].OK)
-			}
-		}
-		results[s.ID] = Result{At: time.Now(), Scores: scores}
-		// A full manual sweep can take many minutes. Keep finished
-		// transports if the operator stops a later one.
-		if manual && i+1 < len(targets) {
-			if !c.publishScores(epoch, results, false) {
-				clear(results)
-				return
-			}
-			clear(results)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
 }
 
 func (c *Controller) finish(epoch uint64, results map[string]Result) {
@@ -706,12 +584,24 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 				prior = defaultStrategy(id)
 			}
 			r.Choice = winner(r.Scores, prior)
+			if !c.data.Config.Auto && next[id].Manual {
+				r.Manual = true
+				// In manual mode a retest must not replace an explicit choice.
+				r.Choice = prior
+			}
 			r.Previous = next[id].Previous
 			if prior != r.Choice {
 				r.Previous = prior
 			}
 		}
+		if !strings.HasPrefix(id, "tls:") {
+			r.Scores = mergeScores(r.Scores, next[id])
+		}
 		next[id] = r
 	}
-	return c.commit(stored{c.data.Config, networks}, key) == nil
+	if c.commit(stored{c.data.Config, networks}, key) != nil {
+		return false
+	}
+	c.state.Published++
+	return true
 }

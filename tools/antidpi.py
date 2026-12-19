@@ -75,6 +75,11 @@ with zipfile.ZipFile(io.BytesIO(data)) as z:
         raw = source("bin/" + blobs[key])
         payload.extend((key + '="' + ''.join('\\%03d' % b for b in raw) + '"\n').encode())
     payload.extend(source("lua/quic-upgrade.lua"))
+    voice = source("general.bat").decode().split('--name="Discord Voice"')[1].split("--new")[0]
+    if "--lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6" not in voice:
+        raise SystemExit("Unexpected Flowseal Discord voice profile")
+    raw = source("bin/" + blobs["ACTIVE_DISCORD"])
+    payload.extend(('\nACTIVE_DISCORD="' + ''.join('\\%03d' % b for b in raw) + '"\n').encode())
     files["neeo-flow.lua"] = bytes(payload)
     files["zapret-license.txt"] += b"\nhttps://github.com/Flowseal/zapret-discord-youtube/tree/2.0.0\n" + source("LICENSE.txt")
 with zipfile.ZipFile(assets/"antidpi.gz", "w") as out:

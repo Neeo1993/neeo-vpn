@@ -145,6 +145,15 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "choose":
 		err = m.dpi.Choose(req.Revision, req.ID, req.Strategy)
+	case "start-test":
+		st := m.applied()
+		d := m.dpi.State()
+		if m.pending != nil || st.State != engine.StateDisconnected && st.State != engine.StateError || !d.Local || d.Revision != req.Revision || d.Running {
+			err = errors.New("stale")
+		} else {
+			err = m.dpi.StartTest(req.ID)
+			m.notifyStatus()
+		}
 	case "test":
 		if strings.HasPrefix(req.ID, "tls:") {
 			err = errors.New("unsupported")

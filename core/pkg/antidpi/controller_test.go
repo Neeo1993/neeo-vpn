@@ -34,6 +34,7 @@ func TestProfileScope(t *testing.T) {
 	if err := c.Validate(); err == nil {
 		t.Fatal("untrusted preset")
 	}
+	c.Managed = false
 	c.Services[1].Strategy = "direct"
 	args := arguments(c, nil)
 	if !slices.Contains(args, "--hostlist-domains=^www.youtube.com,^i.ytimg.com,googlevideo.com,^youtube.com,^youtu.be,^youtubei.googleapis.com,^yt3.ggpht.com,^s.ytimg.com") ||
@@ -70,7 +71,7 @@ func TestPendingDriver(t *testing.T) {
 	c := open(t.Context(), dir, pendingPlatform{p})
 	t.Cleanup(func() { c.Stop(true) })
 	cfg := Defaults()
-	cfg.Local, cfg.Auto = true, false
+	cfg.Managed, cfg.Local, cfg.Auto = false, true, false
 	if err := c.Save(1, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestPersistenceManualAndRollback(t *testing.T) {
 	c := newTest(t, p, dir)
 	cfg := Defaults()
 	cfg.Local = true
-	cfg.Auto = false
+	cfg.Managed, cfg.Auto = false, false
 	cfg.Assist = false
 	if err := c.Save(1, cfg); err != nil {
 		t.Fatal(err)
@@ -157,6 +158,7 @@ func TestPersistenceManualAndRollback(t *testing.T) {
 		t.Fatal("accepted obsolete revision")
 	}
 	changed := Defaults()
+	changed.Managed = false
 	changed.Local = true
 	changed.Services[2].Strategy = "direct"
 	p.fail = p.calls + 1
@@ -174,6 +176,7 @@ func TestCancelAndLock(t *testing.T) {
 	c := newTest(t, p, t.TempDir())
 	cfg := Defaults()
 	cfg.Local = true
+	cfg.Managed = false
 	for i := range cfg.Services {
 		cfg.Services[i].Strategy = "direct"
 		cfg.Services[i].QUIC = "direct"
@@ -214,7 +217,7 @@ func TestChooseAndPin(t *testing.T) {
 	dir := t.TempDir()
 	c := newTest(t, &fakePlatform{}, dir)
 	cfg := Defaults()
-	cfg.Auto = false
+	cfg.Managed, cfg.Auto = false, false
 	cfg.Local = true
 	if c.Save(1, cfg) != nil || c.Start() != nil {
 		t.Fatal("start")
@@ -228,7 +231,7 @@ func TestChooseAndPin(t *testing.T) {
 		t.Fatal("revision")
 	}
 	r := c.Snapshot().Results["youtube"]
-	if r.Previous != Strategies()[1] || len(r.Scores) != 0 || !r.At.IsZero() {
+	if r.Previous != defaultStrategy("youtube") || len(r.Scores) != 0 || !r.At.IsZero() {
 		t.Fatal("fabricated a test", r)
 	}
 	cfg.Services[0].Strategy = "direct"
@@ -248,7 +251,7 @@ func TestChooseAndPin(t *testing.T) {
 func TestLocalMeasurements(t *testing.T) {
 	c := newTest(t, &fakePlatform{}, t.TempDir())
 	cfg := Defaults()
-	cfg.Auto = false
+	cfg.Managed, cfg.Auto = false, false
 	cfg.Local = true
 	if c.Save(1, cfg) != nil || c.Start() != nil || c.Test("youtube", false) != nil {
 		t.Fatal("start")
@@ -359,7 +362,7 @@ func TestQUICSelectionIndependent(t *testing.T) {
 	dir := t.TempDir()
 	c := newTest(t, &fakePlatform{}, dir)
 	cfg := Defaults()
-	cfg.Auto = false
+	cfg.Managed, cfg.Auto = false, false
 	cfg.Local = true
 	cfg.Services[0].Strategy = "flow-youtube-general"
 	if c.Save(1, cfg) != nil || c.Start() != nil {
@@ -425,6 +428,7 @@ func TestFlowCatalog(t *testing.T) {
 // including profiles shared by both transports and the helper processes.
 func TestEffectiveProfiles(t *testing.T) {
 	cfg := Defaults()
+	cfg.Managed = false
 	cfg.Services = cfg.Services[:2]
 	cfg.Services[0].Strategy = "flow-youtube-general"
 	cfg.Services[0].QUIC = "flow-quic-alt"
