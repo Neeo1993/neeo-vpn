@@ -12,12 +12,15 @@ async function check(file, lang) {
   for (const [, id] of js.matchAll(/getElementById\('([^']+)'\)/g)) assert(ids.has(id), id);
   for (const [, url] of js.matchAll(/fetch\('(\/api\/[^']+)'/g)) assert(go.includes('HandleFunc("' + url + '"'), url);
   const calls = [];
-  let fail = true;
+  let fail = true, reboot = false;
   const ctx = vm.createContext({
     window: {__NEEO_LANG__:lang},
     document: {documentElement:{}, getElementById: id => ids.get(id)},
     fetch: async (url, opts) => {
       calls.push(url);
+      if (url === '/api/install') {
+        return {ok:true, json:async () => ({dir:'test', preferences:{auto_start:true}, reboot_required:reboot})};
+      }
       if (url === '/api/post-install') {
         assert.equal(JSON.parse(opts.body).auto_start, true);
         if (fail) return {ok:false, json:async () => ({error:'test failure'})};
@@ -32,6 +35,13 @@ async function check(file, lang) {
   for (const [, key] of js.matchAll(/\bSTR\.(\w+)/g)) assert(vm.runInContext('STR.' + key, ctx), key);
   if (!ids.has('finishBtn')) return keys;
 
+  ids.get('dirInput').value = 'test';
+  await ctx.doInstall();
+  assert.equal(ids.get('restartNotice').hidden, true);
+  reboot = true;
+  await ctx.doInstall();
+  assert.equal(ids.get('restartNotice').hidden, false);
+  assert.match(ids.get('restartNotice').textContent, lang === 'en' ? /Restart Windows/ : /Перезагрузите Windows/);
   ids.get('chkPostAutoStart').checked = true;
   await ctx.doFinishAndClose();
   assert(!calls.includes('/api/close'));

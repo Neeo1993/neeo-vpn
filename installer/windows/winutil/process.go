@@ -3,6 +3,7 @@
 package winutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,11 +67,16 @@ func TerminateProcessesByPath(expectedExePath string) {
 	}
 }
 
+func WinDivertLocked(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_USER_MAPPED_FILE)
+}
+
 // ScheduleDeleteOnReboot marks path for deletion on next Windows restart via Win32 MoveFileExW (zero cmd.exe).
-func ScheduleDeleteOnReboot(path string) {
+func ScheduleDeleteOnReboot(path string) error {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return
+		return err
 	}
-	_ = windows.MoveFileEx(p, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+	return windows.MoveFileEx(p, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
 }

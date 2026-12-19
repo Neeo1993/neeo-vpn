@@ -50,6 +50,8 @@ README описывает текущую ветку. Список изменен
 
 ### AntiDPI для Windows · тестовая версия
 
+При обновлении Neeo сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
+
 На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля и не скрывает ваш IP. В разделе «Стратегии» можно добавлять сервисы и домены, учитывать поддомены, выбирать цели проверки и закреплять стратегию. По умолчанию включены YouTube, Discord и Telegram Web. GitHub доступен как дополнительный профиль.
 
 Откройте «Стратегии» → «Сервисы» → нужный сервис. Выберите «HTTPS · TCP» или «QUIC · HTTP/3». В списке «Все варианты» откройте «Подробнее», посмотрите параметры и нажмите «Выбрать». Выбор действует для текущей сети до следующего успешного подбора. «Закрепить стратегию» сохраняет вариант для всех сетей. «Проверить сейчас» сравнивает варианты выбранного протокола. Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Совпадающие правила объединены. В «Ресурсах» можно загрузить обновлённые стандартные домены и проверить список перед сохранением. Обновление приложения сохраняет ваши списки.
@@ -168,6 +170,8 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
   - **Android**: native `neeo-vpn-android-arm64.apk` app, Quick Settings Tile, persistent notification showing status, mode, active server, and a connect/disconnect button, auto-start on boot, and battery optimization management.
 
 ### AntiDPI for Windows · test version
+
+Neeo keeps identical WinDivert files during updates. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
 
 Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI runs without a tunnel and leaves your IP visible. Strategies lets you add services and domains, include subdomains, select test targets and pin a strategy. YouTube, Discord and Telegram Web are enabled by default. GitHub is available as an optional profile.
 

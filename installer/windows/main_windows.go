@@ -163,7 +163,7 @@ func main() {
 			showMessageBox(0, "Neeo VPN", "Ошибка настройки службы:\n"+err.Error(), mbOK|mbIconError)
 			os.Exit(1)
 		}
-		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+validDir, mbOK|mbIconInformation)
+		showMessageBox(0, "Neeo VPN", "Neeo VPN "+appVersion+" установлен:\n"+validDir+restartNotice(validDir), mbOK|mbIconInformation)
 		return
 	}
 
@@ -279,7 +279,7 @@ func main() {
 		installedDir = validDir
 		installDone = true
 
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": validDir, "preferences": savedPreferences(existing)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dir": validDir, "reboot_required": rebootPending(validDir), "preferences": savedPreferences(existing)})
 	}))
 	mux.HandleFunc("/api/post-install", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
@@ -362,7 +362,7 @@ func main() {
 		if enUI {
 			doneMsg = "Neeo VPN " + appVersion + " installed:\n" + target
 		}
-		showMessageBox(0, "Neeo VPN", doneMsg, mbOK|mbIconInformation)
+		showMessageBox(0, "Neeo VPN", doneMsg+restartNotice(target), mbOK|mbIconInformation)
 		return
 	}
 	defer wv.Destroy()
@@ -454,15 +454,13 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	}
 	// The driver may still be loaded after Neeo stops. Resolve it before
 	// replacing the client or any probes, while the old service is intact.
-	totalBytes, err := pack.driver.install(targetDir)
+	totalBytes, err := (driverUpdate{
+		active:   winDivertActive,
+		locked:   winutil.WinDivertLocked,
+		replace:  antiDPIFile.install,
+		schedule: scheduleReplacement,
+	}).install(targetDir, pack)
 	if err != nil {
-		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-			hint := "Windows не даёт обновить WinDivert64.sys. Закройте программы, использующие WinDivert, или перезагрузите компьютер и повторите установку."
-			if isEnglishWindowsUI() {
-				hint = "Windows blocked the WinDivert64.sys update. Close apps using WinDivert or restart Windows and retry setup."
-			}
-			err = fmt.Errorf("%s (%w)", hint, err)
-		}
 		if wasRunning {
 			err = errors.Join(err, winutil.RestartExistingService())
 		}
@@ -479,6 +477,10 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	iconPath := filepath.Join(targetDir, "neeo-vpn.ico")
 
 	if n, err := writeGzipAssetRetry(embeddedAppGz, exePath); err != nil {
+		err = errors.Join(err, clearPending(targetDir))
+		if wasRunning {
+			err = errors.Join(err, winutil.RestartExistingService())
+		}
 		return fmt.Errorf("neeo-vpn.exe: %w", err)
 	} else {
 		totalBytes += n
@@ -907,6 +909,7 @@ const installerHTML = `<!doctype html>
   <div class="card" id="stepDone" style="display:none;">
     <div class="done-title" id="doneTitle">Установлено</div>
     <div class="done-path" id="donePath"></div>
+    <div class="status" id="restartNotice" role="status" hidden></div>
     <div class="opts">
       <label class="toggle">
         <input id="chkPostAutoStart" type="checkbox" checked />
@@ -940,6 +943,7 @@ const STR = LANG === 'en' ? {
   presets: 'Install Russia routing presets',
   installing: 'Installing...',
   doneTitle: 'Installed',
+  restart: 'Restart Windows to finish updating WinDivert and use AntiDPI. VPN is available now.',
   postAutoStart: 'Launch on Windows startup',
   postTray: 'Keep running in tray when window is closed',
   cancel: 'Cancel',
@@ -957,6 +961,7 @@ const STR = LANG === 'en' ? {
   presets: 'Установить пресеты для РФ',
   installing: 'Установка...',
   doneTitle: 'Установлено',
+  restart: 'Перезагрузите Windows, чтобы завершить обновление WinDivert и включить AntiDPI. VPN уже доступен.',
   postAutoStart: 'Запускать вместе с загрузкой Windows',
   postTray: 'Не закрывать приложение при закрытии окна',
   cancel: 'Отмена',
@@ -1027,6 +1032,9 @@ async function doInstall() {
     document.getElementById('chkPostTray').checked = data.preferences.minimize_to_tray;
     fill.style.width = '100%';
     document.getElementById('donePath').textContent = installedDir;
+    const notice = document.getElementById('restartNotice');
+    notice.hidden = !data.reboot_required;
+    notice.textContent = data.reboot_required ? STR.restart : '';
     document.getElementById('stepInstall').style.display = 'none';
     document.getElementById('stepDone').style.display = 'block';
     document.getElementById('footPre').style.display = 'none';

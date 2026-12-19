@@ -21,13 +21,14 @@ import (
 func init() { diagnose = runReport }
 
 type machineReport struct {
-	Time     time.Time       `json:"utc"`
-	Build    uint32          `json:"windows_build"`
-	Service  string          `json:"service"`
-	Driver   string          `json:"windivert"`
-	BadFiles []string        `json:"missing_or_modified"`
-	API      string          `json:"local_api"`
-	Test     *antidpi.Report `json:"test,omitempty"`
+	Time           time.Time       `json:"utc"`
+	Build          uint32          `json:"windows_build"`
+	Service        string          `json:"service"`
+	Driver         string          `json:"windivert"`
+	RebootRequired bool            `json:"reboot_required,omitempty"`
+	BadFiles       []string        `json:"missing_or_modified"`
+	API            string          `json:"local_api"`
+	Test           *antidpi.Report `json:"test,omitempty"`
 }
 
 // Request query access only. Running the diagnostic never needs elevation.
@@ -107,7 +108,10 @@ func runReport() error {
 		Time:    time.Now().UTC().Truncate(time.Second),
 		Build:   windows.RtlGetVersion().BuildNumber,
 		Service: serviceState("NeeoVPNService"), Driver: serviceState("WinDivert"),
-		BadFiles: antidpi.InspectRuntime(dir, fmt.Sprintf("%x", sha256.Sum256(b))),
+	}
+	r.BadFiles, r.RebootRequired = antidpi.InspectRuntime(dir, fmt.Sprintf("%x", sha256.Sum256(b)))
+	if r.RebootRequired {
+		fmt.Println("WinDivert update pending. Restart Windows to use AntiDPI.")
 	}
 	for _, file := range []string{"neeo-vpn.exe", "wintun.dll", "libcronet.dll"} {
 		if info, e := os.Stat(filepath.Join(dir, file)); e != nil || !info.Mode().IsRegular() || info.Size() == 0 {

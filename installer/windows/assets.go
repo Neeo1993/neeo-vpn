@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-const driverName = "WinDivert64.sys"
+const (
+	driverName    = "WinDivert64.sys"
+	libraryName   = "WinDivert.dll"
+	pendingSuffix = ".neeo-pending"
+)
 
 type antiDPIFile struct {
 	name string
@@ -20,8 +24,8 @@ type antiDPIFile struct {
 }
 
 type antiDPIPackage struct {
-	driver antiDPIFile
-	files  []antiDPIFile
+	driver, library antiDPIFile
+	files           []antiDPIFile
 }
 
 // Validate and unpack the small AntiDPI bundle before stopping Neeo.
@@ -46,11 +50,13 @@ func readAntiDPI(data []byte) (antiDPIPackage, error) {
 		file := antiDPIFile{entry.Name, payload}
 		if strings.EqualFold(entry.Name, driverName) {
 			pack.driver = file
+		} else if strings.EqualFold(entry.Name, libraryName) {
+			pack.library = file
 		} else {
 			pack.files = append(pack.files, file)
 		}
 	}
-	if len(pack.driver.data) == 0 {
+	if len(pack.driver.data) == 0 || len(pack.library.data) == 0 {
 		return pack, os.ErrInvalid
 	}
 	return pack, nil

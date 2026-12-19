@@ -60,6 +60,42 @@ type fakeProc struct{ done chan struct{} }
 func (p *fakeProc) Close()                { close(p.done) }
 func (p *fakeProc) Done() <-chan struct{} { return p.done }
 
+type pendingPlatform struct{ *fakePlatform }
+
+func (p pendingPlatform) driverUpdate() string { return "reboot" }
+
+func TestPendingDriver(t *testing.T) {
+	dir := t.TempDir()
+	p := &fakePlatform{}
+	c := open(t.Context(), dir, pendingPlatform{p})
+	t.Cleanup(func() { c.Stop(true) })
+	cfg := Defaults()
+	cfg.Local, cfg.Auto = true, false
+	if err := c.Save(1, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err == nil || err.Error() != "reboot" || p.calls != 0 ||
+		c.State().DriverUpdate != "reboot" || !c.Report().RebootRequired || c.State().Running {
+		t.Fatal(err, c.State())
+	}
+	cfg.Local = false
+	if err := c.Save(c.State().Revision, cfg); err != nil || c.State().Local {
+		t.Fatal("cannot switch to VPN", err)
+	}
+	cfg.Local = true
+	if err := c.Save(c.State().Revision, cfg); err != nil {
+		t.Fatal(err)
+	}
+	c.Stop(true)
+	after := newTest(t, p, dir)
+	if after.State().DriverUpdate != "" || !after.State().Local {
+		t.Fatal(after.State())
+	}
+	if err := after.Start(); err != nil || p.calls != 1 {
+		t.Fatal(err)
+	}
+}
+
 type fakePlatform struct {
 	fail  int
 	calls int

@@ -40,16 +40,17 @@ type Result struct {
 	Scores   []Score   `json:"scores"`
 }
 type State struct {
-	Generation uint64    `json:"-"`
-	Local      bool      `json:"local"`
-	Running    bool      `json:"running"`
-	Since      time.Time `json:"since"`
-	Revision   uint64    `json:"revision"`
-	Version    uint64    `json:"version"`
-	Testing    string    `json:"testing"`
-	Done       int       `json:"done"`
-	Total      int       `json:"total"`
-	Error      string    `json:"error"`
+	DriverUpdate string    `json:"driver_update,omitempty"`
+	Generation   uint64    `json:"-"`
+	Local        bool      `json:"local"`
+	Running      bool      `json:"running"`
+	Since        time.Time `json:"since"`
+	Revision     uint64    `json:"revision"`
+	Version      uint64    `json:"version"`
+	Testing      string    `json:"testing"`
+	Done         int       `json:"done"`
+	Total        int       `json:"total"`
+	Error        string    `json:"error"`
 }
 type stored struct {
 	Config   Config
@@ -133,6 +134,9 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 		c.state.Error = "corrupt"
 	}
 	c.state.Local = c.data.Config.Local
+	if runtime, ok := p.(interface{ driverUpdate() string }); ok {
+		c.state.DriverUpdate = runtime.driverUpdate()
+	}
 	go c.watch(ctx)
 	return c
 }
@@ -350,6 +354,9 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 func (c *Controller) Start() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state.DriverUpdate != "" {
+		return errors.New(c.state.DriverUpdate)
+	}
 	if !c.state.Local || c.closed {
 		return errors.New("inactive")
 	}

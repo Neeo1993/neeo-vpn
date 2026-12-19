@@ -8,7 +8,6 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/jchv/go-webview2"
 	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
-	"golang.org/x/sys/windows"
 )
 
 const appVersion = "0.8.0"
@@ -285,13 +283,15 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 		"Launch Neeo VPN.vbs",
 		"README.txt",
 		"winws2.exe",
+		"WinDivert.dll.neeo-pending",
+		"WinDivert64.sys.neeo-pending",
 		"WinDivert.dll",
 		"WinDivert64.sys",
 		"cygwin1.dll",
 		"zapret-lib.lua",
 		"zapret-antidpi.lua",
 		"zapret-license.txt",
- "neeo-flow.lua",
+		"neeo-flow.lua",
 	}
 	for i := 0; i < 58; i++ {
 		appFiles = append(appFiles, fmt.Sprintf("neeo-probe-%d.exe", i))
@@ -299,10 +299,11 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 	for _, f := range appFiles {
 		p := filepath.Join(installDir, f)
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-			if f == "WinDivert64.sys" && errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			if (f == "WinDivert64.sys" || f == "WinDivert.dll") && winutil.WinDivertLocked(err) {
 				// The kernel may still be unloading the driver. Do not remove a shared service.
-				winutil.ScheduleDeleteOnReboot(p)
-				continue
+				if err = winutil.ScheduleDeleteOnReboot(p); err == nil {
+					continue
+				}
 			}
 			return fmt.Errorf("не удалось удалить %s: %w", f, err)
 		}

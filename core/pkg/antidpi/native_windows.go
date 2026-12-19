@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +15,6 @@ import (
 
 	"golang.org/x/sys/windows"
 )
-
-type native string
 
 // probeHash is supplied by the Windows build from the exact helper it ships.
 var probeHash string
@@ -32,29 +29,22 @@ var runtimeFiles = map[string]string{
 	"zapret-lib.lua":     "e5a0e83ca363f8df8ff8e7460fa1dc5e3b4a930932be1048593a9465fffbd944",
 }
 
-func (n native) verify(name, digest string) bool {
-	path := filepath.Join(string(n), name)
-	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Size() > 32<<20 {
-		return false
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return false
-	}
-	defer f.Close()
-	h := sha256.New()
-	nBytes, e := io.Copy(h, io.LimitReader(f, st.Size()+1))
-	return e == nil && nBytes == st.Size() && fmt.Sprintf("%x", h.Sum(nil)) == digest
+func (n native) driverUpdate() string {
+	return n.checkDriverUpdate(runtimeFiles, time.Now().Add(-windows.DurationSinceBoot()), true)
 }
 
 // InspectRuntime checks the installed files locally. The report never
 // includes installation paths or a list of unrelated processes.
-func InspectRuntime(dir, helperHash string) []string {
+func InspectRuntime(dir, helperHash string) (missing []string, reboot bool) {
 	n := native(dir)
-	missing := []string{}
+	missing = []string{}
+	status := n.checkDriverUpdate(runtimeFiles, time.Now().Add(-windows.DurationSinceBoot()), false)
 	for name, digest := range runtimeFiles {
 		if !n.verify(name, digest) {
+			if status == "reboot" && (name == "WinDivert64.sys" || name == "WinDivert.dll") && n.verify(name+pendingSuffix, digest) {
+				reboot = true
+				continue
+			}
 			missing = append(missing, name)
 		}
 	}
@@ -63,7 +53,7 @@ func InspectRuntime(dir, helperHash string) []string {
 			missing = append(missing, probeName(i))
 		}
 	}
-	return missing
+	return missing, reboot
 }
 
 func New(ctx context.Context, dir string) *Controller {

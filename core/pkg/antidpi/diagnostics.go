@@ -18,6 +18,7 @@ type Report struct {
 	Automatic       bool             `json:"automatic"`
 	Assistance      bool             `json:"assistance"`
 	NetworkKnown    bool             `json:"network_known"`
+	RebootRequired  bool             `json:"reboot_required,omitempty"`
 	DriverError     bool             `json:"driver_error"`
 	Eligible        bool             `json:"eligible"`
 	Protocol        string           `json:"protocol,omitempty"`
@@ -120,7 +121,7 @@ type Check struct {
 func (c *Controller) Report() Report {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Report{Schema: 1, Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
+	return Report{Schema: 1, RebootRequired: c.state.DriverUpdate == "reboot", Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.DriverUpdate == "repair" || c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
 }
 
 // Check a bounded sample without committing the result or changing the

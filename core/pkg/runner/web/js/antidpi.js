@@ -15,12 +15,12 @@ function dpiHome(local, on, button, label) {
   dpiEl('dpiLocal').setAttribute('aria-pressed', String(local));
   const locked = busyConnecting || on || dpiSaving;
   dpiEl('dpiVPN').disabled = dpiEl('dpiLocal').disabled = locked;
-  const error = appState.antidpi.error;
+  const error = appState.antidpi.driver_update || appState.antidpi.error;
   dpiEl('dpiModeHint').textContent = error ? dpiError(error) : locked ? t('dpi.busy') : '';
   if (!local) return;
   document.querySelector('.connection-card').classList.remove('first-use');
   button.hidden = false;
-  button.disabled = busyConnecting || dpiSaving;
+  button.disabled = busyConnecting || dpiSaving || !!appState.antidpi.driver_update;
   if (!busyConnecting) label.textContent = on ? t('dpi.disable') : t('dpi.enable');
   dpiEl('heroNode').textContent = dpiEl('sideNode').textContent = 'AntiDPI';
   dpiEl('sideStatus').title = 'AntiDPI';
@@ -265,13 +265,14 @@ function dpiProgress(d) {
   const service = dpiData.config.services.find(s => s.id === d.testing || 'quic:'+s.id === d.testing);
   const name = service ? service.name+' · '+(d.testing.startsWith('quic:') ? 'QUIC' : 'TCP') :
     dpiData.items?.find(s => 'tls:' + s.id === d.testing)?.name || 'TLS';
-  bar.hidden = !d.testing && !d.error;
+  const error = d.driver_update || d.error;
+  bar.hidden = !d.testing && !error;
   const progress = bar.querySelector('progress');
   progress.hidden = !d.testing;
   progress.max = d.total || 1;
   progress.value = d.done || 0;
   progress.setAttribute('aria-label', t('dpi.test'));
-  bar.querySelector('span').textContent = d.testing ? t('dpi.progress', {name,done:d.done,total:d.total}) : d.error ? dpiError(d.error) : '';
+  bar.querySelector('span').textContent = d.testing ? t('dpi.progress', {name,done:d.done,total:d.total}) : error ? dpiError(error) : '';
   action.hidden = !d.testing && dpiPage !== 0;
   action.disabled = !d.testing && !d.running;
   action.textContent = d.testing ? t('dpi.stop') : t('dpi.all');

@@ -37,7 +37,7 @@ func TestDriverReuseDuringUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pack.driver.name != driverName || len(pack.files) != 3 {
+	if pack.driver.name != driverName || pack.library.name != libraryName || len(pack.files) != 2 {
 		t.Fatal("driver must be separate")
 	}
 	dir := t.TempDir()
@@ -60,6 +60,9 @@ func TestDriverReuseDuringUpgrade(t *testing.T) {
 		size, err := pack.driver.install(dir)
 		if err != nil || size != before.Size() {
 			t.Fatal("reusing driver", size, err)
+		}
+		if _, err = pack.library.install(dir); err != nil {
+			t.Fatal(err)
 		}
 		if _, err = pack.installFiles(dir); err != nil {
 			t.Fatal(err)
@@ -94,7 +97,7 @@ func TestDriverMismatch(t *testing.T) {
 }
 
 func TestDriverPackageValidation(t *testing.T) {
-	for _, names := range [][]string{{"other"}, {driverName, "windivert64.sys"}, {driverName, "../bad"}} {
+	for _, names := range [][]string{{"other"}, {driverName}, {libraryName}, {driverName, libraryName, "windivert64.sys"}, {driverName, libraryName, "../bad"}} {
 		if _, err := readAntiDPI(testAntiDPIZip(t, names...)); err == nil {
 			t.Fatal("invalid package accepted", names)
 		}

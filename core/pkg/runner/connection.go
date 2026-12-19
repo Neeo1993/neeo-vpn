@@ -370,12 +370,13 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	corrupt := m.configCorrupt
 	m.mu.Unlock()
-	if corrupt || m.pending != nil || m.dpi.State().Error == "corrupt" {
+	dpi := m.dpi.State()
+	if corrupt || m.pending != nil || dpi.Error == "corrupt" {
 		return false, nil
 	}
 	cfg := m.GetConfig()
-	if cfg.AutoConnect && m.dpi.State().Local {
-		if m.dpi.State().Running {
+	if cfg.AutoConnect && dpi.Local {
+		if dpi.Running || dpi.DriverUpdate != "" {
 			return false, nil
 		}
 		err := m.dpi.Start()
