@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
@@ -54,34 +57,48 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	start := time.Now()
+	result := check(ctx, h)
+	result.MS = max(1, time.Since(start).Milliseconds())
+	_ = json.NewEncoder(os.Stdout).Encode(result)
+}
+
+func check(ctx context.Context, h string) antidpi.Probe {
 	ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	if e != nil || len(ips) == 0 {
-		return
+		return antidpi.Probe{Failure: "dns"}
 	}
 	addr := ips[0]
 	for _, ip := range ips {
 		if !public(ip) {
-			return
+			return antidpi.Probe{Failure: "non_public"}
 		}
 		if !addr.Is4() && ip.Is4() {
 			addr = ip
 		}
 	}
 	// Pin the validated address while preserving SNI and certificate checks.
-	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	var stage atomic.Int32
+	trace := &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { stage.Store(1) },
+		GotConn:           func(httptrace.GotConnInfo) { stage.Store(2) },
+	}
+	ctx = httptrace.WithClientTrace(ctx, trace)
+	tr := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 32768, DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), "443"))
 	}}
 	req, e := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+h+"/", nil)
 	if e != nil {
-		return
+		return antidpi.Probe{Failure: "request"}
 	}
-	start := time.Now()
 	res, e := tr.RoundTrip(req)
 	if e != nil {
-		return
+		return antidpi.Probe{Failure: antidpi.FailureCategory(e), Stage: []string{"tcp", "tls", "http"}[stage.Load()]}
 	}
 	res.Body.Close()
-	if reachable(res.StatusCode) {
-		fmt.Print(time.Since(start).Nanoseconds())
+	v := antidpi.Probe{OK: reachable(res.StatusCode), HTTP: res.StatusCode}
+	if !v.OK {
+		v.Failure = "http"
 	}
+	return v
 }

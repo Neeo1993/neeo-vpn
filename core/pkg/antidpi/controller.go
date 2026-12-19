@@ -14,16 +14,30 @@ import (
 	"time"
 )
 
+type Probe struct {
+	OK      bool   `json:"ok"`
+	MS      int64  `json:"ms"`
+	HTTP    int    `json:"http,omitempty"`
+	Failure string `json:"failure,omitempty"`
+	Stage   string `json:"stage,omitempty"`
+}
+type HostScore struct {
+	OK     int   `json:"ok"`
+	Total  int   `json:"total"`
+	Sample Probe `json:"sample"` // Last failure, or the last successful response if both passed.
+}
 type Score struct {
-	Strategy string `json:"strategy"`
-	OK       int    `json:"ok"`
-	Total    int    `json:"total"`
-	MS       int64  `json:"ms"`
+	Hosts    []HostScore `json:"hosts,omitempty"`
+	Strategy string      `json:"strategy"`
+	OK       int         `json:"ok"`
+	Total    int         `json:"total"`
+	MS       int64       `json:"ms"`
 }
 type Result struct {
-	Choice string    `json:"choice"`
-	At     time.Time `json:"at"`
-	Scores []Score   `json:"scores"`
+	Previous string    `json:"previous,omitempty"`
+	Choice   string    `json:"choice"`
+	At       time.Time `json:"at"`
+	Scores   []Score   `json:"scores"`
 }
 type State struct {
 	Generation uint64    `json:"-"`
@@ -46,6 +60,7 @@ type Snapshot struct {
 	Config     Config            `json:"config"`
 	Results    map[string]Result `json:"results"`
 	Strategies []string          `json:"strategies"`
+	Next       int64             `json:"next,omitempty"`
 	Defaults   []Service         `json:"defaults"`
 }
 type process interface {
@@ -54,7 +69,7 @@ type process interface {
 }
 type platform interface {
 	launch([]string) (process, error)
-	probe(context.Context, int, string) (time.Duration, bool)
+	probe(context.Context, int, string) Probe
 	network() string
 }
 
@@ -115,7 +130,11 @@ func (c *Controller) State() State {
 func (c *Controller) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), Defaults().Services}
+	var next int64
+	if c.state.Running && c.data.Config.Auto {
+		next = c.next.UnixMilli()
+	}
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), next, Defaults().Services}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {
@@ -222,6 +241,38 @@ func (c *Controller) commit(d stored, network string) error {
 	c.state.Local = d.Config.Local
 	return nil
 }
+
+// Choose updates this network only. A pin is a separate configuration
+// setting and always takes precedence, including after a network change.
+func (c *Controller) Choose(rev uint64, id, strategy string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || rev != c.state.Revision {
+		return errors.New("stale")
+	}
+	if c.net == "" || c.net != c.network() {
+		return errors.New("network")
+	}
+	if !slices.Contains(Strategies(), strategy) || !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool { return s.ID == id && s.Strategy == "" }) {
+		return errInvalid
+	}
+	c.cancelTest()
+	c.stopDiagnostic()
+	networks, next := c.copyNetwork(c.net)
+	r := next[id]
+	if r.Choice == "" {
+		r.Choice = Strategies()[1]
+	}
+	if r.Choice != strategy {
+		r.Previous, r.Choice = r.Choice, strategy
+	}
+	next[id] = r
+	if err := c.commit(stored{c.data.Config, networks}, c.net); err != nil {
+		return err
+	}
+	c.state.Revision++
+	return nil
+}
 func (c *Controller) Save(rev uint64, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -252,12 +303,22 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 		}
 		networks[n] = next
 	}
+	retest := !c.data.Config.Auto
+	for _, s := range cfg.Services {
+		if s.Enabled && s.Strategy == "" && !slices.ContainsFunc(c.data.Config.Services, func(old Service) bool {
+			return old.ID == s.ID && old.Enabled && slices.Equal(old.Resources, s.Resources)
+		}) {
+			retest = true
+			break
+		}
+	}
 	if e := c.commit(stored{cfg, networks}, c.net); e != nil {
 		return e
 	}
 	c.state.Revision++
 	c.state.Generation++
-	if cfg.Auto && c.state.Running {
+	if cfg.Auto && c.state.Running && retest {
+		c.next = time.Now().Add(time.Hour)
 		c.startTest("", false)
 	}
 	return nil
@@ -271,7 +332,10 @@ func (c *Controller) Start() error {
 	if c.proc != nil {
 		return nil
 	}
-	c.net = c.network()
+	if key := c.network(); key != c.net {
+		c.net = key
+		c.state.Revision++
+	}
 	c.state.Version++
 	if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
 		c.state.Error = "driver"
@@ -311,6 +375,7 @@ func (c *Controller) watch(ctx context.Context) {
 		if key != c.net && key != "" && key == pending && !c.state.Running {
 			c.cancelTest()
 			c.net = key
+			c.state.Revision++
 			c.state.Generation++
 			c.state.Version++
 		}
@@ -319,9 +384,10 @@ func (c *Controller) watch(ctx context.Context) {
 				c.stopDiagnostic()
 				c.cancelTest()
 				if key != "" && key == pending {
-					if c.commit(c.data, key) == nil && c.data.Config.Auto {
-						c.startTest("", false)
-						if c.next.IsZero() {
+					if c.commit(c.data, key) == nil {
+						c.state.Revision++
+						if c.data.Config.Auto {
+							c.startTest("", false)
 							c.next = time.Now().Add(time.Hour)
 						}
 					}
@@ -461,7 +527,9 @@ func (c *Controller) candidates(s Service, manual bool) []int {
 func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
 	if !manual {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+		// Six default targets, two rounds and six candidates at three workers
+		// can take 144 seconds at the helper deadline.
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 	}
 	results := map[string]Result{}
@@ -469,8 +537,9 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 	strategies := Strategies()
 	for _, s := range targets {
 		scores := make([]Score, len(s.indexes))
-		for round := 0; round < 2; round++ {
-			for off := 0; off < len(s.indexes); off += 3 {
+	batches:
+		for off := 0; off < len(s.indexes); off += 3 {
+			for round := 0; round < 2; round++ {
 				var wg sync.WaitGroup
 				// Each worker owns a different score. Run at most three child processes.
 				for j := off; j < min(off+3, len(s.indexes)); j++ {
@@ -478,6 +547,7 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 						i := s.indexes[j]
 						v := &scores[j]
 						v.Strategy = strategies[i]
+						host := 0
 						for _, r := range s.Resources {
 							if !r.Test {
 								continue
@@ -485,10 +555,20 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 							if ctx.Err() != nil {
 								return
 							}
-							d, ok := c.probe(ctx, i, r.Host)
-							if ok {
+							p := c.probe(ctx, i, r.Host)
+							if round == 0 {
+								v.Hosts = append(v.Hosts, HostScore{})
+							}
+							h := &v.Hosts[host]
+							host++
+							h.Total++
+							if !p.OK || h.Sample.Failure == "" {
+								h.Sample = p
+							}
+							if p.OK {
 								v.OK++
-								v.MS += d.Milliseconds()
+								h.OK++
+								v.MS += p.MS
 							}
 							v.Total++
 							c.mu.Lock()
@@ -505,9 +585,15 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 				}
 				wg.Wait()
 				if ctx.Err() != nil {
-					return
+					// Never rank unfinished rounds. Completed batches include
+					// both the control and the previous choice.
+					scores = scores[:off]
+					break batches
 				}
 			}
+		}
+		if len(scores) == 0 {
+			return
 		}
 		for i := range scores {
 			if scores[i].OK > 0 {
@@ -515,6 +601,9 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 			}
 		}
 		results[s.ID] = Result{At: time.Now(), Scores: scores}
+		if ctx.Err() != nil {
+			return
+		}
 	}
 }
 
@@ -536,10 +625,6 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 	networks, next := c.copyNetwork(key)
 	for id, r := range results {
 		prior := next[id].Choice
-		if strings.HasPrefix(id, "tls:") && prior == "" {
-			prior = "direct"
-		}
-		r.Choice = winner(r.Scores, prior)
 		if strings.HasPrefix(id, "tls:") {
 			// A synthetic TLS probe may suggest a fallback, never promote it.
 			r.Choice = "direct"
@@ -548,6 +633,15 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 					r.Choice = score.Strategy
 					break
 				}
+			}
+		} else {
+			if prior == "" {
+				prior = Strategies()[1]
+			}
+			r.Choice = winner(r.Scores, prior)
+			r.Previous = next[id].Previous
+			if prior != r.Choice {
+				r.Previous = prior
 			}
 		}
 		next[id] = r

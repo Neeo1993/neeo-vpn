@@ -72,18 +72,178 @@ async function dpiChange(key, value) {
 function dpiMode(local) {
   if (local !== appState.antidpi.local) dpiChange('local', local);
 }
-function dpiTab(i) { dpiPage = i; dpiRender(); }
+
+let dpiFocus = '', dpiInspect = -1, dpiMore = false;
+function dpiTab(i) { dpiPage = i; dpiOpen(-1); }
+function dpiOpen(i,k = -1) {
+  dpiFocus = dpiData?.config.services[i]?.id || '';
+  dpiInspect = k;
+  if (k < 0) dpiMore = false;
+  dpiRender();
+  dpiEl('view-strategies').scrollTop = 0;
+}
+function dpiPreferences() {
+  go('settings');
+  dpiEl('dpiSettings').scrollIntoView({block:'center'});
+  dpiEl('dpiAuto').focus();
+}
+function dpiIcon(kind) {
+  const paths = {
+    next:'M9 6l6 6-6 6', back:'M20 12H4m7-7-7 7 7 7',
+    tune:'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z',
+    youtube:'M3 5h18v14H3z M10 9l5 3-5 3z',
+    discord:'M4 4h16v13H9l-5 4z M8 10h.5m3.3 0h.5m3.2 0h.5',
+    telegram:'M2 10l20-7-7 18-4-7zM11 14 22 3',
+    globe:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
+    pin:'M14 3l7 7-4 1-4 5-1 4-8-8 4-1 5-4zM8 16l-5 5',
+    check:'M4 12l5 5L20 6', play:'M6 4l13 8-13 8z', stop:'M5 5h14v14H5z'
+  };
+  return '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="' +
+    (Object.hasOwn(paths,kind) ? paths[kind] : paths.globe) + '"/></svg>';
+}
+function dpiName(v) {
+  if (!v || !v.includes(':pos=')) return dpiLabel(v);
+  const [method, pos] = v.split(':pos=');
+  const labels = {'midsld':t('dpi.mid'), '2':t('dpi.two'), '1':t('dpi.one'),
+    'sniext+1':t('dpi.sni'), 'host+1':t('dpi.hostname'), '1,midsld':t('dpi.double')};
+  return (method === 'multisplit' ? t('dpi.split') : t('dpi.order')) + ' · ' + (labels[pos] || pos);
+}
+function dpiCurrent(s) {
+  return s.strategy || dpiData.results?.[s.id]?.choice || dpiData.strategies[1];
+}
+function dpiStatus(s) {
+  return !s.enabled ? t('dpi.disabled') : s.strategy ? t('dpi.fixed') :
+    dpiData.config.auto ? t('dpi.choose') : t('dpi.manual');
+}
+function dpiTiming(s) {
+  if (!dpiData.running) return t('dpi.inactive');
+  if (s && (!s.enabled || !s.resources.some(r => r.test))) return t('dpi.empty');
+  if (s?.strategy) return t('dpi.fixedHint');
+  if (!dpiData.config.auto) return t('dpi.paused');
+  if (!dpiData.next) return t('dpi.autoHint');
+  return t('dpi.schedule',{time:new Date(dpiData.next).toLocaleTimeString(currentLang,{hour:'2-digit',minute:'2-digit'})});
+}
+function dpiMetric(score) {
+  if (!score?.total) return '<small>' + t('dpi.untested') + '</small>';
+  const cls = score.ok === score.total ? 'dpi-ok' : score.ok ? 'dpi-warn' : 'dpi-error';
+  return '<span class="'+cls+'">'+Number(score.ok)+' / '+Number(score.total)+'</span>' +
+    '<small>'+(score.ok ? Number(score.ms)+' '+t('dpi.ms') : t('dpi.failed'))+'</small>';
+}
+function dpiService(s,i) {
+  const current = dpiCurrent(s);
+  const score = dpiData.results?.[s.id]?.scores?.find(v => v.strategy === current);
+  return `<button class="dpi-row dpi-service" onclick="dpiOpen(${i})">
+    <span class="dpi-identity"><span class="dpi-icon">${dpiIcon(s.id)}</span>
+      <span><b>${esc(s.name)}</b><small>${t('dpi.hostCount',{n:s.resources.length})}</small></span></span>
+    <span><b>${esc(dpiName(current))}</b><small>${dpiStatus(s)}</small></span>
+    <span>${s.enabled ? dpiMetric(score) : '—'}</span>${dpiIcon('next')}</button>`;
+}
+function dpiServiceList(services) {
+  if (!services.length) return '<div class="card-hint">'+t('dpi.addHint')+'</div>';
+  return `<div class="dpi-panel"><div class="dpi-row dpi-service dpi-columns">
+    <span>${t('dpi.service')}</span><span>${t('dpi.choice')}</span><span>${t('dpi.success')}</span></div>
+    ${services.map(dpiService).join('')}</div>
+    <div class="card-hint">${t('dpi.openHint')} ${t('dpi.localHint')}</div>`;
+}
+function dpiVariants(s,i) {
+  const current = dpiCurrent(s), result = dpiData.results?.[s.id];
+  const options = dpiData.strategies.map((v,k) => ({v,k,score:result?.scores?.find(x => x.strategy === v)}));
+  const rank = a => a.score?.total ? a.score.ok/a.score.total : -1;
+  options.sort((a,b) => Number(b.v === current)-Number(a.v === current) || rank(b)-rank(a) ||
+    (a.score?.ms || Infinity)-(b.score?.ms || Infinity) || a.k-b.k);
+  const rows = options.slice(0,dpiMore ? options.length : 3).map(({v,k,score}) =>
+    `<button class="dpi-row dpi-variant ${v === current ? 'dpi-selected' : ''}" onclick="dpiOpen(${i},${k})">
+      <span><b>${esc(dpiName(v))}</b> ${v === current ? '<span class="dpi-tag">'+dpiIcon('check')+t('dpi.selected')+'</span>' : ''}
+      <small>${esc(v)}</small></span><span>${dpiMetric(score)}</span>
+      <span class="dpi-link">${t('dpi.view')} ${dpiIcon('next')}</span></button>`).join('');
+  return `<div class="dpi-panel"><div class="dpi-line dpi-pad">
+    <h2 class="card-title">${t('dpi.catalog')} · ${options.length}</h2><small>${t('dpi.success')} · ${t('dpi.avg')}</small></div>
+    ${rows}<div class="dpi-line dpi-pad">
+    <button class="link-btn" onclick="dpiExpand()">${dpiMore ? t('dpi.less') : t('dpi.more',{n:options.length})}</button>
+    <small>zapret2 · blockcheck2</small></div></div>`;
+}
+function dpiExpand() { dpiMore = !dpiMore; dpiRender(); }
+function dpiHostStats(s,score) {
+  return s.resources.filter(r => r.test).map((r,j) => {
+    const h = score?.hosts?.[j], p = h?.sample;
+    const failure = p?.failure ? I18N[currentLang]['dpi.fail.'+p.failure] || t('dpi.failed') : '';
+    const reason = p ? [p.stage?.toUpperCase(),failure,p.http ? 'HTTP '+Number(p.http) : '',Number(p.ms)+' '+t('dpi.ms')].filter(Boolean).join(' · ') : '';
+    return `<div class="dpi-line dpi-pad"><span>${esc(r.host)}</span>
+      <span class="${failure ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span></div>`;
+  }).join('');
+}
+function dpiCheckButton(s,i) {
+  if (dpiData.testing) return '<button class="btn sec" onclick="dpiTest()">'+dpiIcon('stop')+t('dpi.stop')+'</button>';
+  if (!dpiData.running) return '<button class="btn sec" onclick="go(\'home\')">'+t('dpi.home')+'</button>';
+  if (!s.enabled) return '<button class="btn sec" onclick="dpiEnabled('+i+',true)">'+t('dpi.enable')+'</button>';
+  if (!s.resources.some(r=>r.test)) return '<button class="btn sec" onclick="dpiEdit('+i+')">'+t('dpi.edit')+'</button>';
+  const inspecting = dpiInspect >= 0;
+  return '<button class="btn '+(inspecting?'sec':'accent')+'" onclick="dpiTestItem('+i+')">'+dpiIcon('play')+
+    (inspecting ? t('dpi.testOptions') : t('dpi.now'))+'</button>';
+}
+
+function dpiDetail(s,i) {
+  const current = dpiCurrent(s), result = dpiData.results?.[s.id];
+  const k = dpiInspect, v = dpiData.strategies[k] || current;
+  const score = result?.scores?.find(x=>x.strategy === v);
+  const old = dpiData.strategies.indexOf(result?.previous);
+  const stamp = result?.scores?.length ? new Date(result.at).toLocaleString(currentLang) : t('dpi.untested');
+  const failed = result?.scores?.length && !result.scores.some(x=>x.total && x.ok === x.total);
+  const top = `<div class="dpi-line">
+    <button class="link-btn" onclick="dpiOpen(${k<0 ? -1 : i})">${dpiIcon('back')} ${k<0 ? t('dpi.services') : esc(s.name)}</button>
+    <button class="link-btn" onclick="dpiEdit(${i})">${dpiIcon('tune')} ${t('dpi.edit')} (${s.resources.length})</button></div>`;
+  if (k >= 0) {
+    return top + `<div class="page-head"><h1 class="page-title">${esc(dpiName(v))}</h1>
+      ${v === current ? '<span class="dpi-tag">'+dpiIcon('check')+t('dpi.selected')+'</span>' : ''}</div>
+      <div class="dpi-panel"><div class="dpi-line dpi-pad"><b>${esc(s.name)} · HTTPS / TCP 443</b><code>${esc(v === 'direct' ? v : '--lua-desync='+v)}</code></div>
+      <div class="dpi-pad">${v === 'direct' ? t('dpi.control') : v.startsWith('multisplit') ? t('dpi.splitHint') : t('dpi.orderHint')}
+      <small>${s.resources.map(r=>esc((r.suffix?'*.':'')+r.host)).join(' · ')}</small></div></div>
+      <div class="dpi-panel"><div class="dpi-line dpi-pad"><h2 class="card-title">${t('dpi.results')}</h2><small>${score ? esc(stamp) : t('dpi.untested')}</small></div>
+      ${dpiHostStats(s,score)}</div>
+      <div class="card-hint">${!s.enabled ? t('dpi.disabled')+'. ' : ''}${s.strategy ? t('dpi.replacePin') : dpiData.config.auto ? t('dpi.autoChoice') : t('dpi.manualChoice')} ${t('dpi.localHint')}</div>
+      <div class="dpi-actions">${dpiCheckButton(s,i)}
+      ${v !== current ? '<button class="btn accent" onclick="dpiChoose('+i+','+k+')">'+t('dpi.select')+'</button>' :
+        !s.strategy && old >= 0 && old !== k ? '<button class="btn sec" onclick="dpiChoose('+i+','+old+')">'+t('dpi.undo')+'</button>' : ''}</div>`;
+  }
+  return top + `<div class="page-head"><h1 class="page-title">${esc(s.name)}</h1>
+    <div class="dpi-actions"><label class="dpi-identity"><small>${t('dpi.service')}</small><input class="switch" type="checkbox" aria-label="${esc(s.name)}" onchange="dpiEnabled(${i},this.checked)" ${s.enabled?'checked':''}></label>
+    <button class="btn sec" onclick="dpiPin(${i})">${dpiIcon('pin')}${s.strategy ? t('dpi.unpin') : t('dpi.pin')}</button></div></div>
+    <div class="dpi-panel"><div class="dpi-line dpi-pad">
+    <button class="dpi-identity dpi-current" onclick="dpiOpen(${i},${dpiData.strategies.indexOf(current)})">
+    <span class="dpi-icon">${dpiIcon(s.id)}</span><span><small>${dpiStatus(s)} · HTTPS</small><b>${esc(dpiName(current))}</b>
+    <small class="dpi-link">${t('dpi.params')} ${dpiIcon('next')}</small></span></button>
+    ${dpiCheckButton(s,i)}</div><div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
+    ${failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
+    ${dpiVariants(s,i)}<div class="card-hint">${t('dpi.inspectHint')} ${t('dpi.localHint')}</div>`;
+}
+async function dpiChoose(i,k) {
+  const s = dpiData.config.services[i], strategy = dpiData.strategies[k];
+  const ok = s.strategy ? await dpiPick(i,strategy) :
+    await dpiPost({action:'choose',revision:dpiData.revision,id:s.id,strategy});
+  if (ok && dpiFocus === s.id) dpiOpen(i);
+}
+function dpiPin(i) {
+  const s = dpiData.config.services[i];
+  return dpiPick(i,s.strategy ? '' : dpiCurrent(s));
+}
 function dpiTest(id = '') {
-  dpiPost({ action:dpiData.testing || appState.antidpi.testing ? 'stop' : 'test', id });
+  dpiPost({ action:dpiData.testing ? 'stop' : 'test', id });
 }
 function dpiProgress(d) {
   if (!dpiData) return;
-  dpiData.testing = d.testing;
+  const changed = !!dpiData.testing !== !!d.testing;
+  Object.assign(dpiData, {testing:d.testing,done:d.done,total:d.total});
+  if (changed) return dpiRender();
   const bar = dpiEl('dpiProgress'), action = dpiEl('dpiTest');
   const name = dpiData.config.services.find(s => s.id === d.testing)?.name ||
     dpiData.items?.find(s => 'tls:' + s.id === d.testing)?.name || 'TLS';
   bar.hidden = !d.testing && !d.error;
-  bar.textContent = d.testing ? t('dpi.progress', {name,done:d.done,total:d.total}) : d.error ? dpiError(d.error) : '';
+  const progress = bar.querySelector('progress');
+  progress.hidden = !d.testing;
+  progress.max = d.total || 1;
+  progress.value = d.done || 0;
+  progress.setAttribute('aria-label', t('dpi.test'));
+  bar.querySelector('span').textContent = d.testing ? t('dpi.progress', {name,done:d.done,total:d.total}) : d.error ? dpiError(d.error) : '';
   action.hidden = !d.testing && dpiPage !== 0;
   action.disabled = !d.testing && !d.running;
   action.textContent = d.testing ? t('dpi.stop') : t('dpi.all');
@@ -91,8 +251,8 @@ function dpiProgress(d) {
     b.disabled = !!d.testing || b.dataset.test === 'off';
   });
 }
-function dpiOptions(selected, tls) {
-  const choices = tls ? ['direct','record','packet'] : dpiData.strategies;
+function dpiOptions(selected) {
+  const choices = ['direct','record','packet'];
   return ['',...choices].map(s => '<option value="' + esc(s) + '"' +
     (s === selected ? ' selected' : '') + '>' + esc(dpiLabel(s)) + '</option>').join('');
 }
@@ -109,48 +269,43 @@ function dpiResults(r, id) {
       Number(s.ok) + '/' + Number(s.total) + '</td><td>' + (s.ok ? Number(s.ms) : '—') + '</td></tr>').join('') +
     '</tbody></table></details>';
 }
-function dpiCard(s, i, tls) {
-  if (tls && s.vpn !== (dpiPage === 1)) return '';
-  const key = tls ? 'tls:' + s.id : s.id;
-  const result = dpiData.results?.[key];
-  const cfg = dpiData.config;
-  const picked = tls ? cfg[s.vpn ? 'vpn' : 'sources']?.[s.id] || '' : s.strategy;
-  const enabled = tls ? cfg.assist && s.supported : s.enabled;
-  const ready = enabled && (tls || (dpiData.running && s.resources.some(r => r.test)));
-  const verified = tls && dpiData.results?.['verified:' + s.id]?.choice;
-  const current = picked || (tls ? 'direct' : result?.choice || dpiData.strategies[1]);
-  const detail = tls ? [s.applied ? t('dpi.using') + ' · ' + dpiLabel(s.applied) : '',
-    verified ? t('dpi.verified') + ' · ' + dpiLabel(verified) : ''].filter(Boolean).join(' · ') :
-    s.resources.map(r => (r.suffix ? '*.' : '') + r.host).join(' · ');
-  const note = tls && !s.supported ? t('dpi.unsupported') : !enabled ? '' :
-    [tls && s.vpn ? t('dpi.next') : '', picked ? t('dpi.fixed') : tls && !cfg.auto ? '' : t('dpi.choose'), dpiLabel(current),
-     !tls && !result?.scores?.some(x => x.strategy === current && x.ok === x.total) ? t('dpi.unverified') : ''].filter(Boolean).join(' · ');
-  return '<section class="card"><div class="dpi-line"><h2 class="card-title">' + esc(s.name) +
-    '</h2>' + (tls ? '' : '<input type="checkbox" class="switch" aria-label="' + esc(s.name) +
-    '" onchange="dpiEnabled(' + i + ',this.checked)" ' + (enabled ? 'checked' : '') + '>') +
-    '</div><div class="card-hint">' + esc(detail) + (detail && note ? '<br>' : '') + esc(note) +
-    '</div><div class="dpi-actions">' +
-    (tls ? '' : '<button class="btn sec" onclick="dpiEdit(' + i + ')">' + t('dpi.edit') + '</button>') +
-    '<button class="btn sec" data-test="' + (ready ? 'on' : 'off') + '" onclick="dpiTestItem(' + i + ')">' +
-    t('dpi.test') + '</button><select aria-label="' + t('dpi.choice') + ' · ' + esc(s.name) +
-    '" onchange="dpiPick(' + i + ',this.value)" ' + (tls && !enabled ? 'disabled' : '') + '>' +
-    dpiOptions(picked, tls) + '</select></div>' + dpiResults(result, key) + '</section>';
+
+function dpiCard(s,i) {
+  if (s.vpn !== (dpiPage === 1)) return '';
+  const key = 'tls:' + s.id, cfg = dpiData.config;
+  const picked = cfg[s.vpn ? 'vpn' : 'sources']?.[s.id] || '';
+  const enabled = cfg.assist && s.supported;
+  const verified = dpiData.results?.['verified:' + s.id]?.choice;
+  const note = !s.supported ? t('dpi.unsupported') : !enabled ? t('dpi.off') :
+    [s.applied ? t('dpi.using') + ' · ' + dpiLabel(s.applied) : '',
+     verified ? t('dpi.verified') + ' · ' + dpiLabel(verified) : '',
+     s.vpn ? t('dpi.next') : '', picked ? t('dpi.fixed') : cfg.auto ? t('dpi.choose') : '',
+     dpiLabel(picked || 'direct')].filter(Boolean).join(' · ');
+  return `<section class="card"><h2 class="card-title">${esc(s.name)}</h2>
+    <div class="card-hint">${esc(note)}</div><div class="dpi-actions">
+    <button class="btn sec" data-test="${enabled?'on':'off'}" onclick="dpiTestItem(${i})">${t('dpi.test')}</button>
+    <select aria-label="${t('dpi.choice')} · ${esc(s.name)}" onchange="dpiPick(${i},this.value)" ${enabled?'':'disabled'}>
+    ${dpiOptions(picked)}</select></div>${dpiResults(dpiData.results?.[key],key)}</section>`;
 }
 function dpiRender() {
   if (!dpiData) return;
   const c = dpiData.config, tls = dpiPage !== 0;
+  const i = c.services.findIndex(s => s.id === dpiFocus);
+  if (i < 0) dpiFocus = '';
   dpiEl('dpiSettings').hidden = false;
   dpiEl('dpiAuto').checked = c.auto;
   dpiEl('dpiAssist').checked = c.assist;
   dpiEl('dpiEnabled').textContent = t('dpi.summary', {on:c.services.filter(s => s.enabled).length,total:c.services.length});
-  [...dpiEl('dpiTabs').children].forEach((b,i) => b.setAttribute('aria-pressed', String(i === dpiPage)));
-  dpiEl('dpiHint').textContent = tls ? (!c.assist ? t('dpi.off') : dpiPage === 1 ? t('dpi.vpnHint') : t('dpi.sourceHint')) :
-    t('dpi.localHint') + (dpiData.running ? '' : ' ' + t('dpi.inactive'));
-  dpiEl('dpiAdd').hidden = dpiEl('dpiRestore').hidden = tls;
+  dpiEl('dpiHeading').hidden = dpiEl('dpiTabs').hidden = dpiEl('dpiToolbar').hidden = i >= 0;
+  dpiEl('dpiPreferences').innerHTML = dpiIcon('tune')+t('dpi.choose')+' · '+(c.auto?t('dpi.on'):t('dpi.disabled'));
+  [...dpiEl('dpiTabs').children].forEach((b,index) => b.setAttribute('aria-pressed', String(index === dpiPage)));
+  dpiEl('dpiHint').innerHTML = tls ? (!c.assist ? t('dpi.off') : dpiPage === 1 ? t('dpi.vpnHint') : t('dpi.sourceHint')) :
+    '<h2 class="card-title">'+t('dpi.services')+'</h2>'+dpiTiming();
+  dpiEl('dpiAdd').hidden = dpiEl('dpiRestore').hidden = tls || i >= 0;
   const list = dpiEl('dpiList');
   const open = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.key));
-  list.innerHTML = ((tls ? dpiData.items : c.services) || []).map((s,i) => dpiCard(s,i,tls)).join('') ||
-    '<div class="card-hint">' + t('dpi.none') + '</div>';
+  list.innerHTML = tls ? (dpiData.items || []).map(dpiCard).join('') || '<div class="card-hint">'+t('dpi.none')+'</div>' :
+    i >= 0 ? dpiDetail(c.services[i],i) : dpiServiceList(c.services);
   list.querySelectorAll('details').forEach(el => { el.open = open.has(el.dataset.key); });
   dpiProgress(dpiData);
 }
@@ -179,9 +334,15 @@ function dpiResource(r = {host:'',suffix:false,test:true}) {
   row.querySelector('button').onclick = () => row.remove();
   dpiEl('dpiResources').appendChild(row);
 }
+function dpiResetHosts() {
+  dpiEl('dpiResources').replaceChildren();
+  dpiDraft.standard.resources.forEach(dpiResource);
+}
 function dpiEdit(i) {
   const service = dpiData.config.services[i];
-  dpiDraft = {i, revision:dpiData.revision, config:dpiData.config};
+  const standard = dpiData.defaults.find(d => d.id === service?.id);
+  dpiDraft = {i, revision:dpiData.revision, config:dpiData.config,standard};
+  dpiEl('dpiResetHosts').hidden = !standard;
   dpiEl('dpiEditorTitle').textContent = service ? t('dpi.edit') : t('dpi.add');
   dpiEl('dpiName').value = service?.name || '';
   dpiEl('dpiRemove').hidden = !service;

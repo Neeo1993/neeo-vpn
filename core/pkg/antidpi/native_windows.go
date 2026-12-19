@@ -3,11 +3,11 @@ package antidpi
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -158,11 +158,13 @@ func (n native) launch(args []string) (process, error) {
 	}
 }
 
-func (n native) probe(ctx context.Context, i int, h string) (time.Duration, bool) {
+func (n native) probe(ctx context.Context, i int, h string) Probe {
+	start := time.Now()
+	failed := func(reason string) Probe { return Probe{Failure: reason, MS: max(1, time.Since(start).Milliseconds())} }
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if !n.verify(probeName(i), probeHash) {
-		return 0, false
+		return failed("helper")
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(string(n), probeName(i)))
 	cmd.Dir = string(n)
@@ -170,8 +172,14 @@ func (n native) probe(ctx context.Context, i int, h string) (time.Duration, bool
 	cmd.Stdin = strings.NewReader(h)
 	out, err := cmd.Output()
 	if err != nil {
-		return 0, false
+		if ctx.Err() != nil {
+			return failed(FailureCategory(ctx.Err()))
+		}
+		return failed("helper")
 	}
-	ns, e := strconv.ParseInt(string(out), 10, 64)
-	return time.Duration(ns), e == nil && ns > 0
+	var v Probe
+	if json.Unmarshal(out, &v) != nil || v.MS <= 0 || (!v.OK && v.Failure == "") {
+		return failed("helper")
+	}
+	return v
 }

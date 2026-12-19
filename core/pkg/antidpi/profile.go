@@ -37,8 +37,10 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
-		{"youtube", "YouTube", true, "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false}}},
-		{"discord", "Discord", true, "", []Resource{{"discord.com", false, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true}}},
+		{"youtube", "YouTube", true, "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
+			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
+		{"discord", "Discord", true, "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true},
+			{"discord.gg", false, false}, {"discordapp.net", true, false}, {"discordapp.com", false, false}}},
 		{"telegram", "Telegram Web", true, "", []Resource{{"web.telegram.org", false, true}}},
 		{"github", "GitHub", false, "", []Resource{{"github.com", false, true}, {"raw.githubusercontent.com", false, false}}},
 	}}

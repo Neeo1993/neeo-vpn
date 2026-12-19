@@ -60,6 +60,9 @@ func (m *Manager) serveDiagnostics(w http.ResponseWriter, r *http.Request) {
 	var id, applied string
 	for _, item := range m.assistItems() {
 		if item.VPN {
+			if snapshot.Local {
+				continue
+			}
 			id = item.ID
 			applied = item.Applied
 			report.Eligible = item.Supported

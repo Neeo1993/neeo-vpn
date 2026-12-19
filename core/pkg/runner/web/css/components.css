@@ -288,7 +288,7 @@
   .setting-label .setting-desc { display:block; font-weight:400; }
   label.setting-row { cursor:pointer; }
   .setting-row > div { min-width:0; overflow-wrap:anywhere; }
-  .setting-row .switch {
+  .setting-row .switch, .dpi-actions .switch {
     appearance:none; -webkit-appearance:none; width:40px; height:24px;
     flex-shrink:0; border:0; background:var(--muted); border-radius:20px;
     padding:3px; margin:0; cursor:pointer;

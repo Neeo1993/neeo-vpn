@@ -71,12 +71,36 @@ script.runInContext(ctx);
 vm.runInContext(`
 (async () => {
   assert.equal(uiStarted, false, 'Android must wait for the private message port');
-  dpiData = {config:{assist:true},strategies:['direct','multisplit:pos=2'],running:true};
-  const item = dpiCard({name:'<test>',id:'safe',enabled:true,strategy:'direct',
-    resources:[{host:'example.org',suffix:true,test:true}]},0,false);
-  assert(item.includes('&lt;test&gt;') && item.includes('*.example.org'));
-  assert(item.includes('value="direct" selected') && item.includes('data-test="on"'));
-  const unsupported = dpiCard({name:'UDP',id:'node',vpn:false,supported:false},0,true);
+  const example = {name:'<test>',id:'safe',enabled:true,strategy:'direct',
+    resources:[{host:'example.org',suffix:true,test:true}]};
+  dpiData = {config:{assist:true,services:[example]},strategies:['direct','multisplit:pos=2'],running:true};
+  const item = dpiServiceList([example]);
+  assert(item.includes('&lt;test&gt;') && item.includes('dpiOpen(0)'));
+  assert(dpiDetail(example,0).includes('dpiOpen(0,1)'));
+  dpiInspect = 1;
+  const inspect = dpiDetail(example,0);
+  assert(inspect.includes('*.example.org') && inspect.includes('--lua-desync=multisplit:pos=2'));
+  assert(inspect.includes('dpiChoose(0,1)'));
+  dpiInspect = -1;
+  dpiData.results = {safe:{choice:'direct',scores:[{strategy:'direct',ok:0,total:2,ms:0}]}};
+  assert(dpiDetail(example,0).includes(t('dpi.notFound')));
+  const send = dpiPost;
+  let request;
+  dpiPost = async body => { request=body; return true; };
+  dpiData.revision = 8;
+  await dpiChoose(0,1);
+  assert.equal(request.action,'save');
+  assert.equal(request.config.services[0].strategy,'multisplit:pos=2');
+  await dpiPin(0);
+  assert.equal(request.config.services[0].strategy,'');
+  example.strategy='';
+  await dpiChoose(0,1);
+  assert.equal(request.action,'choose');
+  assert.equal(request.id,'safe');
+  assert.equal(request.strategy,'multisplit:pos=2');
+  assert.equal(request.revision,8);
+  dpiPost=send;
+  const unsupported = dpiCard({name:'UDP',id:'node',vpn:false,supported:false},0);
   assert(unsupported.includes('data-test="off"') && unsupported.includes('disabled'));
   dpiData = null;
   api = async (path, method, payload) => {

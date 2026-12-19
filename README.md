@@ -52,6 +52,8 @@ README описывает текущую ветку. Список изменен
 
 На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля и не скрывает ваш IP. В разделе «Стратегии» можно добавлять сервисы и домены, учитывать поддомены, выбирать цели проверки и закреплять стратегию. По умолчанию включены YouTube, Discord и Telegram Web. GitHub доступен как дополнительный профиль.
 
+Откройте «Стратегии» → «Сервисы» → нужный сервис. В списке «Все варианты (13)» откройте «Подробнее», посмотрите параметры и нажмите «Выбрать». Выбор действует для текущей сети до следующего успешного подбора. «Закрепить стратегию» сохраняет вариант для всех сетей. «Проверить сейчас» сравнивает 12 вариантов и контроль без обработки. В «Ресурсах» можно загрузить обновлённые стандартные домены и проверить список перед сохранением. Обновление приложения сохраняет ваши списки.
+
 Автоподбор включён по умолчанию. Во время работы AntiDPI клиент проверяет отмеченные хосты при запуске, каждый час и после смены сети. Проверяется доступность HTTPS по TCP 443. Воспроизведение видео, звонки и QUIC требуют отдельной проверки.
 
 Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
@@ -168,6 +170,8 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
 ### AntiDPI for Windows · test version
 
 Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI runs without a tunnel and leaves your IP visible. Strategies lets you add services and domains, include subdomains, select test targets and pin a strategy. YouTube, Discord and Telegram Web are enabled by default. GitHub is available as an optional profile.
+
+Open Strategies → Services and select a service. Under All options (13), open Details to inspect the parameters and choose Select. This choice applies to the current network until the next successful selection. Pin strategy keeps it on all networks. Test now compares 12 options and an untreated control. In Resources, load the updated default domains and review the list before saving. App updates preserve your lists.
 
 Automatic selection is on by default. While AntiDPI is active, the client checks selected hosts on start, hourly and after a network change. Probes check HTTPS reachability over TCP 443. Video playback, calls and QUIC require separate checks.
 

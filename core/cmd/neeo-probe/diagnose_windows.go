@@ -84,7 +84,7 @@ func queryService(r *machineReport) {
 		return
 	}
 	var result antidpi.Report
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 16384))
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 256<<10))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&result) != nil || result.Schema != 1 {
 		r.API = "incompatible"
@@ -118,8 +118,14 @@ func runReport() error {
 	queryService(&r)
 	if r.Test != nil {
 		fmt.Printf("Mode: %s. Outcome: %s.\n", r.Test.Mode, r.Test.Outcome)
+		if r.Test.Mode == "antidpi" {
+			fmt.Printf("Saved strategy / host results: %d. Active checks below use the first test host per service.\n", len(r.Test.Matrix))
+			if r.Test.Testing {
+				fmt.Println("A test was still running. Run diagnostics again when it finishes.")
+			}
+		}
 		for _, c := range r.Test.Checks {
-			fmt.Printf("Target %d / variant %d: success=%t (%d ms) %s\n", c.Target, c.Variant, c.OK, c.MS, c.Failure)
+			fmt.Printf("Target %d / variant %d: success=%t (%d ms) HTTP=%d %s %s\n", c.Target, c.Variant, c.OK, c.MS, c.HTTP, c.Stage, c.Failure)
 		}
 	} else {
 		fmt.Printf("Service check: %s.\n", r.API)

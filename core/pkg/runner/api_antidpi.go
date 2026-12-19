@@ -110,6 +110,7 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		Action   string          `json:"action"`
 		ID       string          `json:"id"`
 		Revision uint64          `json:"revision"`
+		Strategy string          `json:"strategy"`
 		Config   *antidpi.Config `json:"config"`
 	}
 	if r.Method == http.MethodPost {
@@ -142,6 +143,8 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			m.notifyStatus()
 		}
+	case "choose":
+		err = m.dpi.Choose(req.Revision, req.ID, req.Strategy)
 	case "test":
 		if strings.HasPrefix(req.ID, "tls:") {
 			err = errors.New("unsupported")

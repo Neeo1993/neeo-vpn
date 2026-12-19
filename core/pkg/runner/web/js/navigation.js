@@ -45,7 +45,7 @@ function go(viewName) {
   document.querySelectorAll('.view').forEach(el => {
     el.classList.toggle('active', el.id === 'view-' + viewName);
   });
-  if (viewName === 'strategies') dpiFetch();
+  if (viewName === 'strategies') { dpiTab(0); dpiFetch(); }
   if (viewName === 'logs') renderActiveLogTab();
   refreshLiveView();
 }

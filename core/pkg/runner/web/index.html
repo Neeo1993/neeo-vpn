@@ -414,19 +414,21 @@
     <!-- VIEW 3: LOGS (UNIFIED PROXY + CONNECTIONS + DNS + CORE) -->
     <section class="view" id="view-strategies">
       <div class="view-inner">
-        <div class="page-head">
+        <div class="page-head" id="dpiHeading">
           <h1 class="page-title" data-i18n="dpi.title">Стратегии</h1>
-          <button class="btn accent" id="dpiTest" onclick="dpiTest()"></button>
+          <button class="btn sec" id="dpiPreferences" onclick="dpiPreferences()"></button>
         </div>
         <div class="dpi-tabs" id="dpiTabs">
           <button onclick="dpiTab(0)" data-i18n="dpi.services">Сервисы</button>
           <button onclick="dpiTab(1)" data-i18n="dpi.vpn">VPN-сервер</button>
           <button onclick="dpiTab(2)" data-i18n="dpi.sources">Подписки</button>
         </div>
-        <div class="dpi-line"><div id="dpiHint" class="card-hint"></div>
+        <div id="dpiToolbar" class="dpi-line">
+          <div id="dpiHint" class="card-hint"></div>
           <button class="btn sec" id="dpiAdd" data-i18n="dpi.add" onclick="dpiEdit(-1)">Добавить сервис</button>
+          <button class="btn accent" id="dpiTest" onclick="dpiTest()"></button>
         </div>
-        <div id="dpiProgress" role="status" hidden></div>
+        <div id="dpiProgress" role="status" hidden><span></span><progress></progress></div>
         <div id="dpiList"></div>
         <button class="link-btn" id="dpiRestore" data-i18n="dpi.restore" onclick="dpiRestore()">Восстановить стандартные сервисы</button>
       </div>
@@ -438,6 +440,7 @@
       <p class="card-hint" data-i18n="dpi.resourceHint"></p>
       <div id="dpiResources"></div>
       <button class="btn sec" onclick="dpiResource()" data-i18n="dpi.domainAdd">Добавить домен</button>
+      <button class="btn ghost" id="dpiResetHosts" onclick="dpiResetHosts()" data-i18n="dpi.resetHosts"></button>
       <p role="alert" id="dpiEditError"></p>
       <div class="dpi-line">
         <button class="btn ghost" id="dpiRemove" onclick="dpiRemove()" data-i18n="common.delete">Удалить</button>

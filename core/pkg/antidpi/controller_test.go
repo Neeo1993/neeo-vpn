@@ -35,7 +35,7 @@ func TestProfileScope(t *testing.T) {
 	}
 	c.Services[1].Strategy = "direct"
 	args := arguments(c, nil)
-	if !slices.Contains(args, "--hostlist-domains=^www.youtube.com,^i.ytimg.com,googlevideo.com") ||
+	if !slices.Contains(args, "--hostlist-domains=^www.youtube.com,^i.ytimg.com,googlevideo.com,^youtube.com,^youtu.be,^youtubei.googleapis.com,^yt3.ggpht.com,^s.ytimg.com") ||
 		!slices.Contains(args, "--filter-applist-neg") || !slices.Contains(args, "--applist=probe12:neeo-probe-12.exe") ||
 		strings.Contains(strings.Join(args, " "), "discord.com") || len(Strategies()) != 13 {
 		t.Fatalf("scope %v", args)
@@ -48,7 +48,7 @@ func TestWinner(t *testing.T) {
 		ms   int64
 		want string
 	}{{1, 1, a}, {2, 90, a}, {2, 50, b}} {
-		if got := winner([]Score{{a, 2, 2, 100}, {b, tc.ok, 2, tc.ms}}, a); got != tc.want {
+		if got := winner([]Score{{Strategy: a, OK: 2, Total: 2, MS: 100}, {Strategy: b, OK: tc.ok, Total: 2, MS: tc.ms}}, a); got != tc.want {
 			t.Fatal(got)
 		}
 	}
@@ -73,15 +73,18 @@ func (p *fakePlatform) launch([]string) (process, error) {
 	return &fakeProc{make(chan struct{})}, nil
 }
 func (p *fakePlatform) network() string { return "mock" }
-func (p *fakePlatform) probe(ctx context.Context, i int, _ string) (time.Duration, bool) {
+func (p *fakePlatform) probe(ctx context.Context, i int, _ string) Probe {
 	if p.block != nil {
 		select {
 		case <-ctx.Done():
-			return 0, false
+			return Probe{Failure: "cancelled"}
 		case <-p.block:
 		}
 	}
-	return time.Millisecond * 20, i == 4
+	if i == 4 {
+		return Probe{OK: true, MS: 20, HTTP: 200}
+	}
+	return Probe{Failure: "reset", Stage: "tls", MS: 30}
 }
 func newTest(t *testing.T, p *fakePlatform, dir string) *Controller {
 	c := open(t.Context(), dir, p)
@@ -166,5 +169,97 @@ func TestCorruptAndTransport(t *testing.T) {
 	}
 	if _, ok := Source("x", "https://127.0.0.1"); ok {
 		t.Fatal("IP intercepted")
+	}
+}
+
+func TestChooseAndPin(t *testing.T) {
+	dir := t.TempDir()
+	c := newTest(t, &fakePlatform{}, dir)
+	cfg := Defaults()
+	cfg.Auto = false
+	cfg.Local = true
+	if c.Save(1, cfg) != nil || c.Start() != nil {
+		t.Fatal("start")
+	}
+	for _, bad := range []struct{ id, v string }{{"youtube", "--new"}, {"tls:node", "direct"}, {"missing", "direct"}} {
+		if c.Choose(2, bad.id, bad.v) == nil {
+			t.Fatal("untrusted choice")
+		}
+	}
+	if c.Choose(2, "youtube", Strategies()[5]) != nil || c.Choose(2, "youtube", "direct") == nil {
+		t.Fatal("revision")
+	}
+	r := c.Snapshot().Results["youtube"]
+	if r.Previous != Strategies()[1] || len(r.Scores) != 0 || !r.At.IsZero() {
+		t.Fatal("fabricated a test", r)
+	}
+	cfg.Services[0].Strategy = "direct"
+	if c.Save(3, cfg) != nil || c.Choose(4, "youtube", Strategies()[4]) == nil {
+		t.Fatal("pin ignored")
+	}
+	cfg.Services[0].Strategy = ""
+	if c.Save(4, cfg) != nil {
+		t.Fatal("unpin")
+	}
+	c.Stop(false)
+	if newTest(t, &fakePlatform{}, dir).Snapshot().Results["youtube"].Choice != Strategies()[5] {
+		t.Fatal("choice lost")
+	}
+}
+
+func TestLocalMeasurements(t *testing.T) {
+	c := newTest(t, &fakePlatform{}, t.TempDir())
+	cfg := Defaults()
+	cfg.Auto = false
+	cfg.Local = true
+	if c.Save(1, cfg) != nil || c.Start() != nil || c.Test("youtube", false) != nil {
+		t.Fatal("start")
+	}
+	limit := time.Now().Add(2 * time.Second)
+	for c.State().Testing != "" && time.Now().Before(limit) {
+		time.Sleep(time.Millisecond)
+	}
+	report := c.Report()
+	c.CheckLocal(t.Context(), &report)
+	if report.Outcome != "partial" || len(report.Matrix) != 26 || report.Testing {
+		t.Fatalf("report %s %d", report.Outcome, len(report.Matrix))
+	}
+	for _, m := range report.Matrix {
+		if m.Total != 2 || (m.Variant == 4 && (m.OK != 2 || m.HTTP != 200)) || (m.Variant != 4 && (m.OK != 0 || m.Failure != "reset" || m.Stage != "tls" || m.MS <= 0)) {
+			t.Fatal(m)
+		}
+	}
+	if report.Checks[0].MS != 30 || report.Checks[0].Failure != "reset" || report.Checks[1].Variant != 4 || !report.Checks[1].OK {
+		t.Fatal(report.Checks)
+	}
+}
+
+type interruptedPlatform struct {
+	fakePlatform
+	cancel context.CancelFunc
+}
+
+func (p *interruptedPlatform) probe(_ context.Context, i int, _ string) Probe {
+	if i >= 3 {
+		p.cancel()
+	}
+	return Probe{OK: true, MS: 20, HTTP: 200}
+}
+
+func TestInterruptedBatchRetainsCompleteRounds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := open(t.Context(), t.TempDir(), &interruptedPlatform{cancel: cancel})
+	defer c.Stop(true)
+	s := Defaults().Services[0]
+	c.run(ctx, 0, []testSet{{s, []int{0, 1, 2, 3, 4, 5}}}, false)
+	scores := c.Snapshot().Results[s.ID].Scores
+	if len(scores) != 3 {
+		t.Fatalf("got %d scores after interruption", len(scores))
+	}
+	for _, score := range scores {
+		if score.Total != 4 || score.OK != 4 || len(score.Hosts) != 2 {
+			t.Fatal("incomplete rounds", score)
+		}
 	}
 }

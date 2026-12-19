@@ -47,3 +47,45 @@
   #dpiList select { width:100%; margin:0; }
   #dpiList .card { padding:16px; }
 }
+#view-strategies .view-inner { max-width:980px; }
+#dpiList { gap:16px; font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#dpiList b { font-weight:500; }
+#dpiList small, .dpi-columns { font-size:13px; color:var(--muted); line-height:1.5; }
+#dpiList small { display:block; margin-top:2px; }
+.dpi-panel { border:1px solid var(--border); background:var(--surface); border-radius:16px; overflow:hidden; }
+.dpi-panel > * + * { border-top:1px solid var(--border); }
+.dpi-row { display:grid; gap:16px; align-items:center; width:100%; min-width:0; }
+.dpi-row, .dpi-pad { padding:16px 20px; line-height:1.5; }
+button.dpi-row, .dpi-current { cursor:pointer; font:inherit; text-align:left; color:inherit; background:none; border-radius:0; }
+button.dpi-row { border:0; border-top:1px solid var(--border); }
+button.dpi-row:hover { background:var(--hover); }
+button.dpi-row:focus-visible { outline-offset:-3px; }
+.dpi-service { grid-template-columns: minmax(140px,1fr) minmax(160px,1.4fr) minmax(100px,.7fr) 16px; }
+.dpi-columns { padding-block:12px; background:var(--table-head); }
+.dpi-identity, .dpi-tag { display:inline-flex; align-items:center; gap:12px; }
+.dpi-icon { display:grid; place-items:center; flex:0 0 36px; width:36px; height:36px; color:var(--accent-ink); background:var(--accent-soft); border-radius:12px; }
+.dpi-current { padding:0; border:0; }
+.dpi-current b { font-size:18px; }
+.dpi-current:hover .dpi-link { text-decoration:underline; }
+.dpi-tag, #dpiList .dpi-link { color:var(--accent-ink); font-size:13px; }
+.dpi-tag { gap:4px; vertical-align:middle; }
+.dpi-variant { grid-template-columns:minmax(0,1fr) minmax(84px,20%) auto; }
+button.dpi-selected { background:var(--accent-soft); }
+.dpi-ok { color:var(--ok-ink); }
+.dpi-warn { color:var(--warn-ink); }
+#dpiProgress progress { display:block; width:100%; height:6px; margin-top:8px; accent-color:var(--accent); }
+#dpiList .dpi-actions { justify-content:flex-end; }
+#dpiList code { font-size:13px; }
+@media(max-width:940px) {
+  .dpi-row, .dpi-pad { padding:12px; gap:8px; }
+  .dpi-current b { font-size:16px; }
+}
+@media(max-width:620px) {
+  #dpiList .dpi-columns { display:none; }
+  .dpi-service { grid-template-columns:1fr auto 16px; }
+  .dpi-service > :nth-child(2) { grid-row:2; grid-column:1 / -1; }
+  .dpi-variant { grid-template-columns:1fr auto; }
+  .dpi-variant .dpi-link { grid-column:1 / -1; }
+  #dpiTabs { width:100%; }
+  #dpiTabs button { padding:8px 4px; flex:auto; font-size:12px; }
+}

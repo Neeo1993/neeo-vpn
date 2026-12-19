@@ -25,6 +25,8 @@ type Report struct {
 	SourceChecks    []SourceCheck    `json:"source_checks,omitempty"`
 	Sources         int              `json:"sources"`
 	VerifiedSources int              `json:"verified_sources"`
+	Matrix          []Measurement    `json:"matrix,omitempty"`
+	Testing         bool             `json:"testing,omitempty"`
 	Checks          []Check          `json:"checks,omitempty"`
 	Outcome         string           `json:"outcome"`
 }
@@ -48,7 +50,49 @@ func (s Snapshot) SourceCheck(id string, eligible bool) SourceCheck {
 	return v
 }
 
+// Measurements are indexed by service and test host, never by name.
+type Measurement struct {
+	Target  int    `json:"target"`
+	Variant int    `json:"variant"`
+	Host    int    `json:"host"`
+	OK      int    `json:"ok"`
+	Total   int    `json:"total"`
+	MS      int64  `json:"ms"`
+	HTTP    int    `json:"http,omitempty"`
+	Stage   string `json:"stage,omitempty"`
+	Failure string `json:"failure,omitempty"`
+}
+
+func category(v string) string {
+	switch v {
+	case "", "tcp", "tls", "http", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
+		return v
+	default:
+		return "other"
+	}
+}
+func (r *Report) measurements(targets []Service, results map[string]Result) {
+	catalog := Strategies()
+	for i, s := range targets {
+		if !s.Enabled {
+			continue
+		}
+		scores := results[s.ID].Scores
+		for _, v := range scores[:min(len(scores), len(catalog))] {
+			index := slices.Index(catalog, v.Strategy)
+			if index < 0 {
+				continue
+			}
+			for j, h := range v.Hosts[:min(len(v.Hosts), len(s.Resources))] {
+				p := h.Sample
+				r.Matrix = append(r.Matrix, Measurement{Target: i + 1, Variant: index, Host: j + 1, OK: h.OK, Total: h.Total, MS: p.MS, HTTP: p.HTTP, Stage: category(p.Stage), Failure: category(p.Failure)})
+			}
+		}
+	}
+}
+
 type Check struct {
+	Stage   string `json:"stage,omitempty"`
 	Target  int    `json:"target"`
 	Variant int    `json:"variant"`
 	OK      bool   `json:"ok"`
@@ -75,7 +119,9 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 	c.diagnostic = cancel
 	targets := c.data.Config.Services
 	results := c.data.Networks[c.net]
+	report.Testing = c.cancel != nil
 	c.mu.Unlock()
+	report.measurements(targets, results)
 	defer func() {
 		cancel()
 		c.mu.Lock()
@@ -108,17 +154,28 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 				modes = append(modes, index)
 			}
 			for _, v := range modes {
+				if len(report.Checks) >= 12 {
+					report.Outcome = "sampled"
+					return
+				}
 				if ctx.Err() != nil {
 					report.Outcome = "interrupted"
 					return
 				}
-				d, ok := c.probe(ctx, v, r.Host)
+				p := c.probe(ctx, v, r.Host)
 				if ctx.Err() != nil {
 					report.Outcome = "interrupted"
 					return
 				}
-				report.Checks = append(report.Checks, Check{Target: i + 1, Variant: v, OK: ok, MS: d.Milliseconds()})
-				report.Outcome = "completed"
+				report.Checks = append(report.Checks, Check{Target: i + 1, Variant: v, OK: p.OK, MS: p.MS, HTTP: p.HTTP, Stage: p.Stage, Failure: p.Failure})
+				if report.Outcome == "no_targets" {
+					report.Outcome = "failed"
+					if p.OK {
+						report.Outcome = "completed"
+					}
+				} else if p.OK && report.Outcome == "failed" || !p.OK && report.Outcome == "completed" {
+					report.Outcome = "partial"
+				}
 			}
 			break
 		}
