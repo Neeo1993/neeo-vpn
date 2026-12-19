@@ -1,6 +1,7 @@
 /* ---------- I18N (RU / EN) ---------- */
 const I18N = {
   ru: {
+    'dpi.mode': 'Режим AntiDPI',
     'dpi.manage': 'Управлять стратегиями автоматически',
     'dpi.managedTitle': 'Neeo подбирает стратегии для этой сети',
     'dpi.voice': 'Голосовые вызовы',
@@ -577,6 +578,7 @@ const I18N = {
     'problem.connection.hint': 'Проверьте параметры сервера и откройте логи для уточнения причины.'
   },
   en: {
+    'dpi.mode': 'AntiDPI mode',
     'dpi.manage': 'Manage strategies automatically',
     'dpi.managedTitle': 'Neeo selects strategies for this network',
     'dpi.voice': 'Voice calls',

@@ -24,7 +24,7 @@ function dpiHome(local, on, button, label) {
   if (!busyConnecting) label.textContent = on ? t('dpi.disable') : t('dpi.enable');
   dpiEl('heroNode').textContent = dpiEl('sideNode').textContent = 'AntiDPI';
   dpiEl('sideStatus').title = 'AntiDPI';
-  dpiEl('sideModeSub').textContent = 'HTTPS · QUIC';
+  dpiEl('sideModeSub').textContent = t('dpi.mode');
   dpiEl('heroMeta').textContent = t('dpi.ip');
 }
 function dpiSync(next) {
