@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const DiagnosticSchema = 2
+
 // Report contains only allowlisted counters and categories. It is the entire
 // service response consumed by the offline Windows diagnostic tool.
 type Report struct {
@@ -32,6 +34,9 @@ type Report struct {
 	VerifiedSources int              `json:"verified_sources"`
 	Matrix          []Measurement    `json:"matrix,omitempty"`
 	Testing         bool             `json:"testing,omitempty"`
+	Background      bool             `json:"background,omitempty"`
+	Active          *CheckCounts     `json:"active,omitempty"`
+	Controls        *CheckCounts     `json:"controls,omitempty"`
 	Checks          []Check          `json:"checks,omitempty"`
 	Outcome         string           `json:"outcome"`
 }
@@ -71,7 +76,7 @@ type Measurement struct {
 
 func category(v string) string {
 	switch v {
-	case "", "tcp", "quic", "tls", "http", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
+	case "", "tcp", "quic", "tls", "http", "content", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
 		return v
 	default:
 		return "other"
@@ -108,22 +113,24 @@ func transportName(quic bool) string {
 }
 
 type Check struct {
-	Selected  bool   `json:"selected,omitempty"`
-	Pinned    bool   `json:"pinned,omitempty"`
-	Transport string `json:"transport,omitempty"`
-	Stage     string `json:"stage,omitempty"`
-	Target    int    `json:"target"`
-	Variant   int    `json:"variant"`
-	OK        bool   `json:"ok"`
-	MS        int64  `json:"ms"`
-	HTTP      int    `json:"http,omitempty"`
-	Failure   string `json:"failure,omitempty"`
+	Avatar      bool   `json:"avatar,omitempty"`
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	Selected    bool   `json:"selected,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+	Stage       string `json:"stage,omitempty"`
+	Target      int    `json:"target"`
+	Variant     int    `json:"variant"`
+	OK          bool   `json:"ok"`
+	MS          int64  `json:"ms"`
+	HTTP        int    `json:"http,omitempty"`
+	Failure     string `json:"failure,omitempty"`
 }
 
 func (c *Controller) Report() Report {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Report{Schema: 1, Managed: c.data.Config.Managed, Voice: c.data.Config.Voice, RebootRequired: c.state.DriverUpdate == "reboot", Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.DriverUpdate == "repair" || c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
+	return Report{Schema: DiagnosticSchema, Managed: c.data.Config.Managed, Voice: c.data.Config.Voice, RebootRequired: c.state.DriverUpdate == "reboot", Automatic: c.data.Config.Auto, Assistance: c.data.Config.Assist, NetworkKnown: c.net != "", DriverError: c.state.DriverUpdate == "repair" || c.state.Error == "driver" || c.state.Error == "rollback", Outcome: "inactive"}
 }
 
 // Check a bounded sample without committing the result or changing the
@@ -136,9 +143,10 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	c.diagnostic = cancel
+	c.diagnosticDone = make(chan struct{})
 	targets := c.data.Config.profiles()
 	results := c.data.Networks[c.net]
-	report.Testing = c.cancel != nil
+	report.Testing, report.Background = c.state.Testing != "", c.state.Background
 	report.Flowseal = "2.0.0"
 	c.mu.Unlock()
 	report.measurements(targets, results)
@@ -146,13 +154,15 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 		cancel()
 		c.mu.Lock()
 		c.diagnostic = nil
+		close(c.diagnosticDone)
+		c.diagnosticDone = nil
 		c.mu.Unlock()
 	}()
 	type task struct {
 		host  string
 		check Check
 	}
-	var jobs []task
+	var jobs, assets []task
 	for i, original := range targets {
 		if !original.Enabled {
 			continue
@@ -172,6 +182,9 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 				}
 				index := slices.Index(catalog(quic), mode)
 				pinned := s.Strategy != ""
+				if !quic && index >= 0 && r.Host != DiscordCDN && testsAvatar(original) {
+					assets = append(assets, task{DiscordCDN, Check{Target: i + 1, Transport: "tcp", Variant: index, Selected: true, Pinned: pinned, Avatar: true}})
+				}
 				jobs = append(jobs, task{r.Host, Check{Transport: transportName(quic), Target: i + 1, Selected: index == 0, Pinned: pinned}})
 				if index > 0 {
 					jobs = append(jobs, task{r.Host, Check{Transport: transportName(quic), Target: i + 1, Variant: index, Selected: true, Pinned: pinned}})
@@ -185,8 +198,10 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 		}
 	}
 	report.Outcome = "no_targets"
-	success := 0
-	for batch := range slices.Chunk(jobs[:min(12, len(jobs))], 3) {
+	// At most five batches of six seconds within the 35-second budget.
+	sampled := len(jobs) > 12 || len(assets) > 3
+	jobs = append(jobs[:min(12, len(jobs))], assets[:min(3, len(assets))]...)
+	for batch := range slices.Chunk(jobs, 3) {
 		var wg sync.WaitGroup
 		for i := range batch {
 			wg.Go(func() {
@@ -202,21 +217,54 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 			return
 		}
 		for _, j := range batch {
-			if j.check.OK {
-				success++
-			}
 			report.Checks = append(report.Checks, j.check)
 		}
 	}
+	report.summarize(sampled)
+}
+
+type CheckCounts struct {
+	OK          int `json:"ok"`
+	Failed      int `json:"failed"`
+	Unconfirmed int `json:"unconfirmed,omitempty"`
+}
+
+// Direct is active when selected. A comparison cannot rescue or downgrade
+// the active result. Only a missing HTTP/3 handshake is optional.
+func (r *Report) summarize(sampled bool) {
+	r.Active, r.Controls = new(CheckCounts), new(CheckCounts)
+	https := map[int]bool{}
+	for _, v := range r.Checks {
+		if v.Selected && !v.Avatar && v.Transport == "tcp" && v.OK {
+			https[v.Target] = true
+		}
+	}
+	for i := range r.Checks {
+		v := &r.Checks[i]
+		counts := r.Controls
+		if v.Selected {
+			counts = r.Active
+		}
+		switch {
+		case v.OK:
+			counts.OK++
+		case v.Selected && https[v.Target] && v.Transport == "quic" && v.Stage == "quic" && v.Failure == "timeout":
+			v.Unconfirmed = true
+			counts.Unconfirmed++
+		default:
+			counts.Failed++
+		}
+	}
 	switch {
-	case len(jobs) > 12:
-		report.Outcome = "sampled"
-	case len(jobs) == 0:
-	case success == 0:
-		report.Outcome = "failed"
-	case success == len(jobs):
-		report.Outcome = "completed"
+	case sampled:
+		r.Outcome = "sampled"
+	case r.Active.OK+r.Active.Failed == 0:
+		r.Outcome = "no_targets"
+	case r.Active.OK == 0:
+		r.Outcome = "failed"
+	case r.Active.Failed > 0:
+		r.Outcome = "partial"
 	default:
-		report.Outcome = "partial"
+		r.Outcome = "completed"
 	}
 }

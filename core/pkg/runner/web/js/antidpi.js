@@ -154,12 +154,22 @@ function dpiTiming(s) {
   if (s && (!s.enabled || !s.resources.some(r => r.test))) return t('dpi.empty');
   if (s && dpiPinned(s)) return t('dpi.fixedHint');
   if (dpiData.testing) return t('dpi.checkingNow');
+  if (dpiData.background) return t('dpi.background');
   if (!dpiData.config.auto) return t('dpi.paused');
   if (!dpiData.next) return t('dpi.autoHint');
   return t('dpi.schedule',{time:new Date(dpiData.next).toLocaleTimeString(currentLang,{hour:'2-digit',minute:'2-digit'})});
 }
-function dpiMetric(score) {
+function dpiOptionalH3(s,score) {
+  const sample = score?.hosts?.[0]?.sample;
+  if (score?.ok || sample?.stage !== 'quic' || sample.failure !== 'timeout') return false;
+  const tcp = dpiData.results?.[s.id];
+  const active = (!dpiManaged() && s.strategy) || tcp?.choice || dpiInitial(s,false);
+  const primary = tcp?.scores?.find(v=>v.strategy === active)?.hosts?.[0];
+  return primary?.total >= 2 && primary.ok === primary.total;
+}
+function dpiMetric(s,score) {
   if (!score?.total) return '<small>' + t('dpi.untested') + '</small>';
+  if (dpiQuic && dpiOptionalH3(s,score)) return '<small>'+t('dpi.h3Unknown')+'</small>';
   const cls = score.ok === score.total ? 'dpi-ok' : score.ok ? 'dpi-warn' : 'dpi-error';
   return '<span class="'+cls+'">'+Number(score.ok)+' / '+Number(score.total)+'</span>' +
     '<small>'+(score.ok ? Number(score.ms)+' '+t('dpi.ms') : t('dpi.failed'))+'</small>';
@@ -176,7 +186,7 @@ function dpiOverview(s,quic) {
   const testing = dpiData.testing === key;
   const ok = score?.total && score.ok === score.total;
   const status = !s.enabled ? 'disabled' : testing ? 'checking' : !s.resources.some(r=>r.test) ? 'noHost' :
-    ok ? 'passed' : score?.ok ? 'partial' : score ? (quic?'h3Unknown':'failed') : 'waiting';
+    ok ? 'passed' : score?.ok ? 'partial' : score ? (quic && dpiOptionalH3(s,score)?'h3Unknown':'failed') : 'waiting';
   const tone = status === 'passed' ? 'dpi-ok' : ['failed','partial'].includes(status) ? 'dpi-warn' : '';
   return `<span><span class="dpi-protocol">${quic?'HTTP/3':'HTTPS'} · </span><b class="${tone}">${t('dpi.'+status)}</b><small>${s.enabled && score ? dpiStamp(score,result) : ''}</small></span>`;
 }
@@ -205,7 +215,7 @@ function dpiVariants(s,i) {
     `<div class="dpi-option ${dpiManaged()?'':'dpi-editable'} ${v === current ? 'dpi-selected' : ''}">
       <button class="dpi-row dpi-variant" onclick="dpiOpen(${i},${k})">
       <span><b>${esc(dpiName(v))}</b> ${v === current ? '<span class="dpi-tag">'+dpiIcon('check')+t('dpi.selected')+'</span>' : ''}
-      <small>${score ? dpiStamp(score,result) : ''}</small></span><span>${dpiMetric(score)}</span>
+      <small>${score ? dpiStamp(score,result) : ''}</small></span><span>${dpiMetric(s,score)}</span>
       <span class="dpi-link">${t('dpi.view')} ${dpiIcon('next')}</span></button>
       ${!dpiManaged() && v !== current ? `<button class="btn sec" onclick="dpiChoose(${i},${k})">${t('dpi.chooseNow')}</button>` : ''}
       </div>`).join('');
@@ -224,7 +234,7 @@ function dpiHostStats(s,score) {
     const failure = p?.failure ? I18N[currentLang]['dpi.fail.'+p.failure] || t('dpi.failed') : '';
     const reason = p ? [p.stage?.toUpperCase(),failure,p.http ? 'HTTP '+Number(p.http) : '',Number(p.ms)+' '+t('dpi.ms')].filter(Boolean).join(' · ') : '';
     return `<div class="dpi-line dpi-pad"><span>${esc(r.host)}</span>
-      <span class="${failure ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span></div>`;
+      <span class="${failure && !(dpiQuic && dpiOptionalH3(s,score)) ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span></div>`;
   }).join('');
 }
 function dpiCheckLabel() {
@@ -289,7 +299,7 @@ function dpiDetail(s,i) {
     <span class="dpi-icon">${dpiIcon(s.id)}</span><span><small>${dpiStatus(s)} · ${dpiProtocol()}</small><b>${esc(dpiName(current))}</b>
     <small class="dpi-link">${t('dpi.params')} ${dpiIcon('next')}</small></span></button>
     ${dpiCheckButton(s,i)}</div><div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
-    ${failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
+    ${dpiQuic && dpiOptionalH3(s,result?.scores?.find(x=>x.strategy === current)) ? '<div class="card-hint">'+t('dpi.h3Fallback')+'</div>' : failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
     ${dpiVariants(s,i)}<div class="card-hint">${t(managed?'dpi.managedLock':'dpi.inspectHint')} ${dpiCoverage()}</div>`;
 }
 async function dpiChoose(i,k) {

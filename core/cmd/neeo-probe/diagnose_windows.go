@@ -87,7 +87,7 @@ func queryService(r *machineReport) {
 	var result antidpi.Report
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 2<<20))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&result) != nil || result.Schema != 1 {
+	if dec.Decode(&result) != nil || result.Schema != antidpi.DiagnosticSchema {
 		r.API = "incompatible"
 		return
 	}
@@ -123,13 +123,32 @@ func runReport() error {
 	if r.Test != nil {
 		fmt.Printf("Mode: %s. Outcome: %s.\n", r.Test.Mode, r.Test.Outcome)
 		if r.Test.Mode == "antidpi" {
-			fmt.Printf("Saved strategy / host results: %d. Active checks below use the first test host per service.\n", len(r.Test.Matrix))
-			if r.Test.Testing {
-				fmt.Println("A test was still running. Run diagnostics again when it finishes.")
+			fmt.Printf("Saved strategy / host results: %d.\n", len(r.Test.Matrix))
+			if a, b := r.Test.Active, r.Test.Controls; a != nil && b != nil {
+				fmt.Printf("Active: %d passed, %d failed, %d HTTP/3 unconfirmed.\n", a.OK, a.Failed, a.Unconfirmed)
+				fmt.Printf("Comparisons only: %d passed, %d failed. These do not affect the outcome.\n", b.OK, b.Failed)
+			}
+			if r.Test.Testing || r.Test.Background {
+				fmt.Println("Strategy measurements are still in progress. Saved results are a snapshot.")
 			}
 		}
 		for _, c := range r.Test.Checks {
-			fmt.Printf("Target %d / %s / variant %d: success=%t (%d ms) HTTP=%d %s %s\n", c.Target, c.Transport, c.Variant, c.OK, c.MS, c.HTTP, c.Stage, c.Failure)
+			role, status := "VPN", "failed"
+			if r.Test.Mode == "antidpi" {
+				role = "comparison"
+				if c.Selected {
+					role = "active"
+				}
+				if c.Avatar {
+					role += " CDN image"
+				}
+			}
+			if c.OK {
+				status = "passed"
+			} else if c.Unconfirmed {
+				status = "unconfirmed (HTTPS works)"
+			}
+			fmt.Printf("[%s] Target %d / %s / variant %d: %s (%d ms) HTTP=%d %s %s\n", role, c.Target, c.Transport, c.Variant, status, c.MS, c.HTTP, c.Stage, c.Failure)
 		}
 	} else {
 		fmt.Printf("Service check: %s.\n", r.API)

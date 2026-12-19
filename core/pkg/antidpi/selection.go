@@ -132,12 +132,28 @@ func (c *Controller) candidates(s Service) []int {
 }
 
 func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
-	if !manual {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
-	}
 	defer c.finish(epoch, nil)
+	if manual {
+		c.sweep(ctx, epoch, targets, true)
+		return
+	}
+	quick, stop := context.WithTimeout(ctx, 4*time.Minute)
+	c.sweep(quick, epoch, targets, false)
+	expired := quick.Err() == context.DeadlineExceeded
+	stop()
+	if expired && ctx.Err() == nil {
+		// Leave room for the next hourly check, even on a large custom list.
+		background, cancel := context.WithTimeout(ctx, 50*time.Minute)
+		defer cancel()
+		c.fillMissing(background, epoch, targets, 2*time.Second)
+	}
+}
+
+func testsAvatar(s Service) bool {
+	return slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test && r.Host == DiscordCDN })
+}
+
+func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
 	measured := map[string][]Score{}
 	// Round robin across services. Never leave a whole service waiting
 	// behind a slow, full sweep of another service.
@@ -162,7 +178,7 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 			}
 			measured[s.ID] = append(measured[s.ID], scores...)
 			fresh := measured[s.ID]
-			result := Result{At: time.Now(), Scores: fresh}
+			result := Result{At: time.Now(), Scores: fresh, AvatarProbe: testsAvatar(s.Service)}
 			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
 				return
 			}
@@ -189,6 +205,81 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 			next = append(next, s)
 		}
 		targets = next
+	}
+}
+
+// Fill holes only, one helper at a time, alternating between services.
+// The original epoch and context give user actions and network changes priority.
+func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []testSet, pause time.Duration) {
+	c.mu.Lock()
+	if c.epoch != epoch || !c.state.Running || !c.data.Config.Auto || c.state.Error != "" {
+		c.mu.Unlock()
+		return
+	}
+	var queue []testSet
+	for _, s := range targets {
+		known := c.data.Networks[c.net][s.ID].Scores
+		all := catalog(isQUIC(s.ID))
+		var missing []int
+		for _, k := range s.indexes {
+			if !slices.ContainsFunc(known, func(v Score) bool { return v.Strategy == all[k] && v.Total >= 2 }) {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			queue = append(queue, testSet{s.Service, missing})
+		}
+	}
+	c.state.Quick, c.state.Testing, c.state.Background = false, "", len(queue) > 0
+	c.state.Version++
+	c.mu.Unlock()
+	for len(queue) > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+		s := queue[0]
+		c.mu.Lock()
+		if c.epoch != epoch {
+			c.mu.Unlock()
+			return
+		}
+		if c.diagnostic != nil {
+			c.mu.Unlock()
+			continue
+		}
+		last := c.data.Networks[c.net][s.ID]
+		c.mu.Unlock()
+		scores := c.measureBatch(ctx, epoch, s, s.indexes[:1])
+		if ctx.Err() != nil || len(scores) != 1 {
+			return
+		}
+		current := last.Choice
+		if current == "" {
+			current = defaultStrategy(s.ID)
+		}
+		// A single candidate must never displace a working strategy solely
+		// because its previous measurement was absent or stale.
+		if scores[0].Strategy != current && stablePrimary(scores[0]) {
+			k := slices.Index(catalog(isQUIC(s.ID)), current)
+			if k < 0 {
+				return
+			}
+			scores = append(scores, c.measureBatch(ctx, epoch, s, []int{k})...)
+			if ctx.Err() != nil || len(scores) != 2 {
+				return
+			}
+		}
+		r := Result{At: time.Now(), Scores: scores, AvatarProbe: testsAvatar(s.Service)}
+		if !c.publishScores(epoch, map[string]Result{s.ID: r}, false) {
+			return
+		}
+		queue = queue[1:]
+		if len(s.indexes) > 1 {
+			s.indexes = s.indexes[1:]
+			queue = append(queue, s)
+		}
 	}
 }
 
@@ -231,8 +322,10 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 						c.mu.Unlock()
 						return
 					}
-					c.state.Done++
-					c.state.Version++
+					if !c.state.Background {
+						c.state.Done++
+						c.state.Version++
+					}
 					c.mu.Unlock()
 				}
 			})

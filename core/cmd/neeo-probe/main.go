@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -38,6 +40,22 @@ func public(a netip.Addr) bool {
 // A verified protocol response can establish reachability, not content access.
 func reachable(code int) bool {
 	return (code >= 200 && code < 400) || code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusUpgradeRequired
+}
+
+// Only decode a small, bounded public image. A CDN error page can also
+// return HTTP 200. Neither the response nor a user-supplied URL is stored.
+func validAvatar(body io.Reader) bool {
+	const limit = 64 << 10
+	b, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil || len(b) > limit {
+		return false
+	}
+	size, err := png.DecodeConfig(bytes.NewReader(b))
+	if err != nil || size.Width > 512 || size.Height > 512 {
+		return false
+	}
+	_, err = png.Decode(bytes.NewReader(b))
+	return err == nil
 }
 
 var diagnose func() error
@@ -110,14 +128,15 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 		defer q.Close()
 		transport = q
 	}
-	// Only the built-in landing pages have predictable content. Do not fetch
-	// bodies from user-configured sites, gateways or CDN roots.
-	method := http.MethodHead
+	// Only built-in origins have fixed paths and predictable content.
+	method, path := http.MethodHead, "/"
 	switch h {
 	case "www.youtube.com", "discord.com", "web.telegram.org":
 		method = http.MethodGet
+	case antidpi.DiscordCDN:
+		method, path = http.MethodGet, "/embed/avatars/0.png"
 	}
-	req, e := http.NewRequestWithContext(ctx, method, "https://"+h+"/", nil)
+	req, e := http.NewRequestWithContext(ctx, method, "https://"+h+path, nil)
 	if e != nil {
 		return antidpi.Probe{Failure: "request"}
 	}
@@ -132,7 +151,11 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 		if res.StatusCode != http.StatusOK {
 			return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
 		}
-		if _, err := io.CopyN(io.Discard, res.Body, 1024); err != nil {
+		if h == antidpi.DiscordCDN {
+			if !validAvatar(res.Body) {
+				return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "content"}
+			}
+		} else if _, err := io.CopyN(io.Discard, res.Body, 1024); err != nil {
 			return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
 		}
 	}

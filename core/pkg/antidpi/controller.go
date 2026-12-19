@@ -35,13 +35,15 @@ type Score struct {
 	MS       int64       `json:"ms"`
 }
 type Result struct {
-	Manual   bool      `json:"manual,omitempty"`
-	Previous string    `json:"previous,omitempty"`
-	Choice   string    `json:"choice"`
-	At       time.Time `json:"at"`
-	Scores   []Score   `json:"scores"`
+	AvatarProbe bool      `json:"avatar_probe,omitempty"`
+	Manual      bool      `json:"manual,omitempty"`
+	Previous    string    `json:"previous,omitempty"`
+	Choice      string    `json:"choice"`
+	At          time.Time `json:"at"`
+	Scores      []Score   `json:"scores"`
 }
 type State struct {
+	Background   bool      `json:"background,omitempty"`
 	Quick        bool      `json:"quick,omitempty"`
 	Published    uint64    `json:"published"`
 	DriverUpdate string    `json:"driver_update,omitempty"`
@@ -83,17 +85,18 @@ type platform interface {
 type Controller struct {
 	mu sync.Mutex
 	platform
-	path         string
-	data         stored
-	state        State
-	net          string
-	proc         process
-	cancel       context.CancelFunc
-	epoch        uint64
-	closed       bool
-	next         time.Time
-	diagnostic   context.CancelFunc
-	firstService int
+	path           string
+	data           stored
+	state          State
+	net            string
+	proc           process
+	cancel         context.CancelFunc
+	epoch          uint64
+	closed         bool
+	next           time.Time
+	diagnostic     context.CancelFunc
+	diagnosticDone chan struct{}
+	firstService   int
 }
 
 func open(ctx context.Context, dir string, p platform) *Controller {
@@ -134,6 +137,17 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 
 			}
 			for key, rs := range d.Networks {
+				// Old CDN root responses cannot be compared to file downloads.
+				// Keep the choice, pins, and all unaffected measurements.
+				for _, service := range d.Config.Services {
+					for _, q := range []bool{false, true} {
+						s := transportService(service, q)
+						if r, ok := rs[s.ID]; ok && !r.AvatarProbe && testsAvatar(s) {
+							r.Scores, r.At = nil, time.Time{}
+							rs[s.ID] = r
+						}
+					}
+				}
 				for id, r := range rs {
 					valid := slices.Contains(catalog(isQUIC(id)), r.Choice)
 					if strings.HasPrefix(id, "tls:") || strings.HasPrefix(id, "verified:") {
@@ -481,6 +495,7 @@ func (c *Controller) cancelTest() {
 		c.cancel = nil
 		c.epoch++
 		c.state.Quick = false
+		c.state.Background = false
 		c.state.Testing = ""
 		c.state.Version++
 	}
@@ -551,8 +566,17 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 }
 
 func (c *Controller) publishScores(epoch uint64, results map[string]Result, final bool) bool {
-	key := c.network()
-	c.mu.Lock()
+	// A plan change restarts the Windows process. Keep a live comparison
+	// on one plan, even when automatic measurements finish mid-check.
+	for {
+		c.mu.Lock()
+		if final || c.epoch != epoch || c.diagnosticDone == nil {
+			break
+		}
+		done := c.diagnosticDone
+		c.mu.Unlock()
+		<-done
+	}
 	defer c.mu.Unlock()
 	if c.epoch != epoch {
 		return false
@@ -563,6 +587,7 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 	if len(results) == 0 {
 		return true
 	}
+	key := c.network()
 	if key == "" || key != c.net {
 		c.state.Error = "network"
 		return false

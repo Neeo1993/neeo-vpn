@@ -1,16 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"github.com/sagernet/quic-go/http3"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
 	"time"
+
+	"github.com/sagernet/quic-go/http3"
 )
 
 func TestHostOnly(t *testing.T) {
@@ -56,6 +60,39 @@ func TestLandingPageProbe(t *testing.T) {
 		srv.Close()
 		if result.OK != tt.ok || result.HTTP != tt.code {
 			t.Fatalf("landing %+v: %+v", tt, result)
+		}
+	}
+}
+
+func TestDiscordAvatar(t *testing.T) {
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 32, 32))); err != nil {
+		t.Fatal(err)
+	}
+	data := imageData.Bytes()
+	for _, tt := range []struct {
+		code int
+		body []byte
+		ok   bool
+	}{
+		{200, data, true}, {403, data, false}, {302, data, false},
+		{200, []byte("<html>error</html>"), false}, {200, data[:len(data)-8], false},
+		{200, append(bytes.Clone(data), make([]byte, 64<<10)...), false},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.RequestURI() != "/embed/avatars/0.png" || r.Host != "cdn.discordapp.com" || r.Header.Get("Cookie") != "" {
+				t.Error("unexpected CDN request")
+			}
+			w.WriteHeader(tt.code)
+			_, _ = w.Write(tt.body)
+		}))
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		cfg := &tls.Config{RootCAs: roots, ServerName: "example.com"}
+		got := request(t.Context(), "cdn.discordapp.com", srv.Listener.Addr().String(), false, cfg)
+		srv.Close()
+		if got.OK != tt.ok || got.HTTP != tt.code || tt.code == 200 && !tt.ok && got.Failure != "content" {
+			t.Errorf("CDN code %d, size %d: %+v", tt.code, len(tt.body), got)
 		}
 	}
 }
