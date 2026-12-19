@@ -236,6 +236,7 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 
 	if !android {
 		mux.HandleFunc("/api/antidpi", mgr.serveAntiDPI)
+		mux.HandleFunc("/api/antidpi/diagnostics", mgr.serveDiagnostics)
 	}
 	mux.HandleFunc("/api/tray", mgr.serveTray)
 	mux.HandleFunc("/api/live", mgr.serveLive)

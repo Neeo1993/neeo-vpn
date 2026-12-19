@@ -22,17 +22,23 @@ type connectionController struct {
 	clashAPISecret string
 	activePlanHash string
 	appliedInput   compiler.CompileInput
+	assistSession  *antidpi.Session
 	recovery       *recoverySession
 	stopEpoch      uint64
 	operationID    uint64
 	pending        *connectionOperation
 }
 
-func (c *connectionController) startPlan(ctx context.Context, input compiler.CompileInput, killSwitch bool, hash string, commit func() error) (engine.StatusSnapshot, error) {
-	st, err := c.orch.StartWithCommit(ctx, input, killSwitch, commit)
+func (c *Manager) startPlan(ctx context.Context, input compiler.CompileInput, killSwitch bool, hash string, commit func() error) (engine.StatusSnapshot, error) {
+	var session *antidpi.Session
+	if input.ProxyTLSMode == "auto" && input.ActiveNode != nil && !input.AndroidMode {
+		session = c.dpi.Automatic(true, assistID(input.ActiveNode))
+	}
+	st, err := c.orch.StartWithCommit(engine.WithAssist(ctx, session), input, killSwitch, commit)
 	if err == nil {
 		c.activePlanHash = hash
 		c.appliedInput = input
+		c.assistSession = session
 	}
 	return st, err
 }
@@ -404,6 +410,7 @@ func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
 	m.dpi.Stop(false)
 	m.stopRecoveryLocked()
 	m.appliedInput = compiler.CompileInput{}
+	m.assistSession = nil
 	m.stopEpoch++
 	m.invalidateConnection()
 	st, err := m.orch.Stop()

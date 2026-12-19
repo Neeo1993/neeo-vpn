@@ -147,6 +147,10 @@ def build(release, folder, version, code, windows_only=False):
             require(gzip.decompress(z.read("neeo-probe-0.exe")) == (work/"neeo-probe.exe").read_bytes(),
                     "Неверная утилита проверки AntiDPI")
         if windows_only:
+            script = (ROOT/"tools/Test-Neeo.cmd").read_text(encoding="ascii")
+            require(script.count("@PROBE_SHA256@")==1, "Неверный шаблон диагностики")
+            script = script.replace("@PROBE_SHA256@",digest(work/"neeo-probe.exe"))
+            (bundle/"Test-Neeo.cmd").write_bytes(script.replace("\n","\r\n").encode("ascii"))
             shutil.copyfile(work/SETUP,bundle/"neeo-vpn-setup-test.exe")
             bundle.rename(folder)
             print(folder)

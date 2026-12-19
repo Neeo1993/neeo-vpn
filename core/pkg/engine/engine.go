@@ -11,9 +11,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/killswitch"
 )
+
+type assistKey struct{}
+type dialPolicy interface {
+	Try(context.Context, func(string) error) (func(), error)
+}
+type assistBinding struct{ policy dialPolicy }
+
+// WithAssist scopes automatic fallback to this plan, including a restore
+// after another plan failed to start. It never enters the JSON config.
+func WithAssist(ctx context.Context, s *antidpi.Session) context.Context {
+	var binding assistBinding
+	if s != nil {
+		binding.policy = s
+	}
+	return context.WithValue(ctx, assistKey{}, binding)
+}
 
 // State represents the lifecycle state of the VPN tunnel.
 type State string
@@ -61,6 +78,7 @@ type Orchestrator struct {
 	logBus       *LogBus
 	status       StatusSnapshot
 	lastSingBox  string
+	lastAssist   assistBinding
 	lastXrayJSON string
 	lastPolicy   killswitch.Policy
 }
@@ -138,6 +156,7 @@ func (o *Orchestrator) StartWithCommit(ctx context.Context, in compiler.CompileI
 	}
 	wasConnected := o.status.State == StateConnected
 	prevStatus := o.status
+	prevAssist := o.lastAssist
 	prevSingBox := o.lastSingBox
 	prevXrayJSON := o.lastXrayJSON
 
@@ -199,7 +218,7 @@ func (o *Orchestrator) StartWithCommit(ctx context.Context, in compiler.CompileI
 		}
 		o.logBus.Ingest("WARN", "service", "new tunnel failed, restoring previous tunnel")
 		// A cancelled refresh/request must not cancel the restored tunnel.
-		restoreCtx := context.WithoutCancel(ctx)
+		restoreCtx := context.WithValue(context.WithoutCancel(ctx), assistKey{}, prevAssist)
 		var restoreErr error
 		if prevXrayJSON != "" {
 			restoreErr = o.backend.StartXray(restoreCtx, []byte(prevXrayJSON))
@@ -292,6 +311,7 @@ func (o *Orchestrator) StartWithCommit(ctx context.Context, in compiler.CompileI
 			return rollbackLocked(fmt.Errorf("не удалось сохранить выбор: %w", err))
 		}
 	}
+	o.lastAssist, _ = ctx.Value(assistKey{}).(assistBinding)
 	o.lastPolicy = policy
 	confName := string(in.RoutingMode)
 	var modules []string

@@ -5,13 +5,14 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"time"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 )
 
 func public(a netip.Addr) bool {
@@ -33,7 +34,16 @@ func reachable(code int) bool {
 	return (code >= 200 && code < 400) || code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusUpgradeRequired
 }
 
+var diagnose func() error
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--diagnose" && diagnose != nil {
+		if err := diagnose(); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not create the local report.")
+			os.Exit(1)
+		}
+		return
+	}
 	b, e := io.ReadAll(io.LimitReader(os.Stdin, 254))
 	if e != nil {
 		return

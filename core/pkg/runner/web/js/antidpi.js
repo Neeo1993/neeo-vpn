@@ -117,12 +117,14 @@ function dpiCard(s, i, tls) {
   const picked = tls ? cfg[s.vpn ? 'vpn' : 'sources']?.[s.id] || '' : s.strategy;
   const enabled = tls ? cfg.assist && s.supported : s.enabled;
   const ready = enabled && (tls || (dpiData.running && s.resources.some(r => r.test)));
-  const current = picked || result?.choice || (tls ? 'record' : dpiData.strategies[1]);
-  const detail = tls ? (s.applied ? t('dpi.using') + ' · ' + dpiLabel(s.applied) : '') :
+  const verified = tls && dpiData.results?.['verified:' + s.id]?.choice;
+  const current = picked || (tls ? 'direct' : result?.choice || dpiData.strategies[1]);
+  const detail = tls ? [s.applied ? t('dpi.using') + ' · ' + dpiLabel(s.applied) : '',
+    verified ? t('dpi.verified') + ' · ' + dpiLabel(verified) : ''].filter(Boolean).join(' · ') :
     s.resources.map(r => (r.suffix ? '*.' : '') + r.host).join(' · ');
   const note = tls && !s.supported ? t('dpi.unsupported') : !enabled ? '' :
-    [tls && s.vpn ? t('dpi.next') : '', picked ? t('dpi.fixed') : t('dpi.choose'), dpiLabel(current),
-     !result?.scores?.some(x => x.strategy === current && x.ok === x.total) ? t('dpi.unverified') : ''].filter(Boolean).join(' · ');
+    [tls && s.vpn ? t('dpi.next') : '', picked ? t('dpi.fixed') : tls && !cfg.auto ? '' : t('dpi.choose'), dpiLabel(current),
+     !tls && !result?.scores?.some(x => x.strategy === current && x.ok === x.total) ? t('dpi.unverified') : ''].filter(Boolean).join(' · ');
   return '<section class="card"><div class="dpi-line"><h2 class="card-title">' + esc(s.name) +
     '</h2>' + (tls ? '' : '<input type="checkbox" class="switch" aria-label="' + esc(s.name) +
     '" onchange="dpiEnabled(' + i + ',this.checked)" ' + (enabled ? 'checked' : '') + '>') +

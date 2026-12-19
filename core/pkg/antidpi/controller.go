@@ -70,6 +70,7 @@ type Controller struct {
 	epoch        uint64
 	closed       bool
 	next         time.Time
+	diagnostic   context.CancelFunc
 	rotation     int
 	firstService int
 }
@@ -85,7 +86,7 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 			for key, rs := range d.Networks {
 				for id, r := range rs {
 					valid := slices.Contains(Strategies(), r.Choice)
-					if strings.HasPrefix(id, "tls:") {
+					if strings.HasPrefix(id, "tls:") || strings.HasPrefix(id, "verified:") {
 						valid = r.Choice == "record" || r.Choice == "packet" || r.Choice == "direct"
 					}
 					if !valid {
@@ -132,10 +133,10 @@ func (c *Controller) Assist(vpn bool, id string) string {
 	if v := m[id]; v != "" {
 		return v
 	}
-	if v := c.data.Networks[c.net]["tls:"+id].Choice; v != "" {
-		return v
+	if c.data.Config.Auto {
+		return "auto"
 	}
-	return "record"
+	return "direct"
 }
 func (c *Controller) persist(d stored) error {
 	b, e := json.Marshal(d)
@@ -157,7 +158,13 @@ func (c *Controller) persist(d stored) error {
 	}
 	return os.Rename(f.Name(), c.path)
 }
+func (c *Controller) stopDiagnostic() {
+	if c.diagnostic != nil {
+		c.diagnostic()
+	}
+}
 func (c *Controller) stopProcess() {
+	c.stopDiagnostic()
 	if c.proc != nil {
 		c.proc.Close()
 		c.proc = nil
@@ -224,12 +231,13 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	if c.closed || rev != c.state.Revision || c.state.Running && !cfg.Local {
 		return errors.New("stale")
 	}
+	c.stopDiagnostic()
 	c.cancelTest()
 	networks := maps.Clone(c.data.Networks)
 	for n, rs := range networks {
 		next := map[string]Result{}
 		for id, r := range rs {
-			if strings.HasPrefix(id, "tls:") {
+			if strings.HasPrefix(id, "tls:") || strings.HasPrefix(id, "verified:") {
 				next[id] = r
 			}
 		}
@@ -308,6 +316,7 @@ func (c *Controller) watch(ctx context.Context) {
 		}
 		if c.state.Running {
 			if key != c.net {
+				c.stopDiagnostic()
 				c.cancelTest()
 				if key != "" && key == pending {
 					if c.commit(c.data, key) == nil && c.data.Config.Auto {
@@ -524,25 +533,24 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 		c.state.Error = "network"
 		return
 	}
-	networks := maps.Clone(c.data.Networks)
-	if _, ok := networks[key]; !ok && len(networks) >= 8 {
-		for k := range networks {
-			delete(networks, k)
-			break
-		}
-	}
-	next := maps.Clone(networks[key])
-	if next == nil {
-		next = map[string]Result{}
-	}
+	networks, next := c.copyNetwork(key)
 	for id, r := range results {
 		prior := next[id].Choice
 		if strings.HasPrefix(id, "tls:") && prior == "" {
-			prior = "record"
+			prior = "direct"
 		}
 		r.Choice = winner(r.Scores, prior)
+		if strings.HasPrefix(id, "tls:") {
+			// A synthetic TLS probe may suggest a fallback, never promote it.
+			r.Choice = "direct"
+			for _, score := range r.Scores {
+				if score.Total > 0 && score.OK == score.Total {
+					r.Choice = score.Strategy
+					break
+				}
+			}
+		}
 		next[id] = r
 	}
-	networks[key] = next
 	_ = c.commit(stored{c.data.Config, networks}, key)
 }

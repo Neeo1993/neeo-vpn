@@ -46,49 +46,87 @@ func wrap(ctx context.Context, conn net.Conn, v string) net.Conn {
 // Only the first origin of the authorized download is eligible. Keep the
 // existing transport for proxies, redirects to other origins and non-HTTPS.
 type sourceClient struct {
-	base     *http.Transport
-	endpoint Endpoint
-	variant  string
+	base      *http.Transport
+	endpoint  Endpoint
+	variant   string
+	session   *Session
+	confirmed func()
 }
 
-func (s sourceClient) RoundTrip(req *http.Request) (*http.Response, error) {
+func (s *sourceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	ep, ok := Source("", req.URL.String())
 	if !ok || s.endpoint.Addr != ep.Addr {
 		return s.base.RoundTrip(req)
 	}
-	tr := s.base.Clone()
-	tr.DisableKeepAlives = true
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, e := s.base.DialContext(ctx, network, addr)
-		if e != nil || addr != ep.Addr {
-			return conn, e
+	var resp *http.Response
+	var terminal error
+	attempt := func(mode string) error {
+		tr := s.base
+		if mode != "direct" {
+			tr = s.base.Clone()
+			tr.DisableKeepAlives = true
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, e := s.base.DialContext(ctx, network, addr)
+				if e != nil || addr != ep.Addr {
+					return conn, e
+				}
+				return wrap(req.Context(), conn, mode), nil
+			}
 		}
-		return wrap(req.Context(), conn, s.variant), nil
+		// Never repeat an HTTP request, including a failed read after a GET.
+		var failed, acquired atomic.Bool
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeDone: func(_ tls.ConnectionState, err error) { failed.Store(err != nil) },
+			GotConn:          func(httptrace.GotConnInfo) { acquired.Store(true) },
+		}
+		var e error
+		resp, e = tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		if e != nil && failed.Load() && !acquired.Load() && req.Context().Err() == nil {
+			return e
+		}
+		terminal = e
+		return nil
 	}
-	// Retry only a failed handshake. The subscription request has not
-	// been transmitted at that point. Never replay a completed HTTP request.
-	var failed atomic.Bool
-	trace := &httptrace.ClientTrace{TLSHandshakeDone: func(_ tls.ConnectionState, err error) { failed.Store(err != nil) }}
-	resp, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-	if err != nil && failed.Load() && req.Context().Err() == nil {
-		return s.base.RoundTrip(req)
+	var err error
+	if s.session != nil {
+		s.confirmed, err = s.session.Try(req.Context(), attempt)
+	} else {
+		err = attempt(s.variant)
+		if err != nil && (FailureCategory(err) == "reset" || FailureCategory(err) == "timeout") {
+			err = attempt("direct")
+		}
 	}
-	return resp, err
+	if err != nil {
+		return nil, err
+	}
+	return resp, terminal
 }
-func (c *Controller) Download(id, raw string) *http.Client {
+
+func (c *Controller) Download(id, raw string) (*http.Client, func()) {
 	v := c.Assist(false, id)
 	if v == "direct" {
-		return nil
+		return nil, nil
 	}
 	ep, ok := Source(id, raw)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok || base.DialContext == nil {
-		return nil
+		return nil, nil
 	}
-	return &http.Client{Timeout: 20 * time.Second, Transport: sourceClient{base, ep, v}}
+	transport := &sourceClient{base: base, endpoint: ep, variant: v}
+	if v == "auto" {
+		transport.session = c.Automatic(false, id)
+		if transport.session == nil {
+			return nil, nil
+		}
+	}
+	return &http.Client{Timeout: 20 * time.Second, Transport: transport}, func() {
+		if transport.confirmed != nil {
+			transport.confirmed()
+		}
+	}
 }
 
 func (e Endpoint) measure(ctx context.Context, v string) (time.Duration, bool) {
@@ -129,8 +167,14 @@ func (c *Controller) TestTLS(ep Endpoint, manual bool) error {
 	c.state.Total = 6
 	go func(epoch uint64) {
 		scores := []Score{{Strategy: "direct"}, {Strategy: "record"}, {Strategy: "packet"}}
-		for round := 0; round < 2; round++ {
-			for i := range scores {
+		for i := range scores {
+			// Periodic checks stop after two good ordinary handshakes.
+			// A manual comparison always displays the complete matrix.
+			if i == 1 && !manual && scores[0].OK == 2 {
+				scores = scores[:1]
+				break
+			}
+			for round := 0; round < 2; round++ {
 				if ctx.Err() != nil {
 					return
 				}

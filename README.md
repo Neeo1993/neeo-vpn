@@ -56,6 +56,10 @@ README описывает текущую ветку. Список изменен
 
 Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
 
+При автоматическом выборе каждое новое подключение VPN начинается с обычного TLS. Если при установлении соединения произошёл обрыв или тайм-аут, клиент пробует доступные варианты с тем же сервером. Получив ответ, Neeo запоминает рабочий вариант для этой сети и сервера. Для подписки повторная попытка допустима только при сбое TLS до отправки HTTP-запроса. Явно закреплённая стратегия имеет приоритет.
+
+Для диагностики Windows установите соответствующую тестовую сборку, включите нужный режим и запустите приложенный `Test-Neeo.cmd`. [Описание проверок и отчёта](docs/testing.md#диагностика-windows) приведено в руководстве по тестированию.
+
 ### Структура приложения
 
 1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
@@ -168,6 +172,10 @@ Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI runs w
 Automatic selection is on by default. While AntiDPI is active, the client checks selected hosts on start, hourly and after a network change. Probes check HTTPS reachability over TCP 443. Video playback, calls and QUIC require separate checks.
 
 VPN assistance is also on by default. It applies only to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. VPN mode does not start winws2. You can turn off either feature independently in Settings.
+
+In automatic mode, each new VPN session starts with standard TLS. If connection setup is reset or times out, the client tries available alternatives with the same server. Once it receives a response, Neeo remembers the working option for that network and server. A subscription download can retry only after a TLS failure before the HTTP request is sent. A manually pinned strategy takes priority.
+
+For Windows diagnostics, install the matching test build, activate the mode you want to check and run the supplied `Test-Neeo.cmd`. The [testing guide](docs/testing.md#диагностика-windows) describes the checks and the report.
 
 ### Application Structure
 

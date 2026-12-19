@@ -147,6 +147,13 @@ func (m *Manager) refreshNodes(ctx context.Context, cfg UserConfig, version, seq
 		err = errors.Join(err, m.saveNodesCacheLocked())
 	}
 	m.mu.Unlock()
+	if err == nil {
+		for id, g := range fresh {
+			if fn := batch.confirmations[id]; fn != nil && len(g.nodes) > 0 {
+				fn()
+			}
+		}
+	}
 	m.notifyStatus()
 	return allNodes, warnings, err
 }
@@ -236,14 +243,16 @@ func mergeSubscriptions(urls []string, current []*subparser.Node, fresh map[stri
 }
 
 type subscriptionBatch struct {
-	fresh    map[string]subscriptionGroup
-	warnings []string
-	denied   *sourceConsent
+	confirmations map[string]func()
+	fresh         map[string]subscriptionGroup
+	warnings      []string
+	denied        *sourceConsent
 }
 
 func (m *subscriptionCatalog) fetchSubscriptions(ctx context.Context, urls []string, targetSourceID string, access *downloadAccess) (subscriptionBatch, error) {
 	var warnings []string
 	fresh := make(map[string]subscriptionGroup)
+	confirmations := make(map[string]func())
 	if targetSourceID != "" {
 		found := false
 		for _, subURL := range urls {
@@ -286,7 +295,8 @@ func (m *subscriptionCatalog) fetchSubscriptions(ctx context.Context, urls []str
 		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
 		download := client
 		if m.httpClient == nil && m.dpi != nil {
-			if assisted := m.dpi.Download(srcID, subURL); assisted != nil {
+			if assisted, confirm := m.dpi.Download(srcID, subURL); assisted != nil {
+				confirmations[srcID] = confirm
 				download = access.client(assisted)
 			}
 		}
@@ -328,7 +338,7 @@ func (m *subscriptionCatalog) fetchSubscriptions(ctx context.Context, urls []str
 		fresh[srcID] = subscriptionGroup{base: baseName, nodes: sub.Nodes}
 	}
 
-	return subscriptionBatch{fresh: fresh, warnings: warnings, denied: denied}, nil
+	return subscriptionBatch{confirmations: confirmations, fresh: fresh, warnings: warnings, denied: denied}, nil
 }
 
 func (m *subscriptionCatalog) mergeLocked(seq uint64, urls []string, fresh map[string]subscriptionGroup, manual []*subparser.Node) []*subparser.Node {

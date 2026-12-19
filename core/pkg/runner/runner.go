@@ -33,7 +33,8 @@ const LocalConnectionsGroup = "Локальные подключения"
 type Manager struct {
 	// opMu serializes tunnel/selection changes and refresh publication. Never
 	// hold mu while waiting for opMu or the engine lock (see StartWithCommit).
-	opMu sync.Mutex
+	opMu         sync.Mutex
+	diagnosticMu sync.Mutex
 	// mu protects atomic snapshots across settings, nodes and profile revisions.
 	// Components never acquire opMu. The manager owns cross-component transactions.
 	mu sync.Mutex

@@ -54,6 +54,15 @@ func (m *Manager) assistItems() []assistItem {
 	applied := ""
 	if n != nil {
 		applied = m.appliedInput.ProxyTLSMode
+		if applied == "auto" {
+			applied = "direct"
+			if m.assistSession != nil {
+				applied = m.assistSession.Status().Mode
+				if applied == "" {
+					applied = "direct"
+				}
+			}
+		}
 	} else if !cfg.NodeSelectionRequired {
 		n = selectNode(m.Nodes(), cfg.ActiveNodeID, cfg.ActiveNodeName, cfg.ActiveNodeSourceID)
 	}

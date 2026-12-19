@@ -40,6 +40,24 @@ func (n native) verify(name, digest string) bool {
 	return e == nil && fmt.Sprintf("%x", sha256.Sum256(b)) == digest
 }
 
+// InspectRuntime checks the installed files locally. The report never
+// includes installation paths or a list of unrelated processes.
+func InspectRuntime(dir, helperHash string) []string {
+	n := native(dir)
+	missing := []string{}
+	for name, digest := range runtimeFiles {
+		if !n.verify(name, digest) {
+			missing = append(missing, name)
+		}
+	}
+	for i := range Strategies() {
+		if !n.verify(probeName(i), helperHash) {
+			missing = append(missing, probeName(i))
+		}
+	}
+	return missing
+}
+
 func New(ctx context.Context, dir string) *Controller {
 	exe, err := os.Executable()
 	if err != nil {
