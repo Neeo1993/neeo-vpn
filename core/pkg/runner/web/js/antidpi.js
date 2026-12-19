@@ -31,6 +31,7 @@ function dpiSync(next) {
   const d = next.antidpi;
   if (dpiSaving) return;
   if (!dpiData || d.running !== dpiData.running || d.published !== dpiData.published || d.revision !== dpiData.revision || next.config || next.nodes ||
+      d.quick !== dpiData.quick || d.background !== dpiData.background ||
       (d.testing !== dpiData.testing || (!d.testing && d.version !== dpiData.version))) dpiFetch();
   else dpiProgress(d);
 }
@@ -155,8 +156,8 @@ function dpiTiming(s) {
   if (!dpiData.running) return t(dpiData.config.local ? 'dpi.readyCheck' : 'dpi.switchHint');
   if (s && (!s.enabled || !s.resources.some(r => r.test))) return t('dpi.empty');
   if (s && dpiPinned(s)) return t('dpi.fixedHint');
+  if (dpiData.background || (dpiData.quick && dpiData.testing)) return t('dpi.background');
   if (dpiData.testing) return t('dpi.checkingNow');
-  if (dpiData.background) return t('dpi.background');
   if (!dpiData.config.auto) return t('dpi.paused');
   if (!dpiData.next) return t('dpi.autoHint');
   return t('dpi.schedule',{time:new Date(dpiData.next).toLocaleTimeString(currentLang,{hour:'2-digit',minute:'2-digit'})});
@@ -202,8 +203,7 @@ function dpiServiceList(services) {
   if (!services.length) return '<div class="card-hint">'+t('dpi.addHint')+'</div>';
   return `<div class="dpi-panel"><div class="dpi-row dpi-service dpi-columns">
     <span>${t('dpi.service')}</span><span>HTTPS</span><span>HTTP/3</span></div>
-    ${services.map(dpiService).join('')}</div>
-    <div class="card-hint">${t(dpiManaged()?'dpi.autoOverview':'dpi.openHint')} ${t('dpi.optionalH3')}</div>`;
+    ${services.map(dpiService).join('')}</div>`;
 }
 function dpiVariants(s,i) {
   const current = dpiCurrent(s), result = dpiData.results?.[dpiKey(s)];
@@ -401,7 +401,7 @@ function dpiRender() {
   dpiEl('dpiPreferences').innerHTML = dpiIcon('tune')+t(c.managed?'dpi.choose':'dpi.manual');
   [...dpiEl('dpiTabs').children].forEach((b,index) => b.setAttribute('aria-pressed', String(index === dpiPage)));
   dpiEl('dpiHint').innerHTML = tls ? (!c.assist ? t('dpi.off') : dpiPage === 1 ? t('dpi.vpnHint') : t('dpi.sourceHint')) :
-    '<h2 class="card-title">'+t(c.managed?'dpi.managedTitle':'dpi.services')+'</h2>'+dpiTiming();
+    '<h2 class="card-title">'+t('dpi.services')+'</h2>'+dpiTiming();
   dpiEl('dpiAdd').hidden = dpiEl('dpiRestore').hidden = c.managed || tls || i >= 0;
   const list = dpiEl('dpiList');
   const open = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.key));
