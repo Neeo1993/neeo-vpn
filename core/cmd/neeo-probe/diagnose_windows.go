@@ -84,7 +84,7 @@ func queryService(r *machineReport) {
 		return
 	}
 	var result antidpi.Report
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 256<<10))
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 2<<20))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&result) != nil || result.Schema != 1 {
 		r.API = "incompatible"
@@ -125,7 +125,7 @@ func runReport() error {
 			}
 		}
 		for _, c := range r.Test.Checks {
-			fmt.Printf("Target %d / variant %d: success=%t (%d ms) HTTP=%d %s %s\n", c.Target, c.Variant, c.OK, c.MS, c.HTTP, c.Stage, c.Failure)
+			fmt.Printf("Target %d / %s / variant %d: success=%t (%d ms) HTTP=%d %s %s\n", c.Target, c.Transport, c.Variant, c.OK, c.MS, c.HTTP, c.Stage, c.Failure)
 		}
 	} else {
 		fmt.Printf("Service check: %s.\n", r.API)

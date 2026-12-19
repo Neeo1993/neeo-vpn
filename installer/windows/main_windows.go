@@ -591,7 +591,7 @@ func installAntiDPI(dir string) (int64, error) {
 		total += n
 		// Each probe name selects exactly one profile. Prefer NTFS hard links.
 		if entry.Name == "neeo-probe-0.exe" {
-			for i := 1; i <= 12; i++ {
+			for i := 1; i < 58; i++ {
 				name := filepath.Join(dir, fmt.Sprintf("neeo-probe-%d.exe", i))
 				if e = os.Remove(name); e != nil && !os.IsNotExist(e) {
 					return 0, e

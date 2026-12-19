@@ -76,6 +76,13 @@ button.dpi-selected { background:var(--accent-soft); }
 #dpiProgress progress { display:block; width:100%; height:6px; margin-top:8px; accent-color:var(--accent); }
 #dpiList .dpi-actions { justify-content:flex-end; }
 #dpiList code { font-size:13px; }
+#dpiList .dpi-steps { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
+#dpiList .dpi-tabs { justify-self:start; }
+#dpiList .link-btn[aria-pressed=true] { font-weight:600; }
+@media(max-width:540px) {
+  #dpiList .dpi-tabs { width:100%; }
+  #dpiList .dpi-tabs button { flex:auto; padding-inline:4px; font-size:12px; }
+}
 @media(max-width:940px) {
   .dpi-row, .dpi-pad { padding:12px; gap:8px; }
   .dpi-current b { font-size:16px; }

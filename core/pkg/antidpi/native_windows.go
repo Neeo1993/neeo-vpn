@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ type native string
 var probeHash string
 
 var runtimeFiles = map[string]string{
+	"neeo-flow.lua":      "dc15faa1972869e751d1a80501161808b2119080947977e5ab43d03b3c43c0e2",
 	"cygwin1.dll":        "103104a52e5293ce418944725df19e2bf81ad9269b9a120d71d39028e821499b",
 	"WinDivert.dll":      "16abd6a029e65557c6a309bea7b13bf81fff4e193567582e1cddbf6719f323e0",
 	"WinDivert64.sys":    "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
@@ -36,8 +38,14 @@ func (n native) verify(name, digest string) bool {
 	if e != nil || !st.Mode().IsRegular() || st.Size() > 32<<20 {
 		return false
 	}
-	b, e := os.ReadFile(path)
-	return e == nil && fmt.Sprintf("%x", sha256.Sum256(b)) == digest
+	f, e := os.Open(path)
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	nBytes, e := io.Copy(h, io.LimitReader(f, st.Size()+1))
+	return e == nil && nBytes == st.Size() && fmt.Sprintf("%x", h.Sum(nil)) == digest
 }
 
 // InspectRuntime checks the installed files locally. The report never
@@ -119,6 +127,16 @@ func (n native) launch(args []string) (process, error) {
 	if !n.verify(probeName(0), probeHash) {
 		return nil, os.ErrInvalid
 	}
+	args, cleanup, err := compactHostlists(string(n), args)
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			cleanup()
+		}
+	}()
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -148,7 +166,8 @@ func (n native) launch(args []string) (process, error) {
 		return nil, err
 	}
 	p := &child{job, make(chan struct{})}
-	go func() { cmd.Wait(); close(p.done) }()
+	started = true
+	go func() { cmd.Wait(); cleanup(); close(p.done) }()
 	select {
 	case <-p.done:
 		p.Close()
@@ -158,7 +177,7 @@ func (n native) launch(args []string) (process, error) {
 	}
 }
 
-func (n native) probe(ctx context.Context, i int, h string) Probe {
+func (n native) probe(ctx context.Context, i int, h string, quic bool) Probe {
 	start := time.Now()
 	failed := func(reason string) Probe { return Probe{Failure: reason, MS: max(1, time.Since(start).Milliseconds())} }
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -166,7 +185,11 @@ func (n native) probe(ctx context.Context, i int, h string) Probe {
 	if !n.verify(probeName(i), probeHash) {
 		return failed("helper")
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(string(n), probeName(i)))
+	var args []string
+	if quic {
+		args = []string{"--http3"}
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(string(n), probeName(i)), args...)
 	cmd.Dir = string(n)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.Stdin = strings.NewReader(h)

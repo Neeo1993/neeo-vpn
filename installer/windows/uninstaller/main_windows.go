@@ -291,8 +291,9 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 		"zapret-lib.lua",
 		"zapret-antidpi.lua",
 		"zapret-license.txt",
+ "neeo-flow.lua",
 	}
-	for i := 0; i <= 12; i++ {
+	for i := 0; i < 58; i++ {
 		appFiles = append(appFiles, fmt.Sprintf("neeo-probe-%d.exe", i))
 	}
 	for _, f := range appFiles {

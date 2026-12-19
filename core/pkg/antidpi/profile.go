@@ -2,10 +2,15 @@
 package antidpi
 
 import (
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -24,6 +29,7 @@ type Service struct {
 	Enabled bool   `json:"enabled"`
 	// Empty = automatic. "direct" explicitly opts out.
 	Strategy  string     `json:"strategy"`
+	QUIC      string     `json:"quic"`
 	Resources []Resource `json:"resources"`
 }
 type Config struct {
@@ -37,13 +43,75 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
-		{"youtube", "YouTube", true, "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
+		{"youtube", "YouTube", true, "", "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
 			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
-		{"discord", "Discord", true, "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true},
+		{"discord", "Discord", true, "", "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true},
 			{"discord.gg", false, false}, {"discordapp.net", true, false}, {"discordapp.com", false, false}}},
-		{"telegram", "Telegram Web", true, "", []Resource{{"web.telegram.org", false, true}}},
-		{"github", "GitHub", false, "", []Resource{{"github.com", false, true}, {"raw.githubusercontent.com", false, false}}},
+		{"telegram", "Telegram Web", true, "", "", []Resource{{"web.telegram.org", false, true}}},
+		{"github", "GitHub", false, "", "", []Resource{{"github.com", false, true}, {"raw.githubusercontent.com", false, false}}},
 	}}
+}
+
+// Only IDs leave the catalog on config writes. Step lists are compiled
+// into the service, never accepted from the WebView or from the network.
+//
+//go:embed flowseal.json
+var flowJSON []byte
+
+type flowPreset struct {
+	ID      string   `json:"id"`
+	Group   string   `json:"group"`
+	Sources []string `json:"sources"`
+	Steps   []string `json:"steps"`
+}
+
+var flowCatalog = func() []flowPreset {
+	var rows []flowPreset
+	if err := json.Unmarshal(flowJSON, &rows); err != nil {
+		panic(err)
+	}
+	return rows
+}()
+
+func appendFlow(out []string, quic bool) []string {
+	for _, row := range flowCatalog {
+		if (row.Group == "QUIC") == quic {
+			out = append(out, row.ID)
+		}
+	}
+	return out
+}
+
+func catalog(quic bool) []string {
+	if quic {
+		return appendFlow([]string{"direct"}, true)
+	}
+	return Strategies()
+}
+
+func isQUIC(id string) bool { return strings.HasPrefix(id, "quic:") }
+func transportService(s Service, quic bool) Service {
+	if quic {
+		s.ID = "quic:" + s.ID
+		s.Strategy = s.QUIC
+		// WebSocket gateways and secondary CDNs need not offer HTTP/3.
+		// Probe the first marked web origin, but scope processing to the
+		// same complete set of explicitly configured domains.
+		for _, r := range s.Resources {
+			if r.Test {
+				s.Resources = []Resource{r}
+				break
+			}
+		}
+	}
+	return s
+}
+
+func defaultStrategy(id string) string {
+	if isQUIC(id) {
+		return "direct"
+	}
+	return Strategies()[1]
 }
 
 // Position variants from the standard blockcheck2 HTTPS matrix.
@@ -55,7 +123,7 @@ func Strategies() []string {
 			out = append(out, method+":pos="+pos)
 		}
 	}
-	return out
+	return appendFlow(out, false)
 }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,96}$`)
@@ -115,7 +183,7 @@ func (c Config) Validate() error {
 		for _, v := range Strategies() {
 			ok = ok || s.Strategy == v
 		}
-		if !ok {
+		if !ok || (s.QUIC != "" && !slices.Contains(catalog(true), s.QUIC)) {
 			return errInvalid
 		}
 		for j, r := range s.Resources {
@@ -141,38 +209,150 @@ func (c Config) Validate() error {
 }
 
 func probeName(i int) string { return fmt.Sprintf("neeo-probe-%d.exe", i) }
+
+// Sharing filter and strategy templates keeps the Windows command line
+// bounded. A helper image can select one TCP and one UDP profile because
+// the two protocols have disjoint filters. Index zero is always a control.
 func arguments(c Config, results map[string]Result) []string {
-	a := []string{"--wf-tcp-out=443", "--lua-init=@zapret-lib.lua", "--lua-init=@zapret-antidpi.lua"}
-	own := []string{"neeo-vpn.exe"}
-	for i, strategy := range Strategies() {
-		name := fmt.Sprintf("probe%d", i)
-		own = append(own, probeName(i))
-		if i == 0 {
-			continue
-		}
-		a = append(a, "--applist="+name+":"+probeName(i), "--filter-applist="+name, "--filter-tcp=443", "--filter-l7=tls", "--payload=tls_client_hello", "--lua-desync="+strategy, "--new")
+	a := []string{"--wf-tcp-out=443", "--wf-udp-out=443", "--lua-init=@zapret-lib.lua", "--lua-init=@zapret-antidpi.lua", "--lua-init=@neeo-flow.lua"}
+	steps := map[string][]string{}
+	for _, r := range flowCatalog {
+		steps[r.ID] = r.Steps
 	}
-	a = append(a, "--applist=own:"+strings.Join(own, ","))
+	tcp, udp := catalog(false), catalog(true)
+	own := []string{"neeo-vpn.exe"}
+	for i := 0; i < max(len(tcp), len(udp)); i++ {
+		own = append(own, probeName(i))
+		if i > 0 {
+			a = append(a, fmt.Sprintf("--applist=p%d:%s", i, probeName(i)))
+		}
+	}
+	a = append(a, "--applist=own:"+strings.Join(own, ","),
+		"--template=t", "--filter-tcp=443", "--filter-l7=tls", "--new",
+		"--template=q", "--filter-udp=443", "--filter-l7=quic", "--new",
+		"--template=b", "--filter-applist=own", "--filter-applist-neg", "--new")
+	type pair struct {
+		tcp, udp string
+		domains  []string
+	}
+	var active []pair
+	used := map[string]bool{}
 	for _, s := range c.Services {
-		v := s.Strategy
-		if v == "" {
-			v = results[s.ID].Choice
-		}
-		if v == "" {
-			v = Strategies()[1]
-		}
-		if !s.Enabled || v == "direct" {
+		if !s.Enabled {
 			continue
 		}
-		var domains []string
+		choice := func(s Service) string {
+			v := s.Strategy
+			if v == "" {
+				v = results[s.ID].Choice
+			}
+			if v == "" {
+				v = defaultStrategy(s.ID)
+			}
+			used[v] = true
+			return v
+		}
+		p := pair{tcp: choice(s), udp: choice(transportService(s, true))}
 		for _, r := range s.Resources {
 			h := r.Host
 			if !r.Suffix {
 				h = "^" + h
 			}
-			domains = append(domains, h)
+			p.domains = append(p.domains, h)
 		}
-		a = append(a, "--filter-applist=own", "--filter-applist-neg", "--filter-tcp=443", "--filter-l7=tls", "--hostlist-domains="+strings.Join(domains, ","), "--payload=tls_client_hello", "--lua-desync="+v, "--new")
+		active = append(active, p)
+	}
+	names := map[string]string{}
+	for idx, all := range [][]string{tcp, udp} {
+		base := []string{"t", "q"}[idx]
+		for i, v := range all {
+			if i == 0 {
+				continue
+			}
+			name := fmt.Sprintf("%s%d", base, i)
+			if used[v] {
+				a = append(a, "--template="+name)
+				names[v] = name
+			}
+			a = append(a, "--import="+base, []string{"--payload=tls_client_hello", "--payload=quic_initial"}[idx])
+			parts := steps[v]
+			if len(parts) == 0 {
+				parts = []string{v}
+			}
+			for _, step := range parts {
+				a = append(a, "--lua-desync="+step)
+			}
+			if used[v] {
+				a = append(a, "--new", "--import="+name)
+			}
+			a = append(a, fmt.Sprintf("--filter-applist=p%d", i), "--new")
+		}
+	}
+	for i, p := range active {
+		if p.tcp == "direct" && p.udp == "direct" {
+			continue
+		}
+		domains := "--hostlist-domains=" + strings.Join(p.domains, ",")
+		filter := "--import=b"
+		if p.tcp != "direct" && p.udp != "direct" {
+			n := fmt.Sprintf("h%d", i)
+			a = append(a, "--template="+n, filter, domains, "--new")
+			filter = "--import=" + n
+			domains = ""
+		}
+		for _, v := range []string{p.tcp, p.udp} {
+			if v == "direct" {
+				continue
+			}
+			a = append(a, filter)
+			if domains != "" {
+				a = append(a, domains)
+			}
+			a = append(a, "--import="+names[v], "--new")
+		}
 	}
 	return a
+}
+
+// Win32 limits the complete command line to 32767 UTF-16 units. Most plans
+// fit inline. Spill only large domain lists into the existing data folder,
+// with relative ASCII paths and the same exact/suffix semantics as inline.
+func compactHostlists(dir string, args []string) ([]string, func(), error) {
+	var files []string
+	cleanup := func() {
+		for _, path := range files {
+			_ = os.Remove(path)
+		}
+	}
+	size := len(strings.Join(args, " "))
+	const budget = 30000
+	if size <= budget {
+		return args, cleanup, nil
+	}
+	args = slices.Clone(args)
+	for i, arg := range args {
+		hosts, ok := strings.CutPrefix(arg, "--hostlist-domains=")
+		if !ok || len(hosts) < 128 {
+			continue
+		}
+		f, err := os.CreateTemp(filepath.Join(dir, "data"), ".dpi-host-*")
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		files = append(files, f.Name())
+		_, err = f.WriteString(strings.ReplaceAll(hosts, ",", "\n") + "\n")
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			cleanup()
+			return nil, nil, errors.Join(err, closeErr)
+		}
+		args[i] = "--hostlist=data/" + filepath.Base(f.Name())
+		size += len(args[i]) - len(arg)
+		if size <= budget {
+			return args, cleanup, nil
+		}
+	}
+	cleanup()
+	return nil, nil, errInvalid
 }

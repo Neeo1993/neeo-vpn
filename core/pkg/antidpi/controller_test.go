@@ -3,6 +3,7 @@ package antidpi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,8 +37,8 @@ func TestProfileScope(t *testing.T) {
 	c.Services[1].Strategy = "direct"
 	args := arguments(c, nil)
 	if !slices.Contains(args, "--hostlist-domains=^www.youtube.com,^i.ytimg.com,googlevideo.com,^youtube.com,^youtu.be,^youtubei.googleapis.com,^yt3.ggpht.com,^s.ytimg.com") ||
-		!slices.Contains(args, "--filter-applist-neg") || !slices.Contains(args, "--applist=probe12:neeo-probe-12.exe") ||
-		strings.Contains(strings.Join(args, " "), "discord.com") || len(Strategies()) != 13 {
+		!slices.Contains(args, "--filter-applist-neg") || !slices.Contains(args, "--applist=p12:neeo-probe-12.exe") ||
+		strings.Contains(strings.Join(args, " "), "discord.com") || len(Strategies()) != 58 {
 		t.Fatalf("scope %v", args)
 	}
 }
@@ -73,7 +74,7 @@ func (p *fakePlatform) launch([]string) (process, error) {
 	return &fakeProc{make(chan struct{})}, nil
 }
 func (p *fakePlatform) network() string { return "mock" }
-func (p *fakePlatform) probe(ctx context.Context, i int, _ string) Probe {
+func (p *fakePlatform) probe(ctx context.Context, i int, _ string, _ bool) Probe {
 	if p.block != nil {
 		select {
 		case <-ctx.Done():
@@ -113,7 +114,7 @@ func TestPersistenceManualAndRollback(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	s := c.Snapshot()
-	if !s.Running || s.Done != 26 || s.Results["telegram"].Choice != Strategies()[4] || len(s.Results) != 1 {
+	if !s.Running || s.Done != 2*len(Strategies()) || s.Results["telegram"].Choice != Strategies()[4] || len(s.Results) != 1 {
 		t.Fatalf("test %+v", s.State)
 	}
 	if err := c.Save(1, cfg); err == nil {
@@ -139,6 +140,7 @@ func TestCancelAndLock(t *testing.T) {
 	cfg.Local = true
 	for i := range cfg.Services {
 		cfg.Services[i].Strategy = "direct"
+		cfg.Services[i].QUIC = "direct"
 	}
 	if err := c.Save(1, cfg); err != nil {
 		t.Fatal(err)
@@ -221,7 +223,7 @@ func TestLocalMeasurements(t *testing.T) {
 	}
 	report := c.Report()
 	c.CheckLocal(t.Context(), &report)
-	if report.Outcome != "partial" || len(report.Matrix) != 26 || report.Testing {
+	if report.Outcome != "partial" || len(report.Matrix) != 2*len(Strategies()) || report.Testing {
 		t.Fatalf("report %s %d", report.Outcome, len(report.Matrix))
 	}
 	for _, m := range report.Matrix {
@@ -239,7 +241,7 @@ type interruptedPlatform struct {
 	cancel context.CancelFunc
 }
 
-func (p *interruptedPlatform) probe(_ context.Context, i int, _ string) Probe {
+func (p *interruptedPlatform) probe(_ context.Context, i int, _ string, _ bool) Probe {
 	if i >= 3 {
 		p.cancel()
 	}
@@ -261,5 +263,196 @@ func TestInterruptedBatchRetainsCompleteRounds(t *testing.T) {
 		if score.Total != 4 || score.OK != 4 || len(score.Hosts) != 2 {
 			t.Fatal("incomplete rounds", score)
 		}
+	}
+}
+
+func TestFlowScopeAndSize(t *testing.T) {
+	cfg := Defaults()
+	tcp, udp := catalog(false), catalog(true)
+	if len(tcp) != 58 || len(udp) != 14 {
+		t.Fatal("probe counts", len(tcp), len(udp))
+	}
+	cfg.Services = nil
+	for i := 0; i < 32; i++ {
+		id := fmt.Sprintf("s%d", i)
+		s := Service{ID: id, Name: id, Enabled: true, Strategy: tcp[i+13], QUIC: udp[1+i%13]}
+		for j := 0; j < 4; j++ {
+			s.Resources = append(s.Resources, Resource{Host: fmt.Sprintf("%02d%d.%s.%s.com", i, j, strings.Repeat("a", 40), strings.Repeat("b", 42)), Test: true})
+		}
+		cfg.Services = append(cfg.Services, s)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Config{Defaults(), cfg} {
+		args := arguments(c, nil)
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		args, cleanup, err := compactHostlists(dir, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := len(strings.Join(args, " "))
+		if len(c.Services) == 32 {
+			for _, arg := range args {
+				if path, ok := strings.CutPrefix(arg, "--hostlist="); ok {
+					data, err := os.ReadFile(filepath.Join(dir, path))
+					if err != nil || !strings.HasPrefix(string(data), "^") || strings.Count(string(data), "\n") != 4 {
+						t.Fatal("host scope lost", err)
+					}
+				}
+			}
+		}
+		cleanup()
+		if entries, err := os.ReadDir(filepath.Join(dir, "data")); err != nil || len(entries) != 0 {
+			t.Fatal("hostlists left behind")
+		}
+		t.Logf("%d services, %d bytes", len(c.Services), size)
+		if size > 32000 {
+			t.Error("exceeds Win32 command line budget")
+		}
+		if !slices.Contains(args, "--wf-udp-out=443") || !slices.Contains(args, "--payload=quic_initial") || !slices.Contains(args, "--filter-l7=quic") {
+			t.Fatal("missing QUIC scope")
+		}
+	}
+}
+
+func TestQUICSelectionIndependent(t *testing.T) {
+	dir := t.TempDir()
+	c := newTest(t, &fakePlatform{}, dir)
+	cfg := Defaults()
+	cfg.Auto = false
+	cfg.Local = true
+	cfg.Services[0].Strategy = "flow-youtube-general"
+	if c.Save(1, cfg) != nil || c.Start() != nil {
+		t.Fatal("start")
+	}
+	if c.Choose(2, "quic:youtube", cfg.Services[0].Strategy) == nil || c.Choose(2, "discord", "flow-quic-general") == nil {
+		t.Fatal("wrong catalog")
+	}
+	if c.Test("quic:youtube", false) != nil {
+		t.Fatal("manual QUIC test")
+	}
+	limit := time.Now().Add(2 * time.Second)
+	for c.State().Testing != "" && time.Now().Before(limit) {
+		time.Sleep(time.Millisecond)
+	}
+	d := c.Snapshot()
+	r := d.Results["quic:youtube"]
+	if d.Done != 28 || len(r.Scores) != 14 || r.Choice != catalog(true)[4] || len(d.Results) != 1 || d.Config.Services[0].Strategy != "flow-youtube-general" {
+		t.Fatalf("unexpected result %+v", d.State)
+	}
+	report := c.Report()
+	c.CheckLocal(t.Context(), &report)
+	if len(report.Matrix) != 14 || report.Matrix[0].Transport != "quic" || report.Matrix[0].Host != 1 || report.Checks[3].Transport != "quic" || report.Checks[3].Variant != 4 {
+		t.Fatalf("missing HTTP/3 results %+v", report.Checks)
+	}
+	if err := c.Choose(d.Revision, "quic:youtube", "flow-quic-alt"); err != nil {
+		t.Fatal(err)
+	}
+	c.Stop(false)
+	reloaded := newTest(t, &fakePlatform{}, dir).Snapshot()
+	if reloaded.Results["quic:youtube"].Choice != "flow-quic-alt" || reloaded.Config.Services[0].Strategy != "flow-youtube-general" {
+		t.Fatal("lost choices")
+	}
+}
+func TestFlowCatalog(t *testing.T) {
+	seen := map[string]bool{}
+	sources := map[string]bool{}
+	for _, r := range flowCatalog {
+		if seen[r.ID] || !idPattern.MatchString(r.ID) || len(r.Steps) == 0 {
+			t.Fatal(r.ID)
+		}
+		seen[r.ID] = true
+		for _, s := range r.Sources {
+			sources[s] = true
+		}
+	}
+	if len(sources) != 24 || len(seen) != 58 {
+		t.Fatal("incorrect source mapping")
+	}
+	cfg := Defaults()
+	cfg.Services[0].Strategy = "flow-quic-alt"
+	if cfg.Validate() == nil {
+		t.Fatal("UDP strategy on TCP")
+	}
+	cfg.Services[0].Strategy = ""
+	cfg.Services[0].QUIC = "--new"
+	if cfg.Validate() == nil {
+		t.Fatal("raw command accepted")
+	}
+}
+
+// Expand the fixed winws2 templates and check the effective match conditions,
+// including profiles shared by both transports and the helper processes.
+func TestEffectiveProfiles(t *testing.T) {
+	cfg := Defaults()
+	cfg.Services = cfg.Services[:2]
+	cfg.Services[0].Strategy = "flow-youtube-general"
+	cfg.Services[0].QUIC = "flow-quic-alt"
+	cfg.Services[1].Strategy = "direct"
+	cfg.Services[1].QUIC = "direct"
+	args := arguments(cfg, nil)
+	templates := map[string][]string{}
+	var current []string
+	var name string
+	probes := 0
+	apps := 0
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--template="):
+			name = strings.TrimPrefix(a, "--template=")
+			current = nil
+		case strings.HasPrefix(a, "--import="):
+			v, ok := templates[strings.TrimPrefix(a, "--import=")]
+			if !ok {
+				t.Fatal("undefined template", a)
+			}
+			current = append(current, v...)
+		case a != "--new":
+			current = append(current, a)
+		case name != "":
+			templates[name] = current
+			current = nil
+			name = ""
+		default:
+			row := strings.Join(current, " ")
+			tcp := slices.Contains(current, "--filter-tcp=443")
+			if tcp == slices.Contains(current, "--filter-udp=443") || tcp != slices.Contains(current, "--payload=tls_client_hello") || tcp == slices.Contains(current, "--payload=quic_initial") || !strings.Contains(row, "--lua-desync=") {
+				t.Fatal("bad transport or payload", row)
+			}
+			if slices.Contains(current, "--filter-applist=own") {
+				apps++
+				if !slices.Contains(current, "--filter-applist-neg") || !strings.Contains(row, "--hostlist-domains=^www.youtube.com,") || strings.Contains(row, "discord") {
+					t.Fatal("scope", row)
+				}
+				if !tcp && !strings.Contains(row, "--lua-desync=fake:blob=quic_google2:repeats=4 --lua-desync=fake:blob=quic_google3:repeats=1 --lua-desync=send:repeats=1:dir=out") {
+					t.Fatal("QUIC sequence", row)
+				}
+			} else {
+				probes++
+				if !strings.Contains(row, "--filter-applist=p") || strings.Contains(row, "--filter-applist=p0") || strings.Contains(row, "--filter-applist-neg") {
+					t.Fatal("probe scope", row)
+				}
+			}
+			current = nil
+		}
+	}
+	if apps != 2 || probes != 70 || !strings.Contains(strings.Join(args, " "), "--applist=own:neeo-vpn.exe,neeo-probe-0.exe,") {
+		t.Fatal("wrong number or scope of profiles", apps, probes)
+	}
+}
+
+func TestLegacyDirectStaysUnprocessed(t *testing.T) {
+	dir := t.TempDir()
+	data := `{"Config":{"services":[{"id":"youtube","enabled":true,"name":"YouTube","strategy":"direct","resources":[{"host":"youtube.com","test":true}]}]},"Networks":{}}`
+	if err := os.WriteFile(filepath.Join(dir, "antidpi.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newTest(t, &fakePlatform{}, dir)
+	if got := c.Snapshot().Config.Services[0].QUIC; got != "direct" {
+		t.Fatal("lost direct setting", got)
 	}
 }

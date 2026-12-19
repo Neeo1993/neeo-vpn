@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
+	quic "github.com/sagernet/quic-go"
+	"github.com/sagernet/quic-go/http3"
 )
 
 func public(a netip.Addr) bool {
@@ -58,12 +61,12 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	start := time.Now()
-	result := check(ctx, h)
+	result := check(ctx, h, len(os.Args) == 2 && os.Args[1] == "--http3")
 	result.MS = max(1, time.Since(start).Milliseconds())
 	_ = json.NewEncoder(os.Stdout).Encode(result)
 }
 
-func check(ctx context.Context, h string) antidpi.Probe {
+func check(ctx context.Context, h string, h3 bool) antidpi.Probe {
 	ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	if e != nil || len(ips) == 0 {
 		return antidpi.Probe{Failure: "dns"}
@@ -78,24 +81,47 @@ func check(ctx context.Context, h string) antidpi.Probe {
 		}
 	}
 	// Pin the validated address while preserving SNI and certificate checks.
+	return request(ctx, h, net.JoinHostPort(addr.String(), "443"), h3, nil)
+}
+
+// Only the test fixture supplies a custom TLS root. HTTP/3 never falls back
+// to TCP, a redirect or the system proxy.
+func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Config) antidpi.Probe {
 	var stage atomic.Int32
 	trace := &httptrace.ClientTrace{
 		TLSHandshakeStart: func() { stage.Store(1) },
 		GotConn:           func(httptrace.GotConnInfo) { stage.Store(2) },
 	}
 	ctx = httptrace.WithClientTrace(ctx, trace)
-	tr := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 32768, DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), "443"))
+	tr := &http.Transport{TLSClientConfig: tlsConfig, DisableKeepAlives: true, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: 32768, DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	}}
+	var transport http.RoundTripper = tr
+	if h3 {
+		stage.Store(3)
+		q := &http3.Transport{TLSClientConfig: tlsConfig, MaxResponseHeaderBytes: 32768,
+			Dial: func(_ context.Context, _ string, conf *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				conn, err := quic.DialAddr(ctx, address, conf, cfg)
+				if err == nil {
+					stage.Store(2)
+				}
+				return conn, err
+			}}
+		defer q.Close()
+		transport = q
+	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+h+"/", nil)
 	if e != nil {
 		return antidpi.Probe{Failure: "request"}
 	}
-	res, e := tr.RoundTrip(req)
+	res, e := transport.RoundTrip(req)
 	if e != nil {
-		return antidpi.Probe{Failure: antidpi.FailureCategory(e), Stage: []string{"tcp", "tls", "http"}[stage.Load()]}
+		return antidpi.Probe{Failure: antidpi.FailureCategory(e), Stage: []string{"tcp", "tls", "http", "quic"}[stage.Load()]}
 	}
 	res.Body.Close()
+	if h3 && res.ProtoMajor != 3 {
+		return antidpi.Probe{Stage: "quic", Failure: "http"}
+	}
 	v := antidpi.Probe{OK: reachable(res.StatusCode), HTTP: res.StatusCode}
 	if !v.OK {
 		v.Failure = "http"

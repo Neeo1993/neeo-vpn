@@ -139,7 +139,7 @@ func checkProxy(ctx context.Context, o *engine.Orchestrator, target int, url str
 	}
 	start := time.Now()
 	resp, err := tr.RoundTrip(req)
-	v := antidpi.Check{Target: target, MS: time.Since(start).Milliseconds()}
+	v := antidpi.Check{Transport: "vpn", Target: target, MS: time.Since(start).Milliseconds()}
 	if err != nil {
 		v.Failure = antidpi.FailureCategory(err)
 		return v

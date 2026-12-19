@@ -57,11 +57,13 @@ type stored struct {
 }
 type Snapshot struct {
 	State
-	Config     Config            `json:"config"`
-	Results    map[string]Result `json:"results"`
-	Strategies []string          `json:"strategies"`
-	Next       int64             `json:"next,omitempty"`
-	Defaults   []Service         `json:"defaults"`
+	Config         Config            `json:"config"`
+	Results        map[string]Result `json:"results"`
+	Strategies     []string          `json:"strategies"`
+	QUICStrategies []string          `json:"quic_strategies"`
+	Flow           []flowPreset      `json:"flow"`
+	Next           int64             `json:"next,omitempty"`
+	Defaults       []Service         `json:"defaults"`
 }
 type process interface {
 	Close()
@@ -69,7 +71,7 @@ type process interface {
 }
 type platform interface {
 	launch([]string) (process, error)
-	probe(context.Context, int, string) Probe
+	probe(context.Context, int, string, bool) Probe
 	network() string
 }
 
@@ -98,9 +100,25 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 		if json.Unmarshal(b, &d) != nil || d.Config.Validate() != nil || d.Networks == nil || len(d.Networks) > 8 {
 			c.state.Error = "corrupt"
 		} else {
+			// An explicit opt-out in a pre-QUIC file covered the entire
+			// service. Preserve it until the user unpins the UDP setting.
+			var legacy struct {
+				Config struct {
+					Services []struct {
+						QUIC *string `json:"quic"`
+					}
+				}
+			}
+			if json.Unmarshal(b, &legacy) == nil {
+				for i, v := range legacy.Config.Services {
+					if v.QUIC == nil && d.Config.Services[i].Strategy == "direct" {
+						d.Config.Services[i].QUIC = "direct"
+					}
+				}
+			}
 			for key, rs := range d.Networks {
 				for id, r := range rs {
-					valid := slices.Contains(Strategies(), r.Choice)
+					valid := slices.Contains(catalog(isQUIC(id)), r.Choice)
 					if strings.HasPrefix(id, "tls:") || strings.HasPrefix(id, "verified:") {
 						valid = r.Choice == "record" || r.Choice == "packet" || r.Choice == "direct"
 					}
@@ -134,7 +152,7 @@ func (c *Controller) Snapshot() Snapshot {
 	if c.state.Running && c.data.Config.Auto {
 		next = c.next.UnixMilli()
 	}
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), next, Defaults().Services}
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), catalog(true), flowCatalog, next, Defaults().Services}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {
@@ -253,7 +271,11 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	if c.net == "" || c.net != c.network() {
 		return errors.New("network")
 	}
-	if !slices.Contains(Strategies(), strategy) || !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool { return s.ID == id && s.Strategy == "" }) {
+	quic := isQUIC(id)
+	if !slices.Contains(catalog(quic), strategy) || !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
+		target := transportService(s, quic)
+		return target.ID == id && target.Strategy == ""
+	}) {
 		return errInvalid
 	}
 	c.cancelTest()
@@ -261,7 +283,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	networks, next := c.copyNetwork(c.net)
 	r := next[id]
 	if r.Choice == "" {
-		r.Choice = Strategies()[1]
+		r.Choice = defaultStrategy(id)
 	}
 	if r.Choice != strategy {
 		r.Previous, r.Choice = r.Choice, strategy
@@ -295,8 +317,10 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 		for _, s := range cfg.Services {
 			for _, old := range c.data.Config.Services {
 				if old.ID == s.ID && reflect.DeepEqual(old.Resources, s.Resources) {
-					if r, ok := rs[s.ID]; ok {
-						next[s.ID] = r
+					for _, key := range []string{s.ID, "quic:" + s.ID} {
+						if r, ok := rs[key]; ok {
+							next[key] = r
+						}
 					}
 				}
 			}
@@ -305,7 +329,7 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	}
 	retest := !c.data.Config.Auto
 	for _, s := range cfg.Services {
-		if s.Enabled && s.Strategy == "" && !slices.ContainsFunc(c.data.Config.Services, func(old Service) bool {
+		if s.Enabled && (s.Strategy == "" || s.QUIC == "") && !slices.ContainsFunc(c.data.Config.Services, func(old Service) bool {
 			return old.ID == s.ID && old.Enabled && slices.Equal(old.Resources, s.Resources)
 		}) {
 			retest = true
@@ -426,20 +450,23 @@ func (c *Controller) Test(id string, stop bool) error {
 func (c *Controller) startTest(id string, manual bool) error {
 	var targets []testSet
 	count := 0
-	for _, s := range c.data.Config.Services {
-		if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
-			continue
-		}
-		n := 0
-		for _, r := range s.Resources {
-			if r.Test {
-				n++
+	for _, original := range c.data.Config.Services {
+		for _, quic := range []bool{false, true} {
+			s := transportService(original, quic)
+			if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
+				continue
 			}
-		}
-		if n > 0 {
-			candidates := c.candidates(s, manual)
-			targets = append(targets, testSet{s, candidates})
-			count += n * len(candidates)
+			n := 0
+			for _, r := range s.Resources {
+				if r.Test {
+					n++
+				}
+			}
+			if n > 0 {
+				candidates := c.candidates(s, manual)
+				targets = append(targets, testSet{s, candidates})
+				count += n * len(candidates)
+			}
 		}
 	}
 	if count == 0 {
@@ -460,7 +487,7 @@ func (c *Controller) startTest(id string, manual bool) error {
 	c.state.Done = 0
 	c.state.Total = count * 2
 	if !manual {
-		c.rotation = (c.rotation + 4) % 12
+		c.rotation++
 	}
 	go c.run(ctx, c.epoch, targets, manual)
 	return nil
@@ -499,7 +526,8 @@ type testSet struct {
 // Always include the baseline and the previous winner. Rotate the rest of
 // the quick sample, leaving the full matrix available on manual request.
 func (c *Controller) candidates(s Service, manual bool) []int {
-	all := Strategies()
+	quic := isQUIC(s.ID)
+	all := catalog(quic)
 	if manual {
 		indexes := make([]int, len(all))
 		for i := range indexes {
@@ -510,13 +538,21 @@ func (c *Controller) candidates(s Service, manual bool) []int {
 	indexes := []int{0}
 	current := slices.Index(all, c.data.Networks[c.net][s.ID].Choice)
 	if current < 0 {
-		current = 1
+		current = slices.Index(all, defaultStrategy(s.ID))
 	}
 	if current > 0 {
 		indexes = append(indexes, current)
 	}
-	for i := 0; len(indexes) < 6; i++ {
-		index := 1 + (c.rotation+i)%(len(all)-1)
+	// Include Flowseal in the first run rather than waiting through
+	// multiple rotations of the original split positions.
+	limit, start := 6, slices.Index(all, "flow-tls-general")
+	if quic {
+		limit, start = 3, 1
+	} else if s.ID == "youtube" {
+		start = slices.Index(all, "flow-youtube-general")
+	}
+	for i := 0; len(indexes) < limit; i++ {
+		index := 1 + (start-1+c.rotation*(limit-2)+i)%(len(all)-1)
 		if index != current {
 			indexes = append(indexes, index)
 		}
@@ -527,15 +563,24 @@ func (c *Controller) candidates(s Service, manual bool) []int {
 func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
 	if !manual {
 		var cancel context.CancelFunc
-		// Six default targets, two rounds and six candidates at three workers
-		// can take 144 seconds at the helper deadline.
-		ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+		// Six HTTPS hosts and three HTTP/3 origins take up to 180 seconds
+		// at the helper deadline, plus process overhead.
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
 		defer cancel()
 	}
 	results := map[string]Result{}
 	defer c.finish(epoch, results)
-	strategies := Strategies()
-	for _, s := range targets {
+	for i, s := range targets {
+		c.mu.Lock()
+		if epoch != c.epoch {
+			c.mu.Unlock()
+			return
+		}
+		c.state.Testing = s.ID
+		c.state.Version++
+		c.mu.Unlock()
+		quic := isQUIC(s.ID)
+		strategies := catalog(quic)
 		scores := make([]Score, len(s.indexes))
 	batches:
 		for off := 0; off < len(s.indexes); off += 3 {
@@ -555,7 +600,7 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 							if ctx.Err() != nil {
 								return
 							}
-							p := c.probe(ctx, i, r.Host)
+							p := c.probe(ctx, i, r.Host, quic)
 							if round == 0 {
 								v.Hosts = append(v.Hosts, HostScore{})
 							}
@@ -601,6 +646,15 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 			}
 		}
 		results[s.ID] = Result{At: time.Now(), Scores: scores}
+		// A full manual sweep can take many minutes. Keep finished
+		// transports if the operator stops a later one.
+		if manual && i+1 < len(targets) {
+			if !c.publishScores(epoch, results, false) {
+				clear(results)
+				return
+			}
+			clear(results)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -608,19 +662,25 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 }
 
 func (c *Controller) finish(epoch uint64, results map[string]Result) {
+	c.publishScores(epoch, results, true)
+}
+
+func (c *Controller) publishScores(epoch uint64, results map[string]Result, final bool) bool {
 	key := c.network()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.epoch != epoch {
-		return
+		return false
 	}
-	c.cancelTest()
+	if final {
+		c.cancelTest()
+	}
 	if len(results) == 0 {
-		return
+		return true
 	}
 	if key == "" || key != c.net {
 		c.state.Error = "network"
-		return
+		return false
 	}
 	networks, next := c.copyNetwork(key)
 	for id, r := range results {
@@ -636,7 +696,7 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 			}
 		} else {
 			if prior == "" {
-				prior = Strategies()[1]
+				prior = defaultStrategy(id)
 			}
 			r.Choice = winner(r.Scores, prior)
 			r.Previous = next[id].Previous
@@ -646,5 +706,5 @@ func (c *Controller) finish(epoch uint64, results map[string]Result) {
 		}
 		next[id] = r
 	}
-	_ = c.commit(stored{c.data.Config, networks}, key)
+	return c.commit(stored{c.data.Config, networks}, key) == nil
 }
