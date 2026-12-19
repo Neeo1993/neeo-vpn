@@ -499,15 +499,6 @@
       <div class="view-inner">
         <h1 class="page-title" data-i18n="settings.title">Настройки</h1>
         <div class="banner warn" id="httpSources"></div>
-        <section class="card" id="dpiSettings" hidden>
-          <h2 class="card-title">AntiDPI</h2>
-          <label class="setting-row"><span class="setting-label" data-i18n="dpi.manage"></span><input class="switch" type="checkbox" id="dpiManaged" onchange="dpiManage(this.checked)"></label>
-          <div id="dpiAdvanced">
-          <label class="setting-row"><span class="setting-label" data-i18n="dpi.auto"></span><input class="switch" type="checkbox" id="dpiAuto" onchange="dpiChange('auto',this.checked)"></label>
-          <div class="card-hint" data-i18n="dpi.autoHint"></div></div>
-          <label class="setting-row"><span class="setting-label" data-i18n="dpi.voice"></span><input class="switch" type="checkbox" id="dpiVoice" onchange="dpiChange('voice',this.checked)"></label>
-          <label class="setting-row"><span class="setting-label" data-i18n="dpi.assist"></span><input class="switch" type="checkbox" id="dpiAssist" onchange="dpiChange('assist',this.checked)"></label>
-        </section>
         <section class="card">
           <h2 class="card-title" data-i18n="settings.appCard">Приложение</h2>
           <div class="setting-row">
@@ -593,6 +584,17 @@
             <textarea id="splitProcs" rows="4" spellcheck="false"></textarea>
           </div>
           <div class="actions"><button class="btn accent" data-i18n="common.apply" onclick="saveConfig('split')">Применить</button></div>
+        </details>
+
+        <details class="card preferences" id="dpiSettings" hidden>
+          <summary data-i18n="settings.dpiSummary">AntiDPI</summary>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.manage"></span><input class="switch" type="checkbox" id="dpiManaged" onchange="dpiManage(this.checked)"></label>
+          <div id="dpiAdvanced">
+            <label class="setting-row"><span class="setting-label" data-i18n="dpi.auto"></span><input class="switch" type="checkbox" id="dpiAuto" onchange="dpiChange('auto',this.checked)"></label>
+            <div class="card-hint" data-i18n="dpi.autoHint"></div>
+          </div>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.voice"></span><input class="switch" type="checkbox" id="dpiVoice" onchange="dpiChange('voice',this.checked)"></label>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.assist"></span><input class="switch" type="checkbox" id="dpiAssist" onchange="dpiChange('assist',this.checked)"></label>
         </details>
 
         <details class="card preferences">

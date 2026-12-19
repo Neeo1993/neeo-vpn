@@ -111,7 +111,9 @@ function dpiOpen(i,k = -1) {
 }
 function dpiPreferences() {
   go('settings');
-  dpiEl('dpiSettings').scrollIntoView({block:'center'});
+  const settings = dpiEl('dpiSettings');
+  settings.open = true;
+  settings.scrollIntoView({block:'center'});
   dpiEl('dpiManaged').focus();
 }
 function dpiIcon(kind) {
