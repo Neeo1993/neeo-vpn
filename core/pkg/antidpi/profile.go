@@ -44,7 +44,7 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{Managed: true, Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
+	return Config{Voice: true, Managed: true, Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
 		{"youtube", "YouTube", true, "", "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
 			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
 		{"discord", "Discord", true, "", "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {"cdn.discordapp.com", false, true},

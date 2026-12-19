@@ -18,6 +18,7 @@
   background:var(--surface); color:var(--accent-ink); border-color:var(--border); box-shadow:var(--shadow-sm);
 }
 .dpi-tabs button:disabled { cursor:default; }
+#dpiModes button { display:inline-flex; align-items:center; justify-content:center; gap:8px; }
 #dpiList { display:grid; gap:12px; min-width:0; }
 #dpiList .card { min-width:0; display:grid; gap:12px; padding:16px 20px; }
 #dpiList h2 { overflow-wrap:anywhere; }

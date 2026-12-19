@@ -160,12 +160,36 @@ func TestPartialHostSelection(t *testing.T) {
 	}
 }
 
+func TestVoicePreference(t *testing.T) {
+	dir := t.TempDir()
+	c := newTest(t, &fakePlatform{}, dir)
+	cfg := c.Snapshot().Config
+	if !cfg.Voice {
+		t.Fatal("voice should be enabled on a fresh install")
+	}
+	cfg.Voice = false
+	if err := c.Save(1, cfg); err != nil {
+		t.Fatal(err)
+	}
+	c.Stop(false)
+	if newTest(t, &fakePlatform{}, dir).Snapshot().Config.Voice {
+		t.Fatal("explicit opt-out lost")
+	}
+	path := filepath.Join(dir, "antidpi.json")
+	const old = `{"Config":{"auto":true},"Networks":{}}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if d := newTest(t, &fakePlatform{}, dir).Snapshot(); d.Error != "" || !d.Config.Voice {
+		t.Fatal("legacy config did not inherit default")
+	}
+}
+
 func TestVoiceScopes(t *testing.T) {
 	cfg := Defaults()
-	if strings.Contains(strings.Join(arguments(cfg, nil), " "), "--filter-l7=stun") {
+	if strings.Contains(strings.Join(voiceDisabled(cfg), " "), "--filter-l7=stun") {
 		t.Fatal("unexpected voice capture")
 	}
-	cfg.Voice = true
 	args := arguments(cfg, nil)
 	if !slices.Contains(args, "--filter-applist=tg") || !slices.Contains(args, "--filter-applist=dc") || !slices.Contains(args, "--payload=discord_ip_discovery") {
 		t.Fatal("missing call setup")

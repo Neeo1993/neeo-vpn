@@ -60,7 +60,7 @@ README описывает текущую ветку. Список изменен
 
 Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Одинаковые правила объединены.
 
-«Голосовые вызовы» — отдельная экспериментальная настройка, изначально выключенная. Она обрабатывает установление голосового соединения в Discord и Telegram Desktop. В браузерах для Discord обрабатываются только отдельные сигналы. Открытие страницы не подтверждает воспроизведение видео или звук в звонке. Проверьте их отдельно.
+В режиме AntiDPI настройка «Голосовые вызовы» по умолчанию включена. Она помогает установить голосовое соединение в Discord и Telegram Desktop. Если вы уже отключили эту настройку, обновление оставит её выключенной. В браузерах для Discord обрабатываются только отдельные сигналы. Открытие страницы не подтверждает воспроизведение видео или звук в звонке. Проверьте их отдельно.
 
 Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
 
@@ -185,7 +185,7 @@ Open Strategies to run a full check and see measurements by service. For manual 
 
 Including the untreated control, there are 58 TCP and 14 QUIC options. These include 45 TLS and 13 QUIC profiles from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0), with duplicates merged.
 
-Voice calls is a separate experimental option, off by default. It handles call setup for Discord and Telegram Desktop. Browser support covers only specific Discord signals. Loading the site cannot verify video playback or audio in calls. Check those separately.
+The Voice calls option is on by default in AntiDPI mode. It handles call setup for Discord and Telegram Desktop. Upgrades keep your saved setting. Browser support covers only specific Discord signals. Loading the site cannot verify video playback or audio in calls. Check those separately.
 
 VPN assistance is also on by default. It applies only to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. VPN mode does not start winws2. You can turn off either feature independently in Settings.
 

@@ -311,6 +311,7 @@ func TestFlowScopeAndSize(t *testing.T) {
 	if len(tcp) != 58 || len(udp) != 14 {
 		t.Fatal("probe counts", len(tcp), len(udp))
 	}
+	cfg.Managed = false
 	cfg.Services = nil
 	for i := 0; i < 32; i++ {
 		id := fmt.Sprintf("s%d", i)
@@ -323,7 +324,14 @@ func TestFlowScopeAndSize(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []Config{Defaults(), cfg} {
+	for _, tc := range []struct {
+		config Config
+		ports  string
+	}{
+		{Defaults(), "--wf-udp-out=443,19294-19344,50000-50100"},
+		{cfg, "--wf-udp-out=443"},
+	} {
+		c := tc.config
 		args := arguments(c, nil)
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, "data"), 0700); err != nil {
@@ -352,7 +360,7 @@ func TestFlowScopeAndSize(t *testing.T) {
 		if size > 32000 {
 			t.Error("exceeds Win32 command line budget")
 		}
-		if !slices.Contains(args, "--wf-udp-out=443") || !slices.Contains(args, "--payload=quic_initial") || !slices.Contains(args, "--filter-l7=quic") {
+		if !slices.Contains(args, tc.ports) || !slices.Contains(args, "--payload=quic_initial") || !slices.Contains(args, "--filter-l7=quic") {
 			t.Fatal("missing QUIC scope")
 		}
 	}
@@ -428,6 +436,7 @@ func TestFlowCatalog(t *testing.T) {
 // including profiles shared by both transports and the helper processes.
 func TestEffectiveProfiles(t *testing.T) {
 	cfg := Defaults()
+	cfg.Voice = false // Voice profiles have their own process and payload checks in TestVoiceScopes.
 	cfg.Managed = false
 	cfg.Services = cfg.Services[:2]
 	cfg.Services[0].Strategy = "flow-youtube-general"
