@@ -18,46 +18,66 @@ const (
 )
 
 // StopService stops NeeoVPNService if installed and running, waiting up to 8 seconds.
-func StopService() error {
+// It reports whether setup stopped a running service.
+func StopService() (bool, error) {
 	m, err := mgr.Connect()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer m.Disconnect()
 
 	s, err := m.OpenService(ServiceName)
 	if err != nil {
 		if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("доступ к службе: %w", err)
+		return false, fmt.Errorf("доступ к службе: %w", err)
 	}
 	defer s.Close()
 
 	st, err := s.Query()
 	if err != nil {
-		return fmt.Errorf("запрос состояния службы %s: %w", ServiceName, err)
+		return false, fmt.Errorf("запрос состояния службы %s: %w", ServiceName, err)
 	}
 	if st.State == svc.Stopped {
-		return nil
+		return false, nil
 	}
 	if _, err := s.Control(svc.Stop); err != nil {
-		return fmt.Errorf("остановка службы %s: %w", ServiceName, err)
+		return false, fmt.Errorf("остановка службы %s: %w", ServiceName, err)
 	}
 	lastState := st.State
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		st, err := s.Query()
 		if err != nil {
-			return fmt.Errorf("ожидание остановки службы %s: %w", ServiceName, err)
+			return false, fmt.Errorf("ожидание остановки службы %s: %w", ServiceName, err)
 		}
 		lastState = st.State
 		if st.State == svc.Stopped {
-			return nil
+			return true, nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return fmt.Errorf("таймаут остановки службы %s (последнее состояние: %d)", ServiceName, lastState)
+	return false, fmt.Errorf("таймаут остановки службы %s (последнее состояние: %d)", ServiceName, lastState)
+}
+
+// RestartExistingService is only used before any installed file has
+// changed. Keep the existing command line, account and service options.
+func RestartExistingService() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(ServiceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := s.Start(); err != nil && err != windows.ERROR_SERVICE_ALREADY_RUNNING {
+		return fmt.Errorf("%s: %w", ServiceName, err)
+	}
+	return nil
 }
 
 // InstallAndStartService creates or updates NeeoVPNService via native Win32 SCM APIs

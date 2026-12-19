@@ -3,16 +3,13 @@
 package main
 
 import (
-	"archive/zip"
-	"bytes"
-	"compress/gzip"
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -443,17 +440,36 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 			}
 		}
 	}
-	// 1. Stop Windows Service and any running UI client in targetDir via pure Win32 APIs (zero taskkill/sc)
-	if err := winutil.StopService(); err != nil {
-		return fmt.Errorf("остановка службы: %w", err)
+	pack, err := readAntiDPI(embeddedAntiDPI)
+	if err != nil {
+		return fmt.Errorf("AntiDPI: %w", err)
 	}
-	winutil.TerminateProcessesByPath(filepath.Join(targetDir, "neeo-vpn.exe"))
-	time.Sleep(350 * time.Millisecond)
-
 	dataDir := filepath.Join(targetDir, "data")
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
+	wasRunning, err := winutil.StopService()
+	if err != nil {
+		return fmt.Errorf("остановка службы: %w", err)
+	}
+	// The driver may still be loaded after Neeo stops. Resolve it before
+	// replacing the client or any probes, while the old service is intact.
+	totalBytes, err := pack.driver.install(targetDir)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			hint := "Windows не даёт обновить WinDivert64.sys. Закройте программы, использующие WinDivert, или перезагрузите компьютер и повторите установку."
+			if isEnglishWindowsUI() {
+				hint = "Windows blocked the WinDivert64.sys update. Close apps using WinDivert or restart Windows and retry setup."
+			}
+			err = fmt.Errorf("%s (%w)", hint, err)
+		}
+		if wasRunning {
+			err = errors.Join(err, winutil.RestartExistingService())
+		}
+		return fmt.Errorf("AntiDPI: %w", err)
+	}
+	winutil.TerminateProcessesByPath(filepath.Join(targetDir, "neeo-vpn.exe"))
+	time.Sleep(350 * time.Millisecond)
 
 	// Clean up obsolete .vbs launcher left over from v0.5.x
 	_ = os.Remove(filepath.Join(targetDir, "Launch Neeo VPN.vbs"))
@@ -462,7 +478,6 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	uninstallPath := filepath.Join(targetDir, "uninstall.exe")
 	iconPath := filepath.Join(targetDir, "neeo-vpn.ico")
 
-	var totalBytes int64
 	if n, err := writeGzipAssetRetry(embeddedAppGz, exePath); err != nil {
 		return fmt.Errorf("neeo-vpn.exe: %w", err)
 	} else {
@@ -478,7 +493,7 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	} else {
 		totalBytes += n
 	}
-	if n, err := installAntiDPI(targetDir); err != nil {
+	if n, err := pack.installFiles(targetDir); err != nil {
 		return fmt.Errorf("AntiDPI: %w", err)
 	} else {
 		totalBytes += n
@@ -541,7 +556,7 @@ func applyPostInstallPrefs(targetDir string, preferences *installPreferences) er
 	if _, _, err := readConfig(path); err != nil {
 		return err
 	}
-	if err := winutil.StopService(); err != nil {
+	if _, err := winutil.StopService(); err != nil {
 		return err
 	}
 	start := func() error { return winutil.InstallAndStartService(exe, dataDir) }
@@ -562,92 +577,6 @@ func applyPostInstallPrefs(targetDir string, preferences *installPreferences) er
 		return err
 	}
 	return winutil.SetAutoStart(exe, preferences.AutoStart)
-}
-
-func installAntiDPI(dir string) (int64, error) {
-	z, err := zip.NewReader(bytes.NewReader(embeddedAntiDPI), int64(len(embeddedAntiDPI)))
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, entry := range z.File {
-		if !filepath.IsLocal(entry.Name) || filepath.Base(entry.Name) != entry.Name {
-			return 0, os.ErrInvalid
-		}
-		r, e := entry.Open()
-		if e != nil {
-			return 0, e
-		}
-		data, e := io.ReadAll(r)
-		r.Close()
-		if e != nil {
-			return 0, e
-		}
-		dst := filepath.Join(dir, entry.Name)
-		n, e := writeGzipAssetRetry(data, dst)
-		if e != nil {
-			return 0, e
-		}
-		total += n
-		// Each probe name selects exactly one profile. Prefer NTFS hard links.
-		if entry.Name == "neeo-probe-0.exe" {
-			for i := 1; i < 58; i++ {
-				name := filepath.Join(dir, fmt.Sprintf("neeo-probe-%d.exe", i))
-				if e = os.Remove(name); e != nil && !os.IsNotExist(e) {
-					return 0, e
-				}
-				if os.Link(dst, name) != nil {
-					if _, e = writeGzipAssetRetry(data, name); e != nil {
-						return 0, e
-					}
-					total += n
-				}
-			}
-		}
-	}
-	return total, nil
-}
-
-func writeGzipAssetRetry(gzData []byte, dstPath string) (int64, error) {
-	var lastErr error
-	for attempt := 0; attempt < 6; attempt++ {
-		n, err := writeGzipAsset(gzData, dstPath)
-		if err == nil {
-			return n, nil
-		}
-		lastErr = err
-		time.Sleep(350 * time.Millisecond)
-	}
-	return 0, lastErr
-}
-
-func writeGzipAsset(gzData []byte, dstPath string) (int64, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(gzData))
-	if err != nil {
-		return 0, err
-	}
-	defer zr.Close()
-
-	tmp := dstPath + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(f, zr)
-	if err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return 0, err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return 0, err
-	}
-	if err := os.Rename(tmp, dstPath); err != nil {
-		_ = os.Remove(tmp)
-		return 0, err
-	}
-	return n, nil
 }
 
 func browseFolder(owner syscall.Handle) string {
