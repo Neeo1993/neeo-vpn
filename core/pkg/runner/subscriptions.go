@@ -10,12 +10,14 @@ import (
 	"os"
 	"strings"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/pinger"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
 )
 
 // subscriptionCatalog owns the immutable published nodes and per-source fetch order.
 type subscriptionCatalog struct {
+	dpi                                  *antidpi.Controller
 	cacheFile                            os.FileInfo
 	nodes                                []*subparser.Node
 	sourcesVersion, nodesRev, refreshSeq uint64

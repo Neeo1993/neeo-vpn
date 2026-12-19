@@ -48,6 +48,14 @@ README описывает текущую ветку. Список изменен
   - **Windows**: установщик `neeo-vpn-setup.exe` с регистрацией в системе и деинсталлятором, системный трей с цветовой индикацией статуса (зелёная / красная рамка) и быстрым подключением, автозапуск с Windows, сворачивание в трей, опциональные пресеты маршрутизации для РФ (`RU-NET`, `RU-NET allVPN`).
   - **Android**: нативное приложение `neeo-vpn-android-arm64.apk`, плитка быстрых настроек (Quick Settings Tile), постоянное уведомление в шторке с отображением режима, сервера и кнопкой подключения, автозапуск после перезагрузки и управление оптимизацией батареи.
 
+### AntiDPI для Windows · тестовая версия
+
+На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля и не скрывает ваш IP. В разделе «Стратегии» можно добавлять сервисы и домены, учитывать поддомены, выбирать цели проверки и закреплять стратегию. По умолчанию включены YouTube, Discord и Telegram Web. GitHub доступен как дополнительный профиль.
+
+Автоподбор включён по умолчанию. Во время работы AntiDPI клиент проверяет отмеченные хосты при запуске, каждый час и после смены сети. Проверяется доступность HTTPS по TCP 443. Воспроизведение видео, звонки и QUIC требуют отдельной проверки.
+
+Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
+
 ### Структура приложения
 
 1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
@@ -77,6 +85,8 @@ neeo-vpn/
 - **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
 
 ### Сторонние компоненты и благодарности
+
+- **[zapret2 v1.0.9](https://github.com/bol-van/zapret2/releases/tag/v1.0.9)** — winws2, Lua и библиотека [Cygwin](https://cygwin.com/). Пакеты в Windows перехватывает [WinDivert](https://github.com/basil00/WinDivert).
 
 Neeo VPN построен на базе открытых библиотек и проектов сообщества — спасибо их авторам и мейнтейнерам:
 
@@ -151,6 +161,14 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
   - **Windows**: `neeo-vpn-setup.exe` installer with system registration and uninstaller, system tray icon with connection status indicator (green / red border) and quick connect menu, launch on Windows startup, minimize to tray, and optional RF routing presets (`RU-NET`, `RU-NET allVPN`).
   - **Android**: native `neeo-vpn-android-arm64.apk` app, Quick Settings Tile, persistent notification showing status, mode, active server, and a connect/disconnect button, auto-start on boot, and battery optimization management.
 
+### AntiDPI for Windows · test version
+
+Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI runs without a tunnel and leaves your IP visible. Strategies lets you add services and domains, include subdomains, select test targets and pin a strategy. YouTube, Discord and Telegram Web are enabled by default. GitHub is available as an optional profile.
+
+Automatic selection is on by default. While AntiDPI is active, the client checks selected hosts on start, hourly and after a network change. Probes check HTTPS reachability over TCP 443. Video playback, calls and QUIC require separate checks.
+
+VPN assistance is also on by default. It applies only to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. VPN mode does not start winws2. You can turn off either feature independently in Settings.
+
 ### Application Structure
 
 The interface is organized into 4 main sections:
@@ -182,6 +200,8 @@ Download the latest release from [Releases](https://github.com/Neeo1993/neeo-vpn
 - **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
 
 ### Third-Party Components & Acknowledgments
+
+- **[zapret2 v1.0.9](https://github.com/bol-van/zapret2/releases/tag/v1.0.9)** provides winws2, Lua and the [Cygwin](https://cygwin.com/) runtime. [WinDivert](https://github.com/basil00/WinDivert) handles packet interception on Windows.
 
 Neeo VPN is built on top of open-source projects and community tools — many thanks to their authors and maintainers:
 

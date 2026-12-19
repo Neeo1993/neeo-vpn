@@ -23,7 +23,7 @@ type serverRow struct {
 }
 
 func (m *Manager) serveTray(w http.ResponseWriter, _ *http.Request) {
-	st := m.applied()
+	st := m.displayStatus()
 	m.mu.Lock()
 	cfg := map[string]any{
 		"theme":            m.cfg.Theme,
@@ -67,9 +67,12 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	if m.IsAndroid() {
 		platform = "android"
 	}
-	st := m.applied()
+	st := m.displayStatus()
 	update := m.GetUpdateInfo()
 	result := map[string]any{"version": AppVersion, "platform": platform, "battery_unrestricted": m.IsAndroidBatteryUnrestricted(), "update": update, "status": st}
+	if m.dpi != nil {
+		result["antidpi"] = m.dpi.State()
+	}
 	addUpdateProblem(result, update)
 	m.mu.Lock()
 	cr := m.uiSession + "-" + strconv.FormatUint(m.configRev, 10)

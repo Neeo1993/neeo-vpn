@@ -8,7 +8,7 @@ const script = new vm.Script(js);
 const collect = (src, regex) => new Set([...src.matchAll(regex)].map(m => m[1]));
 
 const ids = collect(html, /\bid="([^"]+)"/g);
-const refs = collect(js, /getElementById\(['"]([^'"]+)['"]\)/g);
+const refs = collect(js, /(?:getElementById|dpiEl)\(['"]([^'"]+)['"]\)/g);
 // pollLive iterates over a map of element IDs instead of using string literals.
 const dynamic = js.match(/const values = \{cntLogs:[^}]+}/)[0];
 for (const m of dynamic.matchAll(/(\w+):/g)) refs.add(m[1]);
@@ -71,6 +71,14 @@ script.runInContext(ctx);
 vm.runInContext(`
 (async () => {
   assert.equal(uiStarted, false, 'Android must wait for the private message port');
+  dpiData = {config:{assist:true},strategies:['direct','multisplit:pos=2'],running:true};
+  const item = dpiCard({name:'<test>',id:'safe',enabled:true,strategy:'direct',
+    resources:[{host:'example.org',suffix:true,test:true}]},0,false);
+  assert(item.includes('&lt;test&gt;') && item.includes('*.example.org'));
+  assert(item.includes('value="direct" selected') && item.includes('data-test="on"'));
+  const unsupported = dpiCard({name:'UDP',id:'node',vpn:false,supported:false},0,true);
+  assert(unsupported.includes('data-test="off"') && unsupported.includes('disabled'));
+  dpiData = null;
   api = async (path, method, payload) => {
     assert.equal(path, '/api/collapsed-groups');
     assert.equal(method, 'POST');

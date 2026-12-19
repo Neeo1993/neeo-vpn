@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
@@ -45,6 +46,9 @@ var embeddedCronetGz []byte
 
 //go:embed assets/uninstall.exe.gz
 var embeddedUninstallGz []byte
+
+//go:embed assets/antidpi.gz
+var embeddedAntiDPI []byte
 
 //go:embed assets/logo_mark.png
 var embeddedLogoMarkPNG []byte
@@ -474,6 +478,11 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	} else {
 		totalBytes += n
 	}
+	if n, err := installAntiDPI(targetDir); err != nil {
+		return fmt.Errorf("AntiDPI: %w", err)
+	} else {
+		totalBytes += n
+	}
 	if n, err := writeGzipAssetRetry(embeddedUninstallGz, uninstallPath); err != nil {
 		return fmt.Errorf("uninstall.exe: %w", err)
 	} else {
@@ -553,6 +562,50 @@ func applyPostInstallPrefs(targetDir string, preferences *installPreferences) er
 		return err
 	}
 	return winutil.SetAutoStart(exe, preferences.AutoStart)
+}
+
+func installAntiDPI(dir string) (int64, error) {
+	z, err := zip.NewReader(bytes.NewReader(embeddedAntiDPI), int64(len(embeddedAntiDPI)))
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, entry := range z.File {
+		if !filepath.IsLocal(entry.Name) || filepath.Base(entry.Name) != entry.Name {
+			return 0, os.ErrInvalid
+		}
+		r, e := entry.Open()
+		if e != nil {
+			return 0, e
+		}
+		data, e := io.ReadAll(r)
+		r.Close()
+		if e != nil {
+			return 0, e
+		}
+		dst := filepath.Join(dir, entry.Name)
+		n, e := writeGzipAssetRetry(data, dst)
+		if e != nil {
+			return 0, e
+		}
+		total += n
+		// Each probe name selects exactly one profile. Prefer NTFS hard links.
+		if entry.Name == "neeo-probe-0.exe" {
+			for i := 1; i <= 12; i++ {
+				name := filepath.Join(dir, fmt.Sprintf("neeo-probe-%d.exe", i))
+				if e = os.Remove(name); e != nil && !os.IsNotExist(e) {
+					return 0, e
+				}
+				if os.Link(dst, name) != nil {
+					if _, e = writeGzipAssetRetry(data, name); e != nil {
+						return 0, e
+					}
+					total += n
+				}
+			}
+		}
+	}
+	return total, nil
 }
 
 func writeGzipAssetRetry(gzData []byte, dstPath string) (int64, error) {

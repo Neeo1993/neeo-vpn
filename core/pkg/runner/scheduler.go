@@ -86,6 +86,7 @@ func (m *Manager) Close() {
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	m.dpi.Stop(true)
 	m.stopRecoveryLocked()
 	m.mu.Lock()
 	defer m.mu.Unlock()

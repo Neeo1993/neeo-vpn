@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jchv/go-webview2"
 	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
+	"golang.org/x/sys/windows"
 )
 
 const appVersion = "0.8.0"
@@ -30,18 +32,18 @@ const appVersion = "0.8.0"
 var embeddedLogoMarkPNG []byte
 
 var (
-	kernel32             = syscall.NewLazyDLL("kernel32.dll")
-	user32               = syscall.NewLazyDLL("user32.dll")
-	shell32              = syscall.NewLazyDLL("shell32.dll")
-	ole32                = syscall.NewLazyDLL("ole32.dll")
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	ole32                        = syscall.NewLazyDLL("ole32.dll")
 	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
 	procGetUserDefaultUILanguage = kernel32.NewProc("GetUserDefaultUILanguage")
 	procLoadImageW               = user32.NewProc("LoadImageW")
-	procSendMessageW     = user32.NewProc("SendMessageW")
-	procMessageBoxW      = user32.NewProc("MessageBoxW")
-	procSHChangeNotify   = shell32.NewProc("SHChangeNotify")
-	procCoInitializeEx   = ole32.NewProc("CoInitializeEx")
-	procCoUninitialize   = ole32.NewProc("CoUninitialize")
+	procSendMessageW             = user32.NewProc("SendMessageW")
+	procMessageBoxW              = user32.NewProc("MessageBoxW")
+	procSHChangeNotify           = shell32.NewProc("SHChangeNotify")
+	procCoInitializeEx           = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize           = ole32.NewProc("CoUninitialize")
 )
 
 const (
@@ -282,10 +284,25 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 		"neeo-vpn.ico",
 		"Launch Neeo VPN.vbs",
 		"README.txt",
+		"winws2.exe",
+		"WinDivert.dll",
+		"WinDivert64.sys",
+		"cygwin1.dll",
+		"zapret-lib.lua",
+		"zapret-antidpi.lua",
+		"zapret-license.txt",
+	}
+	for i := 0; i <= 12; i++ {
+		appFiles = append(appFiles, fmt.Sprintf("neeo-probe-%d.exe", i))
 	}
 	for _, f := range appFiles {
 		p := filepath.Join(installDir, f)
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			if f == "WinDivert64.sys" && errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+				// The kernel may still be unloading the driver. Do not remove a shared service.
+				winutil.ScheduleDeleteOnReboot(p)
+				continue
+			}
 			return fmt.Errorf("не удалось удалить %s: %w", f, err)
 		}
 	}

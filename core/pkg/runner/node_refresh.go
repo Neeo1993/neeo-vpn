@@ -284,7 +284,13 @@ func (m *subscriptionCatalog) fetchSubscriptions(ctx context.Context, urls []str
 			continue
 		}
 		req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
-		resp, err := client.Do(req)
+		download := client
+		if m.httpClient == nil && m.dpi != nil {
+			if assisted := m.dpi.Download(srcID, subURL); assisted != nil {
+				download = access.client(assisted)
+			}
+		}
+		resp, err := download.Do(req)
 		if err != nil {
 			err = safeDownloadError(err)
 			var consent *sourceConsent

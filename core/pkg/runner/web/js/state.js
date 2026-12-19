@@ -20,6 +20,7 @@ async function readState(fillInputs, force) {
   }
   appState = Object.assign({}, prior, next, {problem: next.problem, update_problem: next.update_problem});
   if (!fillInputs && inputsLoaded && !next.config && !('nodes' in next) &&
+      JSON.stringify(prior.antidpi) === JSON.stringify(next.antidpi) &&
       JSON.stringify(prior.status) === JSON.stringify(next.status) &&
       JSON.stringify(prior.update) === JSON.stringify(next.update) &&
       JSON.stringify(prior.warnings) === JSON.stringify(next.warnings) &&
@@ -41,6 +42,7 @@ async function readState(fillInputs, force) {
   }
   renderUpdateUI(appState.update || {}, next.update_problem);
   updateStatusUI(st, cfg, nodes, conf);
+  if (appState.antidpi) dpiSync(next);
   if (appState.geo_migration_080_prompt && !geoMigrationShown) {
     geoMigrationShown = true;
     openGeoMigrationModal();

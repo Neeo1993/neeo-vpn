@@ -50,7 +50,8 @@ function updateStatusUI(st, cfg, nodes) {
   document.getElementById('heroNode').textContent = nodeName;
   document.getElementById('sideNode').textContent = nodeName;
   document.getElementById('sideStatus').title = sideState.textContent + ' · ' + nodeName;
-  const mode = ((isOn && st.routing_mode) || cfg.routing_mode || 'config').toLowerCase();
+  const local = appState?.antidpi?.local;
+  const mode = ((!local && isOn && st.routing_mode) || cfg.routing_mode || 'config').toLowerCase();
   const routing = document.getElementById('routingMode');
   routing.value = mode;
   routing.disabled = busyConnecting;
@@ -87,6 +88,7 @@ function updateStatusUI(st, cfg, nodes) {
   const profileName = (isOn && st.active_conf_name) || activeProf?.name;
   const edit = document.getElementById('homeEditConfLink');
   edit.hidden = mode !== 'config' || empty;
+  if (appState?.antidpi) dpiHome(local, isOn, btn, lbl);
   edit.textContent = profileName ? t('status.rulesPrefix', { name: profileName }) : t('status.chooseRuleSet');
 }
 

@@ -1,0 +1,548 @@
+package antidpi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Score struct {
+	Strategy string `json:"strategy"`
+	OK       int    `json:"ok"`
+	Total    int    `json:"total"`
+	MS       int64  `json:"ms"`
+}
+type Result struct {
+	Choice string    `json:"choice"`
+	At     time.Time `json:"at"`
+	Scores []Score   `json:"scores"`
+}
+type State struct {
+	Generation uint64    `json:"-"`
+	Local      bool      `json:"local"`
+	Running    bool      `json:"running"`
+	Since      time.Time `json:"since"`
+	Revision   uint64    `json:"revision"`
+	Version    uint64    `json:"version"`
+	Testing    string    `json:"testing"`
+	Done       int       `json:"done"`
+	Total      int       `json:"total"`
+	Error      string    `json:"error"`
+}
+type stored struct {
+	Config   Config
+	Networks map[string]map[string]Result
+}
+type Snapshot struct {
+	State
+	Config     Config            `json:"config"`
+	Results    map[string]Result `json:"results"`
+	Strategies []string          `json:"strategies"`
+	Defaults   []Service         `json:"defaults"`
+}
+type process interface {
+	Close()
+	Done() <-chan struct{}
+}
+type platform interface {
+	launch([]string) (process, error)
+	probe(context.Context, int, string) (time.Duration, bool)
+	network() string
+}
+
+type Controller struct {
+	mu sync.Mutex
+	platform
+	path         string
+	data         stored
+	state        State
+	net          string
+	proc         process
+	cancel       context.CancelFunc
+	epoch        uint64
+	closed       bool
+	next         time.Time
+	rotation     int
+	firstService int
+}
+
+func open(ctx context.Context, dir string, p platform) *Controller {
+	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
+	b, err := os.ReadFile(c.path)
+	if err == nil {
+		d := stored{Config: Defaults()}
+		if json.Unmarshal(b, &d) != nil || d.Config.Validate() != nil || d.Networks == nil || len(d.Networks) > 8 {
+			c.state.Error = "corrupt"
+		} else {
+			for key, rs := range d.Networks {
+				for id, r := range rs {
+					valid := slices.Contains(Strategies(), r.Choice)
+					if strings.HasPrefix(id, "tls:") {
+						valid = r.Choice == "record" || r.Choice == "packet" || r.Choice == "direct"
+					}
+					if !valid {
+						delete(d.Networks[key], id)
+					}
+				}
+			}
+			c.data = d
+		}
+	} else if !os.IsNotExist(err) {
+		c.state.Error = "corrupt"
+	}
+	c.state.Local = c.data.Config.Local
+	go c.watch(ctx)
+	return c
+}
+
+func (c *Controller) State() State {
+	if c == nil {
+		return State{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+func (c *Controller) Snapshot() Snapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), Defaults().Services}
+}
+func (c *Controller) Assist(vpn bool, id string) string {
+	if c == nil {
+		return "direct"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.data.Config.Assist || c.state.Error == "corrupt" {
+		return "direct"
+	}
+	m := c.data.Config.Sources
+	if vpn {
+		m = c.data.Config.VPN
+	}
+	if v := m[id]; v != "" {
+		return v
+	}
+	if v := c.data.Networks[c.net]["tls:"+id].Choice; v != "" {
+		return v
+	}
+	return "record"
+}
+func (c *Controller) persist(d stored) error {
+	b, e := json.Marshal(d)
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(c.path), ".dpi-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	_, e = f.Write(b)
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	return os.Rename(f.Name(), c.path)
+}
+func (c *Controller) stopProcess() {
+	if c.proc != nil {
+		c.proc.Close()
+		c.proc = nil
+	}
+	c.state.Running = false
+	c.state.Since = time.Time{}
+}
+func (c *Controller) launch(args []string) error {
+	p, e := c.platform.launch(args)
+	if e != nil {
+		return errors.New("driver")
+	}
+	c.proc = p
+	c.state.Running = true
+	c.state.Since = time.Now()
+	go func() {
+		<-p.Done()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.proc == p {
+			c.cancelTest()
+			c.stopProcess()
+			c.state.Error = "driver"
+			c.state.Version++
+		}
+	}()
+	return nil
+}
+func (c *Controller) commit(d stored, network string) error {
+	old := arguments(c.data.Config, c.data.Networks[c.net])
+	next := arguments(d.Config, d.Networks[network])
+	replace := c.proc != nil && !slices.Equal(old, next)
+	var e error
+	if replace {
+		c.stopProcess()
+		e = c.launch(next)
+	}
+	if e == nil && c.persist(d) != nil {
+		e = errors.New("write")
+	}
+	c.state.Version++
+	if e != nil {
+		c.state.Error = e.Error()
+		if replace {
+			c.stopProcess()
+			if c.launch(old) != nil {
+				c.state.Error = "rollback"
+			}
+		}
+		return e
+	}
+	c.state.Error = ""
+	c.data = d
+	c.net = network
+	c.state.Local = d.Config.Local
+	return nil
+}
+func (c *Controller) Save(rev uint64, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || rev != c.state.Revision || c.state.Running && !cfg.Local {
+		return errors.New("stale")
+	}
+	c.cancelTest()
+	networks := maps.Clone(c.data.Networks)
+	for n, rs := range networks {
+		next := map[string]Result{}
+		for id, r := range rs {
+			if strings.HasPrefix(id, "tls:") {
+				next[id] = r
+			}
+		}
+		for _, s := range cfg.Services {
+			for _, old := range c.data.Config.Services {
+				if old.ID == s.ID && reflect.DeepEqual(old.Resources, s.Resources) {
+					if r, ok := rs[s.ID]; ok {
+						next[s.ID] = r
+					}
+				}
+			}
+		}
+		networks[n] = next
+	}
+	if e := c.commit(stored{cfg, networks}, c.net); e != nil {
+		return e
+	}
+	c.state.Revision++
+	c.state.Generation++
+	if cfg.Auto && c.state.Running {
+		c.startTest("", false)
+	}
+	return nil
+}
+func (c *Controller) Start() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.state.Local || c.closed {
+		return errors.New("inactive")
+	}
+	if c.proc != nil {
+		return nil
+	}
+	c.net = c.network()
+	c.state.Version++
+	if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
+		c.state.Error = "driver"
+		return e
+	}
+	c.state.Error = ""
+	c.next = time.Now().Add(time.Hour)
+	if c.data.Config.Auto {
+		c.startTest("", false)
+	}
+	return nil
+}
+func (c *Controller) Stop(close bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = c.closed || close
+	c.cancelTest()
+	c.stopProcess()
+	c.state.Version++
+}
+func (c *Controller) watch(ctx context.Context) {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	var pending string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		key := c.network()
+		c.mu.Lock()
+		if key != c.net && key != "" && key == pending && !c.state.Running {
+			c.cancelTest()
+			c.net = key
+			c.state.Generation++
+			c.state.Version++
+		}
+		if c.state.Running {
+			if key != c.net {
+				c.cancelTest()
+				if key != "" && key == pending {
+					if c.commit(c.data, key) == nil && c.data.Config.Auto {
+						c.startTest("", false)
+						if c.next.IsZero() {
+							c.next = time.Now().Add(time.Hour)
+						}
+					}
+				}
+			} else if c.data.Config.Auto && key != "" && time.Now().After(c.next) && c.cancel == nil {
+				c.startTest("", false)
+				c.next = time.Now().Add(time.Hour)
+			}
+		}
+		pending = key
+		c.mu.Unlock()
+	}
+}
+
+func (c *Controller) cancelTest() {
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+		c.epoch++
+		c.state.Testing = ""
+		c.state.Version++
+	}
+}
+func (c *Controller) Test(id string, stop bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if stop {
+		c.cancelTest()
+		return nil
+	}
+	if !c.state.Running {
+		return errors.New("inactive")
+	}
+	return c.startTest(id, true)
+}
+func (c *Controller) startTest(id string, manual bool) error {
+	var targets []testSet
+	count := 0
+	for _, s := range c.data.Config.Services {
+		if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
+			continue
+		}
+		n := 0
+		for _, r := range s.Resources {
+			if r.Test {
+				n++
+			}
+		}
+		if n > 0 {
+			candidates := c.candidates(s, manual)
+			targets = append(targets, testSet{s, candidates})
+			count += n * len(candidates)
+		}
+	}
+	if count == 0 {
+		return errors.New("empty")
+	}
+	c.cancelTest()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.epoch++
+	c.state.Version++
+	if !manual {
+		// A slow first service must not starve the rest on every timed run.
+		start := c.firstService % len(targets)
+		targets = append(targets[start:], targets[:start]...)
+		c.firstService = (start + 1) % len(targets)
+	}
+	c.state.Testing = targets[0].ID
+	c.state.Done = 0
+	c.state.Total = count * 2
+	if !manual {
+		c.rotation = (c.rotation + 4) % 12
+	}
+	go c.run(ctx, c.epoch, targets, manual)
+	return nil
+}
+
+// A candidate must preserve every working resource. Require two successful
+// rounds and a material latency gain before replacing another complete result.
+func winner(scores []Score, prior string) string {
+	if prior == "" {
+		prior = Strategies()[1]
+	}
+	var best, current *Score
+	for i := range scores {
+		s := &scores[i]
+		if s.OK != s.Total || s.Total == 0 {
+			continue
+		}
+		if s.Strategy == prior {
+			current = s
+		}
+		if best == nil || s.MS < best.MS {
+			best = s
+		}
+	}
+	if best == nil || current != nil && best.MS*100 >= current.MS*80 {
+		return prior
+	}
+	return best.Strategy
+}
+
+type testSet struct {
+	Service
+	indexes []int
+}
+
+// Always include the baseline and the previous winner. Rotate the rest of
+// the quick sample, leaving the full matrix available on manual request.
+func (c *Controller) candidates(s Service, manual bool) []int {
+	all := Strategies()
+	if manual {
+		indexes := make([]int, len(all))
+		for i := range indexes {
+			indexes[i] = i
+		}
+		return indexes
+	}
+	indexes := []int{0}
+	current := slices.Index(all, c.data.Networks[c.net][s.ID].Choice)
+	if current < 0 {
+		current = 1
+	}
+	if current > 0 {
+		indexes = append(indexes, current)
+	}
+	for i := 0; len(indexes) < 6; i++ {
+		index := 1 + (c.rotation+i)%(len(all)-1)
+		if index != current {
+			indexes = append(indexes, index)
+		}
+	}
+	return indexes
+}
+
+func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
+	if !manual {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+	}
+	results := map[string]Result{}
+	defer c.finish(epoch, results)
+	strategies := Strategies()
+	for _, s := range targets {
+		scores := make([]Score, len(s.indexes))
+		for round := 0; round < 2; round++ {
+			for off := 0; off < len(s.indexes); off += 3 {
+				var wg sync.WaitGroup
+				// Each worker owns a different score. Run at most three child processes.
+				for j := off; j < min(off+3, len(s.indexes)); j++ {
+					wg.Go(func() {
+						i := s.indexes[j]
+						v := &scores[j]
+						v.Strategy = strategies[i]
+						for _, r := range s.Resources {
+							if !r.Test {
+								continue
+							}
+							if ctx.Err() != nil {
+								return
+							}
+							d, ok := c.probe(ctx, i, r.Host)
+							if ok {
+								v.OK++
+								v.MS += d.Milliseconds()
+							}
+							v.Total++
+							c.mu.Lock()
+							if epoch != c.epoch {
+								c.mu.Unlock()
+								return
+							}
+							c.state.Testing = s.ID
+							c.state.Done++
+							c.state.Version++
+							c.mu.Unlock()
+						}
+					})
+				}
+				wg.Wait()
+				if ctx.Err() != nil {
+					return
+				}
+			}
+		}
+		for i := range scores {
+			if scores[i].OK > 0 {
+				scores[i].MS /= int64(scores[i].OK)
+			}
+		}
+		results[s.ID] = Result{At: time.Now(), Scores: scores}
+	}
+}
+
+func (c *Controller) finish(epoch uint64, results map[string]Result) {
+	key := c.network()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch != epoch {
+		return
+	}
+	c.cancelTest()
+	if len(results) == 0 {
+		return
+	}
+	if key == "" || key != c.net {
+		c.state.Error = "network"
+		return
+	}
+	networks := maps.Clone(c.data.Networks)
+	if _, ok := networks[key]; !ok && len(networks) >= 8 {
+		for k := range networks {
+			delete(networks, k)
+			break
+		}
+	}
+	next := maps.Clone(networks[key])
+	if next == nil {
+		next = map[string]Result{}
+	}
+	for id, r := range results {
+		prior := next[id].Choice
+		if strings.HasPrefix(id, "tls:") && prior == "" {
+			prior = "record"
+		}
+		r.Choice = winner(r.Scores, prior)
+		next[id] = r
+	}
+	networks[key] = next
+	_ = c.commit(stored{c.data.Config, networks}, key)
+}

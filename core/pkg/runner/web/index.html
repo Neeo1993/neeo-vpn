@@ -61,6 +61,10 @@
         <span data-i18n="nav.rules">Правила</span>
         <span class="nav-count" id="cntConf">0</span>
       </button>
+      <button class="nav-item" id="dpiNav" hidden data-nav="strategies" title="Стратегии" aria-label="Стратегии" data-i18n-title-aria="dpi.title" onclick="go('strategies')">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
+        <span data-i18n="dpi.title">Стратегии</span>
+      </button>
       <button class="nav-item" data-nav="logs" title="Логи" aria-label="Логи" data-i18n-title-aria="nav.logs" onclick="go('logs')">
         <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span data-i18n="nav.logs">Логи</span>
@@ -126,6 +130,13 @@
         </div>
         <div id="warnBanner" class="banner warn"></div>
 
+        <div class="dpi-line" hidden id="dpiModes">
+          <div class="dpi-tabs">
+            <button id="dpiVPN" onclick="dpiMode(false)">VPN</button>
+            <button id="dpiLocal" onclick="dpiMode(true)">AntiDPI</button>
+          </div>
+          <span class="card-hint" id="dpiModeHint"></span>
+        </div>
         <div class="connection-card">
           <div class="conn-panel">
             <div class="conn-left">
@@ -150,6 +161,10 @@
           </div>
         </div>
 
+        <section class="card dpi-line" id="dpiSummary" hidden>
+          <div><h2 class="card-title" data-i18n="dpi.services">Сервисы</h2><div class="page-sub" id="dpiEnabled"></div></div>
+          <button class="btn sec" onclick="go('strategies')" data-i18n="dpi.title">Стратегии</button>
+        </section>
         <div class="home-controls">
           <div class="field">
             <label for="routingMode" data-i18n="home.routing">Маршрутизация</label>
@@ -397,6 +412,38 @@
     </section>
 
     <!-- VIEW 3: LOGS (UNIFIED PROXY + CONNECTIONS + DNS + CORE) -->
+    <section class="view" id="view-strategies">
+      <div class="view-inner">
+        <div class="page-head">
+          <h1 class="page-title" data-i18n="dpi.title">Стратегии</h1>
+          <button class="btn accent" id="dpiTest" onclick="dpiTest()"></button>
+        </div>
+        <div class="dpi-tabs" id="dpiTabs">
+          <button onclick="dpiTab(0)" data-i18n="dpi.services">Сервисы</button>
+          <button onclick="dpiTab(1)" data-i18n="dpi.vpn">VPN-сервер</button>
+          <button onclick="dpiTab(2)" data-i18n="dpi.sources">Подписки</button>
+        </div>
+        <div class="dpi-line"><div id="dpiHint" class="card-hint"></div>
+          <button class="btn sec" id="dpiAdd" data-i18n="dpi.add" onclick="dpiEdit(-1)">Добавить сервис</button>
+        </div>
+        <div id="dpiProgress" role="status" hidden></div>
+        <div id="dpiList"></div>
+        <button class="link-btn" id="dpiRestore" data-i18n="dpi.restore" onclick="dpiRestore()">Восстановить стандартные сервисы</button>
+      </div>
+    </section>
+    <dialog id="dpiEditor" class="card" aria-labelledby="dpiEditorTitle">
+      <div class="card-head"><h2 class="card-title" id="dpiEditorTitle"></h2>
+      <button class="btn ghost" onclick="dpiClose()" data-i18n="common.close">Закрыть</button></div>
+      <label class="field"><span data-i18n="dpi.name">Название</span><input id="dpiName" maxlength="60" type="text"></label>
+      <p class="card-hint" data-i18n="dpi.resourceHint"></p>
+      <div id="dpiResources"></div>
+      <button class="btn sec" onclick="dpiResource()" data-i18n="dpi.domainAdd">Добавить домен</button>
+      <p role="alert" id="dpiEditError"></p>
+      <div class="dpi-line">
+        <button class="btn ghost" id="dpiRemove" onclick="dpiRemove()" data-i18n="common.delete">Удалить</button>
+        <button class="btn accent" onclick="dpiApply()" data-i18n="dpi.save">Сохранить</button>
+      </div>
+    </dialog>
     <section class="view" id="view-logs">
       <div class="view-inner" style="height:100%;">
         <div class="page-head">
@@ -444,6 +491,13 @@
       <div class="view-inner">
         <h1 class="page-title" data-i18n="settings.title">Настройки</h1>
         <div class="banner warn" id="httpSources"></div>
+        <section class="card" id="dpiSettings" hidden>
+          <h2 class="card-title">AntiDPI</h2>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.auto"></span><input class="switch" type="checkbox" id="dpiAuto" onchange="dpiChange('auto',this.checked)"></label>
+          <div class="card-hint" data-i18n="dpi.autoHint"></div>
+          <label class="setting-row"><span class="setting-label" data-i18n="dpi.assist"></span><input class="switch" type="checkbox" id="dpiAssist" onchange="dpiChange('assist',this.checked)"></label>
+          <div class="card-hint" data-i18n="dpi.assistHint"></div>
+        </section>
         <section class="card">
           <h2 class="card-title" data-i18n="settings.appCard">Приложение</h2>
           <div class="setting-row">

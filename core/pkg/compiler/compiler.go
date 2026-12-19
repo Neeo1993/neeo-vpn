@@ -47,6 +47,7 @@ var DefaultProxyDNSServers = []string{
 
 // CompileInput bundles everything needed to produce the runtime sing-box (+ optional xray-core) configs.
 type CompileInput struct {
+	ProxyTLSMode      string // Only affects the external TLS socket of a compatible proxy.
 	ActiveNode        *subparser.Node
 	ServerIPs         []string // Resolved IPs of ActiveNode.Server (excluded from TUN to prevent routing loops)
 	RoutingMode       RoutingMode
@@ -194,6 +195,16 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		proxyOutbound, err = buildSingBoxOutbound(in.ActiveNode, in.AllowInsecureTLS)
 		if err != nil {
 			return nil, fmt.Errorf("build sing-box outbound: %w", err)
+		}
+		if !in.AndroidMode && SupportsTLSAssist(in.ActiveNode) {
+			if t, ok := proxyOutbound["tls"].(map[string]any); ok {
+				switch in.ProxyTLSMode {
+				case "record":
+					t["record_fragment"] = true
+				case "packet":
+					t["fragment"] = true
+				}
+			}
 		}
 	}
 
@@ -1025,6 +1036,26 @@ func buildSingBoxOutbound(n *subparser.Node, allowInsecureGlobal bool) (map[stri
 	default:
 		return nil, fmt.Errorf("unsupported sing-box outbound protocol: %s", n.Protocol)
 	}
+}
+
+func SupportsTLSAssist(n *subparser.Node) bool {
+	if n == nil || n.RequiresXray || (!n.TLS.Enabled && n.Protocol != subparser.ProtocolTrojan) || strings.EqualFold(n.TLS.Security, "reality") || n.TLS.PublicKey != "" || n.TLS.ECHConfigList != "" {
+		return false
+	}
+	if n.Protocol != subparser.ProtocolVLESS && n.Protocol != subparser.ProtocolTrojan && n.Protocol != subparser.ProtocolVMess {
+		return false
+	}
+	h := n.TLS.ServerName
+	if h == "" {
+		h = n.Server
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+	if !strings.Contains(h, ".") || strings.Contains(h, "..") || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") {
+		return false
+	}
+	return true
 }
 
 func buildSingBoxTLS(t subparser.TLSConfig, fallbackServer string, allowUTLS bool, allowInsecureGlobal bool) map[string]any {

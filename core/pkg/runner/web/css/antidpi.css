@@ -1,0 +1,49 @@
+#dpiNav[hidden], #dpiSettings[hidden], #dpiModes[hidden], #dpiSummary[hidden],
+#view-strategies [hidden], #dpiEditor [hidden], .dpi-local .home-controls,
+.dpi-local .server-section, .dpi-local #addSourceBtn, .dpi-local #homeEditConfLink,
+.dpi-local #trafficStats { display:none !important; }
+.dpi-line, .dpi-actions, .dpi-host {
+  display:flex; flex-wrap:wrap; gap:12px; align-items:center;
+}
+.dpi-line { justify-content:space-between; }
+.dpi-tabs {
+  display:flex; align-self:flex-start; border-radius:12px; gap:4px;
+  padding:4px; background:var(--hover); border:1px solid var(--border);
+}
+.dpi-tabs button {
+  background:transparent; color:var(--text-2); border:1px solid transparent;
+  cursor:pointer; padding:8px 16px; border-radius:8px; font-size:13px; font-weight:500;
+}
+.dpi-tabs button[aria-pressed=true] {
+  background:var(--surface); color:var(--accent-ink); border-color:var(--border); box-shadow:var(--shadow-sm);
+}
+.dpi-tabs button:disabled { cursor:default; }
+#dpiList { display:grid; gap:12px; min-width:0; }
+#dpiList .card { min-width:0; display:grid; gap:12px; padding:16px 20px; }
+#dpiList h2 { overflow-wrap:anywhere; }
+#dpiList .card-hint, #dpiEditor .card-hint, #dpiHint, #dpiSettings .card-hint {
+  line-height:1.55; overflow-wrap:anywhere;
+}
+#dpiHint { flex:1 1 320px; }
+#dpiList .dpi-actions { gap:8px; }
+#dpiList select { margin-left:auto; width:auto; max-width:100%; min-width:140px; }
+#dpiProgress { color:var(--accent-ink); background:var(--accent-soft); padding:12px 16px; border-radius:8px; }
+#dpiList details { border-top:1px solid var(--border); padding-top:12px; font-size:13px; }
+#dpiList summary { cursor:pointer; color:var(--accent-ink); }
+#dpiList table { margin-top:12px; width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+#dpiList td, #dpiList th { padding:8px 0; text-align:right; font-weight:400; border-top:1px solid var(--border); }
+#dpiList td:first-child, #dpiList th:first-child { text-align:left; overflow-wrap:anywhere; }
+#dpiRestore { align-self:flex-start; }
+#dpiEditor { margin:auto; width:min(660px,94vw); max-height:90vh; color:var(--text); }
+#dpiEditor::backdrop { background:rgba(0,0,0,.4); }
+#dpiEditor .card-hint, #dpiEditError { margin:16px 0; }
+#dpiEditError, #dpiRemove, .dpi-error { color:var(--err-ink); }
+.dpi-host { margin:0 0 12px; font-size:13px; }
+.dpi-host input[type=text] { flex:1 1 176px; min-width:0; }
+.dpi-host label { display:flex; gap:4px; align-items:center; }
+@media(max-width:820px) {
+  .nav:has(#dpiNav:not([hidden])) { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .dpi-tabs button { padding:8px; }
+  #dpiList select { width:100%; margin:0; }
+  #dpiList .card { padding:16px; }
+}

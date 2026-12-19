@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/engine"
@@ -163,6 +164,14 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	if m.dpi.State().Local {
+		if err := ctx.Err(); err != nil {
+			return m.displayStatus(), err
+		}
+		err := m.dpi.Start()
+		m.notifyStatus()
+		return m.displayStatus(), err
+	}
 	if st := m.applied(); st.State == engine.StateConnected {
 		return st, nil
 	}
@@ -355,10 +364,18 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	corrupt := m.configCorrupt
 	m.mu.Unlock()
-	if corrupt || m.pending != nil {
+	if corrupt || m.pending != nil || m.dpi.State().Error == "corrupt" {
 		return false, nil
 	}
 	cfg := m.GetConfig()
+	if cfg.AutoConnect && m.dpi.State().Local {
+		if m.dpi.State().Running {
+			return false, nil
+		}
+		err := m.dpi.Start()
+		m.notifyStatus()
+		return true, err
+	}
 	if !cfg.AutoConnect || cfg.NodeSelectionRequired {
 		return false, nil
 	}
@@ -384,6 +401,7 @@ func (m *Manager) Stop() (engine.StatusSnapshot, error) {
 }
 
 func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
+	m.dpi.Stop(false)
 	m.stopRecoveryLocked()
 	m.appliedInput = compiler.CompileInput{}
 	m.stopEpoch++
@@ -422,7 +440,18 @@ func (m *Manager) baseInput(cfg UserConfig, activeNode *subparser.Node) compiler
 		sysDNS = strings.TrimSpace(hooks.GetSystemDNS())
 	}
 
+	assist := "direct"
+	if compiler.SupportsTLSAssist(activeNode) {
+		sni := activeNode.TLS.ServerName
+		if sni == "" {
+			sni = activeNode.Server
+		}
+		if _, err := antidpi.Domain(sni); err == nil {
+			assist = m.dpi.Assist(true, assistID(activeNode))
+		}
+	}
 	return compiler.CompileInput{
+		ProxyTLSMode:     assist,
 		ActiveNode:       activeNode,
 		RoutingMode:      mode,
 		Merged:           &confparser.MergedConfig{BaseName: string(mode)},

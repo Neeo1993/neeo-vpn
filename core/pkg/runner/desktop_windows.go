@@ -733,6 +733,21 @@ func isEnglishUI(lang string) bool {
 
 func formatTrayTooltip(st engine.StatusSnapshot, cfg UserConfig, busy bool) string {
 	en := isEnglishUI(cfg.Language)
+	if st.RoutingMode == "antidpi" {
+		if busy {
+			return "Neeo VPN · AntiDPI …"
+		}
+		if en {
+			if st.State == engine.StateConnected {
+				return "AntiDPI · On"
+			}
+			return "AntiDPI · Off"
+		}
+		if st.State == engine.StateConnected {
+			return "AntiDPI · Включён"
+		}
+		return "AntiDPI · Выключен"
+	}
 	node := strings.TrimSpace(st.ActiveNodeName)
 	if node == "" {
 		node = strings.TrimSpace(cfg.ActiveNodeName)
@@ -882,6 +897,10 @@ func startTrayIcon(mainHwnd syscall.Handle, backend desktopBackend, hIconOn, hIc
 						toggleLabel = "Повторить подключение"
 					}
 
+					if st.RoutingMode == "antidpi" {
+						toggleLabel = strings.Replace(toggleLabel, "VPN", "AntiDPI", 1)
+						statusLabel = formatTrayTooltip(st, cfg, busy)
+					}
 					menu, _, _ := procCreatePopupMenu.Call()
 					sStatus, _ := syscall.UTF16PtrFromString(statusLabel)
 					sToggle, _ := syscall.UTF16PtrFromString(toggleLabel)

@@ -21,6 +21,10 @@ build-service-local:
 PYTHON ?= python3
 DIST_DIR ?= $(CURDIR)/dist
 .PHONY: build-test build-release verify-release verify-dlls verify-gradle
+.PHONY: build-test-windows
+build-test-windows:
+	$(PYTHON) tools/release.py test-windows
+
 build-test:
 	$(PYTHON) tools/release.py test
 
@@ -38,13 +42,16 @@ verify-gradle:
 
 build-app-windows:
 	mkdir -p "$(DIST_DIR)" installer/windows/assets
-	cd core && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -tags "$(CORE_BUILD_TAGS)" -o "$(DIST_DIR)/neeo-vpn.exe" ./cmd/neeo-service
+	cd core && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w" -o "$(DIST_DIR)/neeo-probe.exe" ./cmd/neeo-probe
+	probe_hash=$$($(PYTHON) -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$(DIST_DIR)/neeo-probe.exe") && \
+	cd core && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi.probeHash=$$probe_hash" -tags "$(CORE_BUILD_TAGS)" -o "$(DIST_DIR)/neeo-vpn.exe" ./cmd/neeo-service
 
 build-uninstaller-windows:
 	mkdir -p "$(DIST_DIR)" installer/windows/assets
 	cd installer/windows && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags "-s -w -H=windowsgui" -o "$(DIST_DIR)/uninstall.exe" ./uninstaller
 
 build-installer-windows: verify-dlls build-app-windows build-uninstaller-windows
+	$(PYTHON) tools/antidpi.py "$(DIST_DIR)/neeo-probe.exe"
 	gzip -9 -c "$(DIST_DIR)/neeo-vpn.exe" > installer/windows/assets/neeo-vpn.exe.gz
 	gzip -9 -c "$(DIST_DIR)/uninstall.exe" > installer/windows/assets/uninstall.exe.gz
 	gzip -9 -c installer/windows/assets/wintun.dll > installer/windows/assets/wintun.dll.gz
@@ -82,7 +89,7 @@ check-windows:
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 		cp -R installer/windows/. "$$tmp/"; \
 		mkdir -p "$$tmp/assets"; \
-		touch "$$tmp/assets/neeo-vpn.exe.gz" "$$tmp/assets/wintun.dll.gz" "$$tmp/assets/libcronet.dll.gz" "$$tmp/assets/uninstall.exe.gz"; \
+		touch "$$tmp/assets/antidpi.gz" "$$tmp/assets/neeo-vpn.exe.gz" "$$tmp/assets/wintun.dll.gz" "$$tmp/assets/libcronet.dll.gz" "$$tmp/assets/uninstall.exe.gz"; \
 		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C "$$tmp" vet -mod=readonly ./... && \
 		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C "$$tmp" build -mod=readonly -o /dev/null . ./uninstaller
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core vet -mod=readonly -tags "$(CORE_BUILD_TAGS)" ./...

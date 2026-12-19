@@ -107,9 +107,10 @@ def build_android(work, release):
     return apk
 
 
-def build(release, folder, version, code):
+def build(release, folder, version, code, windows_only=False):
     verify_dlls()
-    verify_gradle()
+    if not windows_only:
+        verify_gradle()
     require(not folder.exists(), f"{folder} уже существует. Сохраните комплект или выберите другой NEEO_RELEASE_DIR.")
     keys = [Path(os.environ.get("NEEO_UPDATE_KEY", Path.home()/".config/neeo-vpn/keys/updates.pem")).resolve()]
     if os.getenv("NEEO_SECOND_UPDATE_KEY"):
@@ -138,6 +139,18 @@ def build(release, folder, version, code):
             require(packed in setup and gzip.decompress(packed) == (src/name).read_bytes(),
                     "Установщик содержит другой компонент: " + name)
         verify_dlls()
+        require(digest(work/"neeo-probe.exe").encode() in (work/"neeo-vpn.exe").read_bytes(),
+                "В приложении отсутствует контрольная сумма утилиты AntiDPI")
+        archive = ASSETS/"antidpi.gz"
+        require(archive.read_bytes() in setup, "Нет пакета AntiDPI")
+        with zipfile.ZipFile(archive) as z:
+            require(gzip.decompress(z.read("neeo-probe-0.exe")) == (work/"neeo-probe.exe").read_bytes(),
+                    "Неверная утилита проверки AntiDPI")
+        if windows_only:
+            shutil.copyfile(work/SETUP,bundle/"neeo-vpn-setup-test.exe")
+            bundle.rename(folder)
+            print(folder)
+            return
         run("make","build-android-core")
         apk = build_android(work, release)
         check_apk(apk, version, code)
@@ -163,7 +176,7 @@ if __name__ == "__main__":
                 os.environ["JAVA_HOME"] = str(jdk)
                 break
     if len(sys.argv) < 2:
-        raise SystemExit("build | verify | test | dlls | gradle")
+        raise SystemExit("build | verify | test | test-windows | dlls | gradle")
     action = sys.argv[1]
     if action == "dlls":
         verify_dlls()
@@ -171,10 +184,10 @@ if __name__ == "__main__":
         verify_gradle()
     else:
         version, code = version_info()
-        out = Path(os.getenv("NEEO_RELEASE_DIR", DIST/("test" if action=="test" else "release")/version)).resolve()
+        out = Path(os.getenv("NEEO_RELEASE_DIR", DIST/("test" if action.startswith("test") else "release")/version)).resolve()
         if action == "verify":
             check_bundle(out,version,code)
-        elif action in ("build","test"):
-            build(action=="build",out,version,code)
+        elif action in ("build","test","test-windows"):
+            build(action=="build",out,version,code,action=="test-windows")
         else:
-            raise SystemExit("build | verify | test | dlls | gradle")
+            raise SystemExit("build | verify | test | test-windows | dlls | gradle")

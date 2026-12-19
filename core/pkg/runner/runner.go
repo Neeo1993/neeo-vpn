@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/engine"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/ruleset"
 )
@@ -90,7 +91,11 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 		m.lastWarnings = append(m.lastWarnings, corruptMsg)
 		m.orch.Logs().Ingest("WARN", "service", corruptMsg)
 	}
+	m.dpi = antidpi.New(lifeCtx, dataDir)
 	m.loadNodesCache()
+	if m.dpi != nil {
+		go m.watchAssist()
+	}
 	m.mu.Lock()
 	m.syncSchedulersLocked()
 	m.mu.Unlock()
@@ -138,12 +143,12 @@ func (m *Manager) notifyStatus() {
 	cb := m.onStatusSync
 	m.mu.Unlock()
 	if cb != nil {
-		cb(m.applied(), m.GetConfig())
+		cb(m.displayStatus(), m.GetConfig())
 	}
 }
 
 func (m *Manager) Status() (engine.StatusSnapshot, []string, time.Time) {
-	st := m.applied()
+	st := m.displayStatus()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := append([]string{}, m.lastWarnings...)
