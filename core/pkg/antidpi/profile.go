@@ -19,6 +19,7 @@ import (
 )
 
 const DiscordCDN = "cdn.discordapp.com"
+const YouTubeImages = "i.ytimg.com"
 
 type Resource struct {
 	Host   string `json:"host"`
@@ -47,7 +48,7 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{Voice: true, Managed: true, Auto: true, Assist: true, VPN: map[string]string{}, Sources: map[string]string{}, Services: []Service{
-		{"youtube", "YouTube", true, "", "", []Resource{{"www.youtube.com", false, true}, {"i.ytimg.com", false, true}, {"googlevideo.com", true, false},
+		{"youtube", "YouTube", true, "", "", []Resource{{"www.youtube.com", false, true}, {YouTubeImages, false, true}, {"googlevideo.com", true, false},
 			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
 		{"discord", "Discord", true, "", "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {DiscordCDN, false, true},
 			{"discord.gg", false, false}, {"discordapp.net", true, false}, {"discordapp.com", false, false}}},

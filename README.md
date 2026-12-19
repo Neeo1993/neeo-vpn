@@ -56,6 +56,8 @@ README описывает текущую ветку. Список изменен
 
 «Управлять стратегиями автоматически» включено по умолчанию. При запуске AntiDPI, раз в час и после смены сети Neeo проверяет сервисы, сохраняет результаты по сети и применяет рабочие варианты. На HTTPS проверяются отмеченные домены, на HTTP/3 — первый отмеченный домен. Быстрый подбор длится до четырёх минут. Затем Neeo проверяет оставшиеся варианты по одному в фоне и перепроверяет действующую стратегию перед заменой. Для Discord проверяется загрузка стандартного аватара с CDN. Если HTTPS работает, а соединение по HTTP/3 не установилось за отведённое время, статус HTTP/3 будет «Не подтверждён». На общий результат диагностики влияют только активные варианты.
 
+Если выбранная стратегия работает, Neeo реже повторяет неудачные проверки на этой сети. После двух серий тайм-аутов всего каталога QUIC при рабочем HTTPS Neeo временно проверяет только прямое подключение и текущую стратегию QUIC. Ручная проверка охватывает весь каталог.
+
 В «Стратегиях» можно начать полную проверку и посмотреть замеры по каждому сервису. Чтобы самому выбрать вариант, отключите автоматическое управление в настройках AntiDPI. Откройте сервис, выберите HTTPS или QUIC и нажмите «Применить» в строке стратегии. «Закрепить стратегию» сохраняет выбор для всех сетей. Можно изменить ресурсы сервиса и отдельно включить периодические проверки. При обновлении установок с ручными закреплениями или отключённым автоподбором остаётся ручное управление.
 
 Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Одинаковые правила объединены.
@@ -66,7 +68,7 @@ README описывает текущую ветку. Список изменен
 
 При автоматическом выборе каждое новое подключение VPN начинается с обычного TLS. Если при установлении соединения произошёл обрыв или тайм-аут, клиент пробует доступные варианты с тем же сервером. Получив ответ, Neeo запоминает рабочий вариант для этой сети и сервера. Для подписки повторная попытка допустима только при сбое TLS до отправки HTTP-запроса. Явно закреплённая стратегия имеет приоритет.
 
-Для диагностики Windows установите соответствующую тестовую сборку, включите нужный режим и запустите приложенный `Test-Neeo.cmd`. [Описание проверок и отчёта](docs/testing.md#диагностика-windows) приведено в руководстве по тестированию.
+Для диагностики Windows установите соответствующую тестовую сборку, включите нужный режим и запустите приложенный `Test-Neeo.cmd`. В стандартном профиле YouTube приложение проверяет загрузку миниатюры, а скрипт дополнительно запрашивает первые 64 КиБ видео [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). Если прямую загрузку подтвердить нельзя, скрипт может открыть отдельное окно YouTube без звука на срок до 25 секунд. Окно использует временный профиль WebView2. Его можно закрыть, чтобы пропустить воспроизведение. Успешная проба не гарантирует плавного воспроизведения. [Описание проверок и отчёта](docs/testing.md#диагностика-windows) приведено в руководстве по тестированию.
 
 ### Структура приложения
 
@@ -181,6 +183,8 @@ Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI works 
 
 Manage strategies automatically is on by default. When AntiDPI starts, every hour and after a network change, Neeo checks services, saves results per network and applies working options. HTTPS tests cover all marked hosts. HTTP/3 tests use the first marked host. The initial check runs for up to four minutes. Neeo then tests remaining options one at a time in the background and retests the current strategy before switching. The Discord check downloads a default avatar from the CDN. When HTTPS works and the HTTP/3 handshake times out, HTTP/3 is marked Unconfirmed. Only active options affect the overall diagnostic result.
 
+When the selected strategy works, Neeo retries repeated failures less often on that network. If all QUIC options time out twice in a row while HTTPS works, Neeo temporarily checks only the direct connection and the current QUIC strategy. Manual checks cover the full catalog.
+
 Open Strategies to run a full check and see measurements by service. For manual selection, turn off automatic management in AntiDPI settings. Open a service, choose HTTPS or QUIC and click Apply next to a strategy. Pin strategy keeps it on all networks. You can edit service resources and enable periodic checks separately. Upgrades keep manual management for installations with existing pins or automatic selection turned off.
 
 Including the untreated control, there are 58 TCP and 14 QUIC options. These include 45 TLS and 13 QUIC profiles from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0), with duplicates merged.
@@ -191,7 +195,7 @@ VPN assistance is also on by default. It applies only to the outer TLS connectio
 
 In automatic mode, each new VPN session starts with standard TLS. If connection setup is reset or times out, the client tries available alternatives with the same server. Once it receives a response, Neeo remembers the working option for that network and server. A subscription download can retry only after a TLS failure before the HTTP request is sent. A manually pinned strategy takes priority.
 
-For Windows diagnostics, install the matching test build, activate the mode you want to check and run the supplied `Test-Neeo.cmd`. The [testing guide](docs/testing.md#диагностика-windows) describes the checks and the report.
+For Windows diagnostics, install the matching test build, activate the mode you want to check and run the supplied `Test-Neeo.cmd`. In the default YouTube profile, the app checks a thumbnail, and the script also requests the first 64 KiB of [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). If the direct download cannot be confirmed, the script may open a separate muted YouTube window for up to 25 seconds. The window uses a temporary WebView2 profile. Close it to skip playback. A successful probe does not guarantee smooth playback. The [testing guide](docs/testing.md#диагностика-windows) describes the checks and the report.
 
 ### Application Structure
 

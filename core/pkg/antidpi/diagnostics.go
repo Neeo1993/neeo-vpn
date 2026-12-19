@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const DiagnosticSchema = 2
+const DiagnosticSchema = 3
 
 // Report contains only allowlisted counters and categories. It is the entire
 // service response consumed by the offline Windows diagnostic tool.
@@ -33,6 +33,7 @@ type Report struct {
 	Sources         int              `json:"sources"`
 	VerifiedSources int              `json:"verified_sources"`
 	Matrix          []Measurement    `json:"matrix,omitempty"`
+	Retest          []RetestPlan     `json:"retest,omitempty"`
 	Testing         bool             `json:"testing,omitempty"`
 	Background      bool             `json:"background,omitempty"`
 	Active          *CheckCounts     `json:"active,omitempty"`
@@ -74,21 +75,43 @@ type Measurement struct {
 	Failure   string `json:"failure,omitempty"`
 }
 
+// Forecast based on the saved snapshot. A failed active recheck may
+// immediately expand this set. Manual checks always use the full catalog.
+type RetestPlan struct {
+	Target    int    `json:"target"`
+	Transport string `json:"transport"`
+	Deferred  int    `json:"deferred"`
+	ShortQUIC bool   `json:"short_quic,omitempty"`
+}
+
 func category(v string) string {
 	switch v {
-	case "", "tcp", "quic", "tls", "http", "content", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
+	case "tls_header", "tls_truncated", "tls_eof", "tls_bad_record", "tls_handshake", "tls_version", "tls_alpn", "tls_name", "tls_message", "tls_peer_alert", "tls_local_alert", "tls_unknown":
+		return v
+	case "player", "media", "no_stream", "video_content", "", "tcp", "quic", "tls", "http", "content", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
 		return v
 	default:
 		return "other"
 	}
 }
 func (r *Report) measurements(targets []Service, results map[string]Result) {
+	now := time.Now()
 	for i, original := range targets {
 		for _, quic := range []bool{false, true} {
 			s := transportService(original, quic)
 			catalog := catalog(quic)
 			if !s.Enabled {
 				continue
+			}
+			if r.Automatic && s.Strategy == "" && slices.ContainsFunc(s.Resources, func(v Resource) bool { return v.Test }) {
+				order := make([]int, len(catalog))
+				for k := range order {
+					order[k] = k
+				}
+				left := autoCandidates(s, order, results, now)
+				if len(left) != len(order) {
+					r.Retest = append(r.Retest, RetestPlan{Target: i + 1, Transport: transportName(quic), Deferred: len(order) - len(left), ShortQUIC: quietQUIC(s.ID, results, now)})
+				}
 			}
 			scores := results[s.ID].Scores
 			for _, v := range scores[:min(len(scores), len(catalog))] {
@@ -113,6 +136,8 @@ func transportName(quic bool) string {
 }
 
 type Check struct {
+	Video       bool   `json:"video,omitempty"`
+	Thumbnail   bool   `json:"thumbnail,omitempty"`
 	Avatar      bool   `json:"avatar,omitempty"`
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
 	Selected    bool   `json:"selected,omitempty"`
@@ -182,8 +207,23 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 				}
 				index := slices.Index(catalog(quic), mode)
 				pinned := s.Strategy != ""
-				if !quic && index >= 0 && r.Host != DiscordCDN && testsAvatar(original) {
-					assets = append(assets, task{DiscordCDN, Check{Target: i + 1, Transport: "tcp", Variant: index, Selected: true, Pinned: pinned, Avatar: true}})
+				if !quic && index >= 0 {
+					base := Check{Target: i + 1, Transport: "tcp", Variant: index, Selected: true, Pinned: pinned}
+					if r.Host != DiscordCDN && testsHost(original, DiscordCDN) {
+						check := base
+						check.Avatar = true
+						assets = append(assets, task{DiscordCDN, check})
+					}
+					if r.Host != YouTubeImages && testsHost(original, YouTubeImages) {
+						check := base
+						check.Thumbnail = true
+						assets = append(assets, task{YouTubeImages, check})
+					}
+					if testsHost(original, "www.youtube.com") && slices.ContainsFunc(original.Resources, func(v Resource) bool { return v.Host == "googlevideo.com" && v.Suffix }) {
+						check := base
+						check.Video = true
+						assets = append(assets, task{check: check})
+					}
 				}
 				jobs = append(jobs, task{r.Host, Check{Transport: transportName(quic), Target: i + 1, Selected: index == 0, Pinned: pinned}})
 				if index > 0 {
@@ -198,7 +238,7 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 		}
 	}
 	report.Outcome = "no_targets"
-	// At most five batches of six seconds within the 35-second budget.
+	// Five batches including one longer video probe (4*6+9 seconds).
 	sampled := len(jobs) > 12 || len(assets) > 3
 	jobs = append(jobs[:min(12, len(jobs))], assets[:min(3, len(assets))]...)
 	for batch := range slices.Chunk(jobs, 3) {
@@ -207,8 +247,13 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 			wg.Go(func() {
 				j := &batch[i]
 				v := &j.check
-				p := c.probe(ctx, v.Variant, j.host, v.Transport == "quic")
-				v.OK, v.MS, v.HTTP, v.Stage, v.Failure = p.OK, p.MS, p.HTTP, p.Stage, p.Failure
+				var p Probe
+				if v.Video {
+					p = c.video(ctx, v.Variant)
+				} else {
+					p = c.probe(ctx, v.Variant, j.host, v.Transport == "quic")
+				}
+				v.OK, v.MS, v.HTTP, v.Stage, v.Failure = p.OK, p.MS, p.HTTP, category(p.Stage), category(p.Failure)
 			})
 		}
 		wg.Wait()
@@ -230,12 +275,12 @@ type CheckCounts struct {
 }
 
 // Direct is active when selected. A comparison cannot rescue or downgrade
-// the active result. Only a missing HTTP/3 handshake is optional.
+// the active result. Missing player links cannot establish media reachability.
 func (r *Report) summarize(sampled bool) {
 	r.Active, r.Controls = new(CheckCounts), new(CheckCounts)
 	https := map[int]bool{}
 	for _, v := range r.Checks {
-		if v.Selected && !v.Avatar && v.Transport == "tcp" && v.OK {
+		if v.Selected && !v.Avatar && !v.Video && !v.Thumbnail && v.Transport == "tcp" && v.OK {
 			https[v.Target] = true
 		}
 	}
@@ -248,6 +293,9 @@ func (r *Report) summarize(sampled bool) {
 		switch {
 		case v.OK:
 			counts.OK++
+		case v.Video && (v.Failure == "no_stream" || v.HTTP == 403 || v.HTTP == 410 || (v.HTTP >= 300 && v.HTTP < 400)):
+			v.Unconfirmed = true
+			counts.Unconfirmed++
 		case v.Selected && https[v.Target] && v.Transport == "quic" && v.Stage == "quic" && v.Failure == "timeout":
 			v.Unconfirmed = true
 			counts.Unconfirmed++

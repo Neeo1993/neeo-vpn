@@ -168,16 +168,24 @@ func (n native) launch(args []string) (process, error) {
 }
 
 func (n native) probe(ctx context.Context, i int, h string, quic bool) Probe {
-	start := time.Now()
-	failed := func(reason string) Probe { return Probe{Failure: reason, MS: max(1, time.Since(start).Milliseconds())} }
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	if !n.verify(probeName(i), probeHash) {
-		return failed("helper")
-	}
 	var args []string
 	if quic {
 		args = []string{"--http3"}
+	}
+	return n.runProbe(ctx, i, h, 6*time.Second, args...)
+}
+
+func (n native) video(ctx context.Context, i int) Probe {
+	return n.runProbe(ctx, i, "", 9*time.Second, "--youtube-media")
+}
+
+func (n native) runProbe(ctx context.Context, i int, h string, timeout time.Duration, args ...string) Probe {
+	start := time.Now()
+	failed := func(reason string) Probe { return Probe{Failure: reason, MS: max(1, time.Since(start).Milliseconds())} }
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if !n.verify(probeName(i), probeHash) {
+		return failed("helper")
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(string(n), probeName(i)), args...)
 	cmd.Dir = string(n)

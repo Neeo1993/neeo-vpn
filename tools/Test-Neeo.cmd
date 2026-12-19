@@ -2,11 +2,16 @@
 setlocal
 title Neeo VPN - Windows diagnostics
 pushd "%~dp0" || exit /b 1
-echo Checking the installed Neeo client. Allow up to 45 seconds.
+echo Checking the installed Neeo client. Allow up to 75 seconds.
 echo No settings will be changed. No report will be uploaded.
 echo VPN checks use Google and, if needed, Microsoft via the active VPN.
 echo AntiDPI checks use TCP and HTTP/3 on the first marked domain of each enabled service.
 echo If marked for testing, the Discord CDN is checked with a public avatar.
+echo YouTube checks may fetch a thumbnail and 64 KiB from a public test video.
+echo A missing stream link is unconfirmed. Images do not prove video playback.
+echo If needed, a temporary muted YouTube player will open for up to 25 seconds.
+echo Keep AntiDPI on until the test ends. Close the player to skip playback.
+echo Saved TLS failures and deferred automatic tests are summarized below.
 echo Active checks and comparisons are reported separately.
 echo An HTTP/3 handshake timeout with working HTTPS is marked unconfirmed.
 echo You can run this during automatic selection. Saved results are a snapshot.

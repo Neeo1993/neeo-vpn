@@ -27,20 +27,23 @@ type HostScore struct {
 	Sample Probe `json:"sample"` // Last failure, or the last successful response if both passed.
 }
 type Score struct {
-	Measured int64       `json:"measured,omitempty"`
-	Hosts    []HostScore `json:"hosts,omitempty"`
-	Strategy string      `json:"strategy"`
-	OK       int         `json:"ok"`
-	Total    int         `json:"total"`
-	MS       int64       `json:"ms"`
+	Misses          int         `json:"misses,omitempty"`
+	HandshakeMisses int         `json:"handshake_misses,omitempty"`
+	Measured        int64       `json:"measured,omitempty"`
+	Hosts           []HostScore `json:"hosts,omitempty"`
+	Strategy        string      `json:"strategy"`
+	OK              int         `json:"ok"`
+	Total           int         `json:"total"`
+	MS              int64       `json:"ms"`
 }
 type Result struct {
-	AvatarProbe bool      `json:"avatar_probe,omitempty"`
-	Manual      bool      `json:"manual,omitempty"`
-	Previous    string    `json:"previous,omitempty"`
-	Choice      string    `json:"choice"`
-	At          time.Time `json:"at"`
-	Scores      []Score   `json:"scores"`
+	ThumbnailProbe bool      `json:"thumbnail_probe,omitempty"`
+	AvatarProbe    bool      `json:"avatar_probe,omitempty"`
+	Manual         bool      `json:"manual,omitempty"`
+	Previous       string    `json:"previous,omitempty"`
+	Choice         string    `json:"choice"`
+	At             time.Time `json:"at"`
+	Scores         []Score   `json:"scores"`
 }
 type State struct {
 	Background   bool      `json:"background,omitempty"`
@@ -79,6 +82,7 @@ type process interface {
 type platform interface {
 	launch([]string) (process, error)
 	probe(context.Context, int, string, bool) Probe
+	video(context.Context, int) Probe
 	network() string
 }
 
@@ -142,7 +146,7 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 				for _, service := range d.Config.Services {
 					for _, q := range []bool{false, true} {
 						s := transportService(service, q)
-						if r, ok := rs[s.ID]; ok && !r.AvatarProbe && testsAvatar(s) {
+						if r, ok := rs[s.ID]; ok && ((!r.AvatarProbe && testsHost(s, DiscordCDN)) || (!r.ThumbnailProbe && testsHost(s, YouTubeImages))) {
 							r.Scores, r.At = nil, time.Time{}
 							rs[s.ID] = r
 						}
@@ -529,6 +533,9 @@ func (c *Controller) startTest(id string, manual bool) error {
 			}
 			if n > 0 {
 				candidates := c.candidates(s)
+				if !manual {
+					candidates = autoCandidates(s, candidates, c.data.Networks[c.net], time.Now())
+				}
 				targets = append(targets, testSet{s, candidates})
 				size := len(candidates)
 				if !manual {

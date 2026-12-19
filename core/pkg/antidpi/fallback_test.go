@@ -173,7 +173,7 @@ func TestLocalReportIsAnonymous(t *testing.T) {
 	r := c.Report()
 	c.CheckLocal(t.Context(), &r)
 	data, _ := json.Marshal(r)
-	if len(r.Checks) != 13 || !r.Checks[12].Avatar || !r.Checks[12].Selected || len(c.Snapshot().Results) != 0 ||
+	if len(r.Checks) != 15 || !r.Checks[12].Thumbnail || !r.Checks[13].Video || !r.Checks[14].Avatar || !r.Checks[14].Selected || len(c.Snapshot().Results) != 0 ||
 		strings.Contains(string(data), "youtube") || strings.Contains(string(data), "mock") ||
 		strings.Contains(string(data), "discord") || strings.Contains(string(data), "/embed/") {
 		t.Fatal(string(data))

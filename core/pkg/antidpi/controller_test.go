@@ -111,6 +111,9 @@ func (p *fakePlatform) launch([]string) (process, error) {
 	return &fakeProc{make(chan struct{})}, nil
 }
 func (p *fakePlatform) network() string { return "mock" }
+func (p *fakePlatform) video(ctx context.Context, i int) Probe {
+	return p.probe(ctx, i, "", false)
+}
 func (p *fakePlatform) probe(ctx context.Context, i int, _ string, _ bool) Probe {
 	if p.block != nil {
 		select {

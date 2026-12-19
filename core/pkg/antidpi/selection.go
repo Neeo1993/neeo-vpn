@@ -149,15 +149,19 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 	}
 }
 
-func testsAvatar(s Service) bool {
-	return slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test && r.Host == DiscordCDN })
+func testsHost(s Service, host string) bool {
+	return slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test && r.Host == host })
+}
+
+func measuredResult(s Service, scores []Score) Result {
+	return Result{At: time.Now(), Scores: scores, AvatarProbe: testsHost(s, DiscordCDN), ThumbnailProbe: testsHost(s, YouTubeImages)}
 }
 
 func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
 	measured := map[string][]Score{}
 	// Round robin across services. Never leave a whole service waiting
 	// behind a slow, full sweep of another service.
-	for off := 0; len(targets) > 0; off += 3 {
+	for len(targets) > 0 {
 		var next []testSet
 		for _, s := range targets {
 			if ctx.Err() != nil {
@@ -170,7 +174,9 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 			}
 			c.state.Testing = s.ID
 			c.state.Version++
+			previous := c.data.Networks[c.net]
 			c.mu.Unlock()
+			off := len(measured[s.ID])
 			end := min(off+3, len(s.indexes))
 			scores := c.measureBatch(ctx, epoch, s, s.indexes[off:end])
 			if ctx.Err() != nil {
@@ -178,29 +184,45 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 			}
 			measured[s.ID] = append(measured[s.ID], scores...)
 			fresh := measured[s.ID]
-			result := Result{At: time.Now(), Scores: fresh, AvatarProbe: testsAvatar(s.Service)}
+			result := measuredResult(s.Service, fresh)
 			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
 				return
 			}
-			if end == len(s.indexes) {
-				continue
-			}
-			if !manual && end >= quickLimit(s.ID) {
-				c.mu.Lock()
-				tested := len(c.data.Networks[c.net][s.ID].Scores)
-				c.mu.Unlock()
-				if tested >= len(s.indexes) && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total }) {
-					continue
-				}
-				// Fill missing measurements and expand a failing set. Only count work
-				// actually queued and keep incomplete rounds out of ranking.
+			if !manual {
 				c.mu.Lock()
 				if c.epoch != epoch {
 					c.mu.Unlock()
 					return
 				}
-				c.state.Total += 2 * len(scores[0].Hosts) * min(3, len(s.indexes)-end)
+				results := c.data.Networks[c.net]
+				limit := quickLimit(s.ID)
+				budget := max(end, min(limit, len(s.indexes)))
+				// Reopen deferred options on loss of the active primary, or
+				// when the short HTTP/3 check stops timing out.
+				if off == 0 && len(s.indexes) < len(catalog(isQUIC(s.ID))) {
+					now := time.Now()
+					quiet := quietQUIC(s.ID, previous, now)
+					if (quiet && !quietQUIC(s.ID, results, now)) || (!quiet && !currentWorks(results[s.ID], now)) {
+						for _, k := range c.candidates(s.Service) {
+							if !slices.Contains(s.indexes, k) {
+								s.indexes = append(s.indexes, k)
+							}
+						}
+					}
+				}
+				complete := len(results[s.ID].Scores) >= len(catalog(isQUIC(s.ID)))
+				stop := end >= limit && complete && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total })
+				if !stop {
+					nextBudget := min(len(s.indexes), max(limit, end+3))
+					c.state.Total += 2 * len(scores[0].Hosts) * (nextBudget - budget)
+				}
 				c.mu.Unlock()
+				if stop {
+					continue
+				}
+			}
+			if end == len(s.indexes) {
+				continue
 			}
 			next = append(next, s)
 		}
@@ -271,7 +293,7 @@ func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []te
 				return
 			}
 		}
-		r := Result{At: time.Now(), Scores: scores, AvatarProbe: testsAvatar(s.Service)}
+		r := measuredResult(s.Service, scores)
 		if !c.publishScores(epoch, map[string]Result{s.ID: r}, false) {
 			return
 		}
@@ -287,6 +309,10 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 	quic := isQUIC(s.ID)
 	all := catalog(quic)
 	scores := make([]Score, len(indexes))
+	c.mu.Lock()
+	previous := c.data.Networks[c.net][s.ID].Scores
+	c.mu.Unlock()
+	failures := make([]primaryFailures, len(indexes))
 	for round := 0; round < 2; round++ {
 		var wg sync.WaitGroup
 		for j, i := range indexes {
@@ -302,6 +328,9 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 						return
 					}
 					p := c.probe(ctx, i, r.Host, quic)
+					if host == 0 {
+						failures[j].observe(p)
+					}
 					if round == 0 {
 						v.Hosts = append(v.Hosts, HostScore{})
 					}
@@ -336,6 +365,7 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 		}
 	}
 	for i := range scores {
+		failures[i].record(&scores[i], previous)
 		if scores[i].OK > 0 {
 			scores[i].MS /= int64(scores[i].OK)
 		}

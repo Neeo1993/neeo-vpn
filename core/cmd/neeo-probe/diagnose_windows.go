@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
@@ -18,9 +19,13 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-func init() { diagnose = runReport }
+func init() {
+	diagnose = runReport
+	player = runPlayer
+}
 
 type machineReport struct {
+	Playback       string          `json:"youtube_playback,omitempty"`
 	Time           time.Time       `json:"utc"`
 	Build          uint32          `json:"windows_build"`
 	Service        string          `json:"service"`
@@ -65,16 +70,19 @@ func serviceState(name string) string {
 	}
 }
 
-func queryService(r *machineReport) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+func serviceTransport() *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		dial, stop := context.WithTimeout(ctx, 3*time.Second)
 		defer stop()
 		return winio.DialPipeContext(dial, `\\.\pipe\neeo-vpn-service`)
 	}}
+}
+
+func queryService(r *machineReport) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://neeo-service/api/antidpi/diagnostics", nil)
-	resp, err := transport.RoundTrip(req)
+	resp, err := serviceTransport().RoundTrip(req)
 	if err != nil {
 		r.API = antidpi.FailureCategory(err)
 		return
@@ -125,11 +133,28 @@ func runReport() error {
 		if r.Test.Mode == "antidpi" {
 			fmt.Printf("Saved strategy / host results: %d.\n", len(r.Test.Matrix))
 			if a, b := r.Test.Active, r.Test.Controls; a != nil && b != nil {
-				fmt.Printf("Active: %d passed, %d failed, %d HTTP/3 unconfirmed.\n", a.OK, a.Failed, a.Unconfirmed)
+				fmt.Printf("Active: %d passed, %d failed, %d unconfirmed.\n", a.OK, a.Failed, a.Unconfirmed)
 				fmt.Printf("Comparisons only: %d passed, %d failed. These do not affect the outcome.\n", b.OK, b.Failed)
 			}
 			if r.Test.Testing || r.Test.Background {
 				fmt.Println("Strategy measurements are still in progress. Saved results are a snapshot.")
+			}
+			for _, p := range r.Test.Retest {
+				fmt.Printf("Target %d / %s: %d options deferred, short HTTP/3 check=%t.\n", p.Target, p.Transport, p.Deferred, p.ShortQUIC)
+			}
+			failures := map[string]int{}
+			for _, m := range r.Test.Matrix {
+				if m.Stage == "tls" && m.Failure != "" {
+					failures[m.Failure]++
+				}
+			}
+			var keys []string
+			for key := range failures {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				fmt.Printf("Saved TLS results / %s: %d\n", key, failures[key])
 			}
 		}
 		for _, c := range r.Test.Checks {
@@ -142,13 +167,23 @@ func runReport() error {
 				if c.Avatar {
 					role += " CDN image"
 				}
+				if c.Thumbnail {
+					role += " YouTube thumbnail"
+				}
+				if c.Video {
+					role += " YouTube video (64 KiB)"
+				}
 			}
 			if c.OK {
 				status = "passed"
 			} else if c.Unconfirmed {
-				status = "unconfirmed (HTTPS works)"
+				status = "unconfirmed"
 			}
 			fmt.Printf("[%s] Target %d / %s / variant %d: %s (%d ms) HTTP=%d %s %s\n", role, c.Target, c.Transport, c.Variant, status, c.MS, c.HTTP, c.Stage, c.Failure)
+			if c.Video && c.Unconfirmed && r.Test.Mode == "antidpi" && r.Test.Connected && r.Test.Outcome != "interrupted" {
+				r.Playback = playbackCheck(path)
+				fmt.Printf("YouTube player (separate browser check): %s.\n", r.Playback)
+			}
 		}
 	} else {
 		fmt.Printf("Service check: %s.\n", r.API)

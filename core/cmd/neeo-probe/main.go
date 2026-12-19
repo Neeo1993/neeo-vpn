@@ -59,8 +59,17 @@ func validAvatar(body io.Reader) bool {
 }
 
 var diagnose func() error
+var player func() string
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--youtube-player" && player != nil {
+		fmt.Println(player())
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--youtube-media" {
+		runVideo()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--diagnose" && diagnose != nil {
 		if err := diagnose(); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not create the local report.")
@@ -85,21 +94,29 @@ func main() {
 }
 
 func check(ctx context.Context, h string, h3 bool) antidpi.Probe {
+	address, failure := resolve(ctx, h)
+	if failure != "" {
+		return antidpi.Probe{Failure: failure}
+	}
+	return request(ctx, h, address, h3, nil)
+}
+
+func resolve(ctx context.Context, h string) (string, string) {
 	ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	if e != nil || len(ips) == 0 {
-		return antidpi.Probe{Failure: "dns"}
+		return "", "dns"
 	}
 	addr := ips[0]
 	for _, ip := range ips {
 		if !public(ip) {
-			return antidpi.Probe{Failure: "non_public"}
+			return "", "non_public"
 		}
 		if !addr.Is4() && ip.Is4() {
 			addr = ip
 		}
 	}
 	// Pin the validated address while preserving SNI and certificate checks.
-	return request(ctx, h, net.JoinHostPort(addr.String(), "443"), h3, nil)
+	return net.JoinHostPort(addr.String(), "443"), ""
 }
 
 // Only the test fixture supplies a custom TLS root. HTTP/3 never falls back
@@ -135,6 +152,8 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 		method = http.MethodGet
 	case antidpi.DiscordCDN:
 		method, path = http.MethodGet, "/embed/avatars/0.png"
+	case antidpi.YouTubeImages:
+		method, path = http.MethodGet, "/vi/"+sampleVideo+"/default.jpg"
 	}
 	req, e := http.NewRequestWithContext(ctx, method, "https://"+h+path, nil)
 	if e != nil {
@@ -142,7 +161,8 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 	}
 	res, e := transport.RoundTrip(req)
 	if e != nil {
-		return antidpi.Probe{Failure: antidpi.FailureCategory(e), Stage: []string{"tcp", "tls", "http", "quic"}[stage.Load()]}
+		at := []string{"tcp", "tls", "http", "quic"}[stage.Load()]
+		return antidpi.Probe{Failure: antidpi.ProbeFailure(at, e), Stage: at}
 	}
 	defer res.Body.Close()
 	if method == http.MethodGet {
@@ -151,8 +171,8 @@ func request(ctx context.Context, h, address string, h3 bool, tlsConfig *tls.Con
 		if res.StatusCode != http.StatusOK {
 			return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
 		}
-		if h == antidpi.DiscordCDN {
-			if !validAvatar(res.Body) {
+		if h == antidpi.DiscordCDN || h == antidpi.YouTubeImages {
+			if h == antidpi.DiscordCDN && !validAvatar(res.Body) || h == antidpi.YouTubeImages && !validThumbnail(res.Body) {
 				return antidpi.Probe{Stage: "http", HTTP: res.StatusCode, Failure: "content"}
 			}
 		} else if _, err := io.CopyN(io.Discard, res.Body, 1024); err != nil {
