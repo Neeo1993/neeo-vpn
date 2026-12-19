@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 )
 
 func playerPage(link string) []byte {
@@ -96,7 +98,7 @@ func TestThumbnailValidation(t *testing.T) {
 	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 120, 90)), nil); err != nil {
 		t.Fatal(err)
 	}
-	if !validThumbnail(bytes.NewReader(buf.Bytes())) || validThumbnail(bytes.NewReader(buf.Bytes()[:64])) || validThumbnail(strings.NewReader("error")) {
+	if !antidpi.ValidThumbnail(bytes.NewReader(buf.Bytes())) || antidpi.ValidThumbnail(bytes.NewReader(buf.Bytes()[:64])) || antidpi.ValidThumbnail(strings.NewReader("error")) {
 		t.Fatal("thumbnail validation")
 	}
 }

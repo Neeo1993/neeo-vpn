@@ -95,14 +95,14 @@ func quickLimit(id string) int {
 // Test direct and the last choice first. Prefer service-specific Flowseal
 // profiles among equally old measurements. Rotation survives app restarts.
 func (c *Controller) candidates(s Service) []int {
-	all := catalog(isQUIC(s.ID))
+	all := c.catalog(isQUIC(s.ID))
 	result := c.data.Networks[c.net][s.ID]
 	current := s.Strategy
 	if current == "" {
 		current = result.Choice
 	}
 	if current == "" {
-		current = defaultStrategy(s.ID)
+		current = c.initial(s.ID)
 	}
 	indexes := []int{0}
 	if k := slices.Index(all, current); k > 0 {
@@ -199,7 +199,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 				budget := max(end, min(limit, len(s.indexes)))
 				// Reopen deferred options on loss of the active primary, or
 				// when the short HTTP/3 check stops timing out.
-				if off == 0 && len(s.indexes) < len(catalog(isQUIC(s.ID))) {
+				if off == 0 && len(s.indexes) < len(c.catalog(isQUIC(s.ID))) {
 					now := time.Now()
 					quiet := quietQUIC(s.ID, previous, now)
 					if (quiet && !quietQUIC(s.ID, results, now)) || (!quiet && !currentWorks(results[s.ID], now)) {
@@ -210,7 +210,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 						}
 					}
 				}
-				complete := len(results[s.ID].Scores) >= len(catalog(isQUIC(s.ID)))
+				complete := len(results[s.ID].Scores) >= len(c.catalog(isQUIC(s.ID)))
 				stop := end >= limit && complete && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total })
 				if !stop {
 					nextBudget := min(len(s.indexes), max(limit, end+3))
@@ -241,7 +241,7 @@ func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []te
 	var queue []testSet
 	for _, s := range targets {
 		known := c.data.Networks[c.net][s.ID].Scores
-		all := catalog(isQUIC(s.ID))
+		all := c.catalog(isQUIC(s.ID))
 		var missing []int
 		for _, k := range s.indexes {
 			if !slices.ContainsFunc(known, func(v Score) bool { return v.Strategy == all[k] && v.Total >= 2 }) {
@@ -279,12 +279,12 @@ func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []te
 		}
 		current := last.Choice
 		if current == "" {
-			current = defaultStrategy(s.ID)
+			current = c.initial(s.ID)
 		}
 		// A single candidate must never displace a working strategy solely
 		// because its previous measurement was absent or stale.
 		if scores[0].Strategy != current && stablePrimary(scores[0]) {
-			k := slices.Index(catalog(isQUIC(s.ID)), current)
+			k := slices.Index(c.catalog(isQUIC(s.ID)), current)
 			if k < 0 {
 				return
 			}
@@ -307,7 +307,7 @@ func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []te
 
 func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, indexes []int) []Score {
 	quic := isQUIC(s.ID)
-	all := catalog(quic)
+	all := c.catalog(quic)
 	scores := make([]Score, len(indexes))
 	c.mu.Lock()
 	previous := c.data.Networks[c.net][s.ID].Scores

@@ -35,6 +35,7 @@ type Manager struct {
 	// hold mu while waiting for opMu or the engine lock (see StartWithCommit).
 	opMu         sync.Mutex
 	diagnosticMu sync.Mutex
+	assistWake   chan struct{}
 	// mu protects atomic snapshots across settings, nodes and profile revisions.
 	// Components never acquire opMu. The manager owns cross-component transactions.
 	mu sync.Mutex
@@ -95,6 +96,9 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 	m.dpi = antidpi.New(lifeCtx, dataDir)
 	m.loadNodesCache()
 	if m.dpi != nil {
+		if m.dpi.State().Mobile {
+			m.assistWake = make(chan struct{}, 1)
+		}
 		go m.watchAssist()
 	}
 	m.mu.Lock()
@@ -140,6 +144,12 @@ func (m *Manager) SetExitCallback(fn func()) {
 }
 
 func (m *Manager) notifyStatus() {
+	if m.assistWake != nil {
+		select {
+		case m.assistWake <- struct{}{}:
+		default:
+		}
+	}
 	m.mu.Lock()
 	cb := m.onStatusSync
 	m.mu.Unlock()

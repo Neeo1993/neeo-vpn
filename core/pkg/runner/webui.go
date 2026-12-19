@@ -234,8 +234,8 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 		_, _ = w.Write(embeddedLogoMarkPNG)
 	})
 
+	mux.HandleFunc("/api/antidpi", mgr.serveAntiDPI)
 	if !android {
-		mux.HandleFunc("/api/antidpi", mgr.serveAntiDPI)
 		mux.HandleFunc("/api/antidpi/diagnostics", mgr.serveDiagnostics)
 	}
 	mux.HandleFunc("/api/tray", mgr.serveTray)

@@ -287,6 +287,10 @@ func (b *coreRuntimeBackend) StartSingBox(ctx context.Context, singBoxConfigJSON
 
 	runCtx, cancel := context.WithCancel(include.Context(ctx))
 	installAssist(runCtx)
+	if err := installLocal(runCtx); err != nil {
+		cancel()
+		return err
+	}
 	if b.platformIface != nil {
 		// On Android, sing-box calls FindConnectionOwner on every flow when platformInterface is set.
 		// Only enable expensive JNI/Binder UID->package lookups when rules actually match package_name.

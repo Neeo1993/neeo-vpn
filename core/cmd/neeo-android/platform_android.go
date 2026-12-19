@@ -33,6 +33,7 @@ import (
 )
 
 type androidTunSpec struct {
+	SystemDNS       bool     `json:"system_dns,omitempty"`
 	MTU             uint32   `json:"mtu"`
 	Addresses       []string `json:"addresses"`
 	DNSServers      []string `json:"dns_servers"`
@@ -113,6 +114,7 @@ func (p *androidPlatform) OpenInterface(options *tun.Options, platformOptions op
 	}
 
 	spec := androidTunSpec{
+		SystemDNS:       options.DNSMode == tun.DNSModeDisabled,
 		MTU:             options.MTU,
 		AutoRoute:       options.AutoRoute,
 		IncludePackages: options.IncludePackage,
@@ -124,7 +126,7 @@ func (p *androidPlatform) OpenInterface(options *tun.Options, platformOptions op
 	for _, pfx := range options.Inet6Address {
 		spec.Addresses = append(spec.Addresses, pfx.String())
 	}
-	if dnsAddrs, dErr := options.DNSServerAddress(); dErr == nil {
+	if dnsAddrs, dErr := options.DNSServerAddress(); dErr == nil && !spec.SystemDNS {
 		for _, a := range dnsAddrs {
 			spec.DNSServers = append(spec.DNSServers, a.String())
 		}

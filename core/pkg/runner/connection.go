@@ -31,7 +31,7 @@ type connectionController struct {
 
 func (c *Manager) startPlan(ctx context.Context, input compiler.CompileInput, killSwitch bool, hash string, commit func() error) (engine.StatusSnapshot, error) {
 	var session *antidpi.Session
-	if input.ProxyTLSMode == "auto" && input.ActiveNode != nil && !input.AndroidMode {
+	if input.ProxyTLSMode == "auto" && input.ActiveNode != nil {
 		session = c.dpi.Automatic(true, assistID(input.ActiveNode))
 	}
 	st, err := c.orch.StartWithCommit(engine.WithAssist(ctx, session), input, killSwitch, commit)
@@ -165,6 +165,43 @@ func (m *Manager) SelectConfigProfile(ctx context.Context, id string) (engine.St
 	return m.applied(), errors.New("набор правил не найден")
 }
 
+// AndroidNetworkChanged receives only the current physical link, never
+// the VPN interface. The controller stores a digest, not addresses.
+func (m *Manager) AndroidNetworkChanged(link string) { m.dpi.MobileNetwork(link) }
+
+func (m *Manager) startLocalLocked(ctx context.Context, test bool, id string) error {
+	start := func() error {
+		if test {
+			return m.dpi.StartTest(id)
+		}
+		return m.dpi.Start()
+	}
+	d := m.dpi.State()
+	if !d.Mobile || d.Running {
+		return start()
+	}
+	m.mu.Lock()
+	hooks := m.androidHooks
+	m.mu.Unlock()
+	if hooks == nil || hooks.BeforeStart == nil || hooks.AfterStop == nil {
+		return errors.New("unsupported")
+	}
+	if err := hooks.BeforeStart(ctx); err != nil {
+		return err
+	}
+	if err := m.orch.StartLocal(ctx, m.dpi.LocalStrategy); err != nil {
+		hooks.AfterStop()
+		return err
+	}
+	if err := start(); err != nil {
+		m.dpi.Stop(false)
+		_, _ = m.orch.Stop()
+		hooks.AfterStop()
+		return err
+	}
+	return nil
+}
+
 // Start connects the VPN using the selected RoutingMode ("proxy" / "config" / "direct")
 // and cached .conf / RULE-SET / MMDB resources.
 func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
@@ -174,7 +211,7 @@ func (m *Manager) Start(ctx context.Context) (engine.StatusSnapshot, error) {
 		if err := ctx.Err(); err != nil {
 			return m.displayStatus(), err
 		}
-		err := m.dpi.Start()
+		err := m.startLocalLocked(ctx, false, "")
 		m.notifyStatus()
 		return m.displayStatus(), err
 	}
@@ -379,7 +416,7 @@ func (m *Manager) AutoConnectIfEnabled(ctx context.Context) (bool, error) {
 		if dpi.Running || dpi.DriverUpdate != "" {
 			return false, nil
 		}
-		err := m.dpi.Start()
+		err := m.startLocalLocked(ctx, false, "")
 		m.notifyStatus()
 		return true, err
 	}

@@ -72,6 +72,7 @@ type RuntimeBackend interface {
 
 // Orchestrator coordinates sing-box, optional in-process xray-core, LogBus, and OS Kill Switch.
 type Orchestrator struct {
+	local        bool
 	mu           sync.Mutex
 	backend      RuntimeBackend
 	killSwitch   killswitch.Controller
@@ -144,6 +145,33 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 	return o.StartWithCommit(ctx, in, enableKillSwitch, nil)
 }
 
+type localKey struct{}
+
+// StartLocal reserves the backend without publishing a VPN server or plan.
+// The runner owns local-mode status and stops this instance through Stop.
+func (o *Orchestrator) StartLocal(ctx context.Context, choose func(string) string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if choose == nil || o.local || (o.status.State != StateDisconnected && o.status.State != StateError) {
+		return fmt.Errorf("busy")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(compiler.AndroidLocalPlan())
+	if err != nil {
+		return err
+	}
+	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, choose)
+	if err = o.backend.StartSingBox(session, raw); err != nil {
+		return err
+	}
+	o.local = true
+	o.status = StatusSnapshot{State: StateDisconnected}
+	o.lastSingBox, o.lastXrayJSON, o.lastAssist = string(raw), "", assistBinding{}
+	return nil
+}
+
 // StartWithCommit publishes the selection only after the backend has started.
 // commit runs under the engine lock and must not call back into the orchestrator.
 // If persistence fails, restore the previous tunnel just as for a failed start.
@@ -151,6 +179,9 @@ func (o *Orchestrator) StartWithCommit(ctx context.Context, in compiler.CompileI
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	if o.local {
+		return o.status, fmt.Errorf("busy")
+	}
 	if in.RoutingMode == "" {
 		in.RoutingMode = compiler.RoutingModeConfig
 	}
@@ -353,6 +384,7 @@ func (o *Orchestrator) Stop() (StatusSnapshot, error) {
 }
 
 func (o *Orchestrator) stopLocked() error {
+	o.local = false
 	o.status.State = StateDisconnecting
 	var firstErr error
 

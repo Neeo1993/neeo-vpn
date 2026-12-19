@@ -35,8 +35,11 @@ object AppStrings {
         }
     }
 
-    fun notifContent(context: Context, node: String): String {
+    fun notifContent(context: Context, node: String, route: String): String {
         val en = isEnglish(context)
+        if (route == "AntiDPI" && node.isBlank()) {
+            return if (en) "Local mode · Your IP is visible" else "Локальный режим · Ваш IP виден сайтам"
+        }
         return if (node.isNotBlank()) {
             if (en) "Server: $node" else "Сервер: $node"
         } else {

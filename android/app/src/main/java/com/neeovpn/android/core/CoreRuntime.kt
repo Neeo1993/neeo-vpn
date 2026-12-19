@@ -101,6 +101,12 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             if (res.startsWith("ERROR:")) {
                 throw IllegalStateException(res.removePrefix("ERROR:"))
             }
+            // Seed the current network for manual strategy selection before
+            // the first TUN is created. The live monitor owns later changes.
+            runCatching {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                selectCurrentPhysicalNetwork(cm)?.let { emitNetwork(cm, it) }
+            }
             return UiSession.fromNative(res).also { uiSession = it }
         }
     }
@@ -422,7 +428,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             val network = selectCurrentPhysicalNetwork(cm, preferred, lost)
             if (network == null) {
                 physicalSystemDns = ""
-                NeeoCoreBridge.nativeUpdateDefaultInterface("", -1, false, false)
+                NeeoCoreBridge.nativeUpdateDefaultInterface("", -1, false, false, "")
             } else {
                 emitNetwork(cm, network)
             }
@@ -444,7 +450,13 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             } ?: return
             physicalSystemDns = physicalDns(lp.dnsServers).orEmpty()
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            NeeoCoreBridge.nativeUpdateDefaultInterface(ifName, nif.index, metered, false)
+            // Use a stable ordering when LinkProperties changes only the address order.
+            val link = listOf(
+                ifName,
+                lp.linkAddresses.map { it.toString() }.sorted().joinToString(","),
+                lp.dnsServers.mapNotNull { it.hostAddress }.sorted().joinToString(",")
+            ).joinToString("|")
+            NeeoCoreBridge.nativeUpdateDefaultInterface(ifName, nif.index, metered, false, link)
         } catch (_: Throwable) {
         }
     }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -18,22 +17,8 @@ import (
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 )
 
-// Blender Foundation's public Big Buck Bunny. No account or browser data.
-const sampleVideo = "YE7VzlLtp-4"
+const sampleVideo = antidpi.ProbeVideoID
 const segmentSize = 64 << 10
-
-func validThumbnail(body io.Reader) bool {
-	data, err := io.ReadAll(io.LimitReader(body, segmentSize+1))
-	if err != nil || len(data) > segmentSize {
-		return false
-	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width > 512 || cfg.Height > 512 {
-		return false
-	}
-	_, err = jpeg.Decode(bytes.NewReader(data))
-	return err == nil
-}
 
 type stream struct {
 	URL  string `json:"url"`
@@ -76,7 +61,7 @@ func publicStream(page []byte) *url.URL {
 // address. The URL hostname is retained for SNI and certificate validation.
 func mediaRequest(req *http.Request) (*http.Response, string) {
 	ctx := req.Context()
-	address, failure := resolve(ctx, req.URL.Hostname())
+	address, failure := antidpi.ResolveProbe(ctx, req.URL.Hostname())
 	if failure != "" {
 		return nil, failure
 	}

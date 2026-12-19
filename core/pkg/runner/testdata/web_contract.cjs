@@ -99,6 +99,17 @@ vm.runInContext(`
   assert.equal(request.id,'safe');
   assert.equal(request.strategy,'multisplit:pos=2');
   assert.equal(request.revision,8);
+  const desktopDpi = dpiData;
+  dpiData = {...desktopDpi, mobile:true,strategies:['direct','record','packet','combined'],flow:null};
+  assert(!dpiServiceList([example]).includes('HTTP/3'));
+  assert.equal(dpiInitial(example,false),'record');
+  assert(!dpiDetail(example,0).includes('dpiTransport(true)'));
+  dpiInspect=3;
+  const mobileDetail=dpiDetail(example,0);
+  assert(mobileDetail.includes(t('dpi.combined')) && !mobileDetail.includes('--lua-desync'));
+  await dpiChoose(0,3);
+  assert.equal(request.strategy,'combined');
+  dpiData=desktopDpi;
   dpiQuic=true;
   dpiData.quic_strategies=['direct','flow-quic-general'];
   dpiData.flow=[{id:'flow-quic-general',group:'QUIC',sources:['general'],steps:['fake:blob=test','send:repeats=1']}];

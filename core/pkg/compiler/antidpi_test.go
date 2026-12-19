@@ -12,7 +12,7 @@ func TestAntiDPIScope(t *testing.T) {
 		mode    string
 		android bool
 		key     string
-	}{{"record", false, "record_fragment"}, {"packet", false, "fragment"}, {"record", true, ""}, {"direct", false, ""}} {
+	}{{"record", false, "record_fragment"}, {"packet", false, "fragment"}, {"record", true, "record_fragment"}, {"packet", true, "fragment"}, {"auto", true, ""}, {"direct", false, ""}} {
 		p, e := Compile(CompileInput{ActiveNode: n, Merged: &confparser.MergedConfig{}, RoutingMode: RoutingModeProxy, ProxyTLSMode: tc.mode, AndroidMode: tc.android})
 		if e != nil {
 			t.Fatal(e)

@@ -37,8 +37,8 @@ func Source(id, raw string) (Endpoint, bool) {
 }
 
 func wrap(ctx context.Context, conn net.Conn, v string) net.Conn {
-	if v == "record" || v == "packet" {
-		return tf.NewConn(conn, ctx, v == "packet", v == "record", 0)
+	if v == "record" || v == "packet" || v == "combined" {
+		return tf.NewConn(conn, ctx, v != "record", v != "packet", 0)
 	}
 	return conn
 }

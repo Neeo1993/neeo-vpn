@@ -24,13 +24,13 @@ type AndroidAppInfo struct {
 
 // AndroidHooks bridges Manager to Android's VpnService, PackageManager, and OS settings.
 type AndroidHooks struct {
-	GetSystemDNS                    func() string
-	BeforeStart                     func(ctx context.Context) error
-	AfterStop                       func()
-	OpenExternalURL                 func(u string)
-	ListApps                        func() ([]AndroidAppInfo, error)
-	InstallAPK                      func(apkPath string) error
-	IsIgnoringBatteryOptimizations  func() bool
+	GetSystemDNS                     func() string
+	BeforeStart                      func(ctx context.Context) error
+	AfterStop                        func()
+	OpenExternalURL                  func(u string)
+	ListApps                         func() ([]AndroidAppInfo, error)
+	InstallAPK                       func(apkPath string) error
+	IsIgnoringBatteryOptimizations   func() bool
 	RequestIgnoreBatteryOptimization func()
 }
 
@@ -118,6 +118,9 @@ func effectiveRoutingMode(st engine.StatusSnapshot, cfg UserConfig) string {
 // ActiveRouteLabel returns the human-readable routing label for tray/notification widgets:
 // "PROXY", "DIRECT", or the active config profile name when in CONFIG mode.
 func ActiveRouteLabel(st engine.StatusSnapshot, cfg UserConfig) string {
+	if st.RoutingMode == "antidpi" {
+		return "AntiDPI"
+	}
 	mode := effectiveRoutingMode(st, cfg)
 	switch mode {
 	case "proxy":

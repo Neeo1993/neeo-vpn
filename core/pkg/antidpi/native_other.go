@@ -2,6 +2,14 @@
 
 package antidpi
 
-import "context"
+import (
+	"context"
+	"runtime"
+)
 
-func New(context.Context, string) *Controller { return nil }
+func New(ctx context.Context, dir string) *Controller {
+	if runtime.GOOS == "android" {
+		return NewMobile(ctx, dir)
+	}
+	return nil
+}

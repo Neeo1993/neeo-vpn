@@ -58,7 +58,7 @@ class NeeoVpnService : VpnService() {
             ensureChannel(context)
             val route = routeLabel.ifBlank { "CONFIG" }
             val title = AppStrings.notifTitle(context, state, route)
-            val content = AppStrings.notifContent(context, node)
+            val content = AppStrings.notifContent(context, node, route)
 
             val openPi = PendingIntent.getActivity(
                 context,
@@ -211,7 +211,7 @@ class NeeoVpnService : VpnService() {
             val spec = JSONObject(tunJson)
             val mtu = spec.optInt("mtu", 1420).coerceAtLeast(576)
             val builder = Builder()
-                .setSession("Neeo VPN")
+                .setSession(if (spec.optBoolean("system_dns")) "Neeo AntiDPI" else "Neeo VPN")
                 .setMtu(mtu)
                 .setBlocking(false)
 
@@ -244,7 +244,7 @@ class NeeoVpnService : VpnService() {
                     }
                 }
             }
-            if (!addedDns) {
+            if (!addedDns && !spec.optBoolean("system_dns")) {
                 builder.addDnsServer("172.19.0.2")
             }
 
@@ -288,6 +288,7 @@ class NeeoVpnService : VpnService() {
                     builder.addDisallowedApplication(packageName)
                 } catch (e: Throwable) {
                     Log.w(TAG, "failed to exclude self package: ${e.message}")
+                    if (spec.optBoolean("system_dns")) return -1
                 }
                 if (excludePkgs != null) {
                     for (i in 0 until excludePkgs.length()) {

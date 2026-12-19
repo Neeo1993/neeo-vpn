@@ -136,6 +136,9 @@ func goStartCore(cDataDir *C.char) *C.char {
 			}
 		}
 		routeLbl := runner.ActiveRouteLabel(st, cfg)
+		if st.RoutingMode == "antidpi" {
+			nodeName = ""
+		}
 		cSt := C.CString(string(st.State))
 		cNd := C.CString(nodeName)
 		cMd := C.CString(routeLbl)
@@ -201,11 +204,15 @@ func goStopVpn() *C.char {
 }
 
 //export goUpdateDefaultInterface
-func goUpdateDefaultInterface(cIfName *C.char, ifIndex C.int, isExpensive C.int, isConstrained C.int) {
+func goUpdateDefaultInterface(cIfName *C.char, ifIndex C.int, isExpensive C.int, isConstrained C.int, link *C.char) {
 	ifName := C.GoString(cIfName)
 	coreMu.Lock()
 	plat := corePlat
+	mgr := coreMgr
 	coreMu.Unlock()
+	if mgr != nil {
+		mgr.AndroidNetworkChanged(C.GoString(link))
+	}
 	if plat != nil {
 		plat.UpdateDefaultInterface(ifName, int(ifIndex), isExpensive != 0, isConstrained != 0)
 	}

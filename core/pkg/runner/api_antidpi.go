@@ -151,7 +151,7 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		if m.pending != nil || st.State != engine.StateDisconnected && st.State != engine.StateError || !d.Local || d.Revision != req.Revision || d.Running {
 			err = errors.New("stale")
 		} else {
-			err = m.dpi.StartTest(req.ID)
+			err = m.startLocalLocked(r.Context(), true, req.ID)
 			m.notifyStatus()
 		}
 	case "test":
@@ -184,8 +184,14 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 // While a VPN is up only test its outer transport and the subscription
 // origins. No credentials, service-site requests or reconnects.
 func (m *Manager) watchAssist() {
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
+	// The mobile process can stay alive for hours without a VPN.
+	// Wait for a status change instead of waking it every five seconds.
+	var tick <-chan time.Time
+	if m.assistWake == nil {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 	var next time.Time
 	var generation uint64
 	var active string
@@ -194,10 +200,21 @@ func (m *Manager) watchAssist() {
 		select {
 		case <-m.lifeCtx.Done():
 			return
-		case <-tick.C:
+		case <-m.assistWake:
+		case <-tick:
 		}
 		m.opMu.Lock()
 		st := m.applied()
+		if m.assistWake != nil {
+			if st.State != engine.StateConnected {
+				tick = nil
+				queue = nil
+				active = ""
+				m.opMu.Unlock()
+				continue
+			}
+			tick = time.After(5 * time.Second)
+		}
 		d := m.dpi.Snapshot()
 		if st.State != engine.StateConnected || !d.Config.Auto || !d.Config.Assist || m.pending != nil {
 			queue = nil

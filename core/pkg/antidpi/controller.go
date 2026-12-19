@@ -46,6 +46,7 @@ type Result struct {
 	Scores         []Score   `json:"scores"`
 }
 type State struct {
+	Mobile       bool      `json:"mobile,omitempty"`
 	Background   bool      `json:"background,omitempty"`
 	Quick        bool      `json:"quick,omitempty"`
 	Published    uint64    `json:"published"`
@@ -87,7 +88,8 @@ type platform interface {
 }
 
 type Controller struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	mobile bool
 	platform
 	path           string
 	data           stored
@@ -105,10 +107,16 @@ type Controller struct {
 
 func open(ctx context.Context, dir string, p platform) *Controller {
 	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
+	_, c.mobile = p.(*mobilePlatform)
+	c.state.Mobile = c.mobile
+	if c.mobile {
+		c.data.Config.Voice = false
+	}
 	b, err := os.ReadFile(c.path)
 	if err == nil {
 		d := stored{Config: Defaults()}
-		if json.Unmarshal(b, &d) != nil || d.Config.Validate() != nil || d.Networks == nil || len(d.Networks) > 8 {
+		d.Config.Voice = c.data.Config.Voice
+		if json.Unmarshal(b, &d) != nil || d.Config.validate(c.mobile) != nil || d.Networks == nil || len(d.Networks) > 8 {
 			c.state.Error = "corrupt"
 		} else {
 			// An explicit opt-out in a pre-QUIC file covered the entire
@@ -123,7 +131,7 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 			}
 			if json.Unmarshal(b, &legacy) == nil {
 				for i, v := range legacy.Config.Services {
-					if v.QUIC == nil && i < len(d.Config.Services) && d.Config.Services[i].Strategy == "direct" {
+					if !c.mobile && v.QUIC == nil && i < len(d.Config.Services) && d.Config.Services[i].Strategy == "direct" {
 						d.Config.Services[i].QUIC = "direct"
 					}
 				}
@@ -153,7 +161,7 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 					}
 				}
 				for id, r := range rs {
-					valid := slices.Contains(catalog(isQUIC(id)), r.Choice)
+					valid := slices.Contains(c.catalog(isQUIC(id)), r.Choice)
 					if strings.HasPrefix(id, "tls:") || strings.HasPrefix(id, "verified:") {
 						valid = r.Choice == "record" || r.Choice == "packet" || r.Choice == "direct"
 					}
@@ -171,7 +179,11 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 	if runtime, ok := p.(interface{ driverUpdate() string }); ok {
 		c.state.DriverUpdate = runtime.driverUpdate()
 	}
-	go c.watch(ctx)
+	if mobile, ok := p.(*mobilePlatform); ok {
+		go c.watchMobile(ctx, mobile)
+	} else {
+		go c.watch(ctx)
+	}
 	return c
 }
 
@@ -187,10 +199,14 @@ func (c *Controller) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var next int64
-	if c.state.Running && c.data.Config.Auto {
+	if c.state.Running && c.data.Config.Auto && (!c.mobile || c.net != "") {
 		next = c.next.UnixMilli()
 	}
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], Strategies(), catalog(true), flowCatalog, next, Defaults().Services}
+	flow := flowCatalog
+	if c.mobile {
+		flow = nil
+	}
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, next, Defaults().Services}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {
@@ -246,6 +262,7 @@ func (c *Controller) stopProcess() {
 	}
 	c.state.Running = false
 	c.state.Since = time.Time{}
+	c.rescheduleMobile()
 }
 func (c *Controller) launch(args []string) error {
 	p, e := c.platform.launch(args)
@@ -269,8 +286,11 @@ func (c *Controller) launch(args []string) error {
 	return nil
 }
 func (c *Controller) commit(d stored, network string) error {
-	old := arguments(c.data.Config, c.data.Networks[c.net])
-	next := arguments(d.Config, d.Networks[network])
+	var old, next []string
+	if c.proc != nil {
+		old = arguments(c.data.Config, c.data.Networks[c.net])
+		next = arguments(d.Config, d.Networks[network])
+	}
 	replace := c.proc != nil && !slices.Equal(old, next)
 	var e error
 	if replace {
@@ -313,7 +333,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 		return errors.New("network")
 	}
 	quic := isQUIC(id)
-	if !slices.Contains(catalog(quic), strategy) || !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
+	if !slices.Contains(c.catalog(quic), strategy) || !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
 		target := transportService(s, quic)
 		return target.ID == id && target.Strategy == ""
 	}) {
@@ -324,7 +344,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	networks, next := c.copyNetwork(c.net)
 	r := next[id]
 	if r.Choice == "" {
-		r.Choice = defaultStrategy(id)
+		r.Choice = c.initial(id)
 	}
 	if r.Choice != strategy {
 		r.Previous, r.Choice = r.Choice, strategy
@@ -338,7 +358,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	return nil
 }
 func (c *Controller) Save(rev uint64, cfg Config) error {
-	if err := cfg.Validate(); err != nil {
+	if err := cfg.validate(c.mobile); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -388,7 +408,8 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	}
 	c.state.Revision++
 	c.state.Generation++
-	if cfg.Auto && c.state.Running && retest {
+	c.rescheduleMobile()
+	if cfg.Auto && c.state.Running && retest && (!c.mobile || c.net != "") {
 		c.next = time.Now().Add(time.Hour)
 		c.startTest("", false)
 	}
@@ -409,11 +430,17 @@ func (c *Controller) start(test bool, id string) error {
 	if !c.state.Local || c.closed {
 		return errors.New("inactive")
 	}
-	if c.proc != nil {
+	if c.state.Running {
 		if test {
 			return errors.New("busy")
 		}
 		return nil
+	}
+	if test && c.mobile && c.net == "" {
+		return errors.New("network")
+	}
+	if test && c.mobile && isQUIC(id) {
+		return errInvalid
 	}
 	if test && !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
 		return s.Enabled && (id == "" || id == s.ID || id == "quic:"+s.ID) && slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test })
@@ -425,16 +452,20 @@ func (c *Controller) start(test bool, id string) error {
 		c.state.Revision++
 	}
 	c.state.Version++
-	if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
+	if c.mobile {
+		c.state.Running = true
+		c.state.Since = time.Now()
+	} else if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
 		c.state.Error = "driver"
 		return e
 	}
 	c.state.Error = ""
 	c.next = time.Now().Add(time.Hour)
+	c.rescheduleMobile()
 	if test {
 		return c.startTest(id, true)
 	}
-	if c.data.Config.Auto {
+	if c.data.Config.Auto && (!c.mobile || c.net != "") {
 		c.startTest("", false)
 	}
 	return nil
@@ -517,10 +548,16 @@ func (c *Controller) Test(id string, stop bool) error {
 	return c.startTest(id, true)
 }
 func (c *Controller) startTest(id string, manual bool) error {
+	if c.mobile && c.net == "" {
+		return errors.New("network")
+	}
 	var targets []testSet
 	count := 0
 	for _, original := range c.data.Config.profiles() {
 		for _, quic := range []bool{false, true} {
+			if c.mobile && quic {
+				continue
+			}
 			s := transportService(original, quic)
 			if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
 				continue
@@ -534,7 +571,7 @@ func (c *Controller) startTest(id string, manual bool) error {
 			if n > 0 {
 				candidates := c.candidates(s)
 				if !manual {
-					candidates = autoCandidates(s, candidates, c.data.Networks[c.net], time.Now())
+					candidates = filterCandidates(s, candidates, c.catalog(quic), c.data.Networks[c.net], time.Now())
 				}
 				targets = append(targets, testSet{s, candidates})
 				size := len(candidates)
@@ -613,7 +650,7 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 			}
 		} else {
 			if prior == "" {
-				prior = defaultStrategy(id)
+				prior = c.initial(id)
 			}
 			r.Choice = winner(r.Scores, prior)
 			if !c.data.Config.Auto && next[id].Manual {

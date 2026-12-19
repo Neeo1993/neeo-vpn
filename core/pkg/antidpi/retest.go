@@ -75,12 +75,15 @@ func quietQUIC(id string, results map[string]Result, now time.Time) bool {
 }
 
 func autoCandidates(s Service, order []int, results map[string]Result, now time.Time) []int {
+	return filterCandidates(s, order, catalog(isQUIC(s.ID)), results, now)
+}
+func filterCandidates(s Service, order []int, all []string, results map[string]Result, now time.Time) []int {
 	r := results[s.ID]
 	quiet := quietQUIC(s.ID, results, now)
 	if !quiet && !currentWorks(r, now) {
 		return order
 	}
-	all := catalog(isQUIC(s.ID))
+
 	delayed := map[string]bool{}
 	for _, v := range r.Scores {
 		if v.Misses < 2 {

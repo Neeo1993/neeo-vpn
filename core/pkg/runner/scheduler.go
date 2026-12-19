@@ -86,6 +86,9 @@ func (m *Manager) Close() {
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	if d := m.dpi.State(); d.Mobile && d.Running {
+		_, _ = m.stopLocked()
+	}
 	m.dpi.Stop(true)
 	m.stopRecoveryLocked()
 	m.mu.Lock()

@@ -37,7 +37,8 @@ object NeeoCoreBridge {
         ifName: String,
         ifIndex: Int,
         isExpensive: Boolean,
-        isConstrained: Boolean
+        isConstrained: Boolean,
+        physicalLink: String
     )
 
     @JvmStatic

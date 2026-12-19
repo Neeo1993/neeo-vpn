@@ -196,7 +196,7 @@ func Compile(in CompileInput) (*CompiledPlan, error) {
 		if err != nil {
 			return nil, fmt.Errorf("build sing-box outbound: %w", err)
 		}
-		if !in.AndroidMode && SupportsTLSAssist(in.ActiveNode) {
+		if SupportsTLSAssist(in.ActiveNode) {
 			if t, ok := proxyOutbound["tls"].(map[string]any); ok {
 				switch in.ProxyTLSMode {
 				case "record":

@@ -8,7 +8,7 @@
 extern char* goStartCore(char* data_dir);
 extern char* goStartVpn(void);
 extern char* goStopVpn(void);
-extern void  goUpdateDefaultInterface(char* if_name, int if_index, int is_expensive, int is_constrained);
+extern void  goUpdateDefaultInterface(char* if_name, int if_index, int is_expensive, int is_constrained, char* link);
 extern int   goIsRunning(void);
 extern void  goShutdown(void);
 
@@ -129,10 +129,12 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStopVpn(JNIEnv* env, jclass c
 }
 
 JNIEXPORT void JNICALL
-Java_com_neeovpn_android_core_NeeoCoreBridge_nativeUpdateDefaultInterface(JNIEnv* env, jclass cls, jstring ifName, jint ifIndex, jboolean isExpensive, jboolean isConstrained) {
+Java_com_neeovpn_android_core_NeeoCoreBridge_nativeUpdateDefaultInterface(JNIEnv* env, jclass cls, jstring ifName, jint ifIndex, jboolean isExpensive, jboolean isConstrained, jstring physicalLink) {
     (void)cls;
     char* cname = jstring_to_cstr(env, ifName);
-    goUpdateDefaultInterface(cname ? cname : "", (int)ifIndex, isExpensive ? 1 : 0, isConstrained ? 1 : 0);
+    char* link = jstring_to_cstr(env, physicalLink);
+    goUpdateDefaultInterface(cname ? cname : "", (int)ifIndex, isExpensive ? 1 : 0, isConstrained ? 1 : 0, link ? link : "");
+    if (link) free(link);
     if (cname) free(cname);
 }
 

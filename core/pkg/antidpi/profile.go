@@ -1,4 +1,4 @@
-// Package antidpi manages the Windows-only, local HTTPS profiles.
+// Package antidpi manages the local HTTPS profiles.
 package antidpi
 
 import (
@@ -179,7 +179,17 @@ func Domain(s string) (string, error) {
 	}
 	return h, nil
 }
-func (c Config) Validate() error {
+func (c Config) Validate() error { return c.validate(false) }
+func (c Config) validate(mobile bool) error {
+	var strategies []string
+	if mobile {
+		if c.Voice {
+			return errInvalid
+		}
+		strategies = mobileStrategies
+	} else {
+		strategies = Strategies()
+	}
 	if len(c.Services) > 32 || len(c.VPN)+len(c.Sources) > 2048 {
 		return errInvalid
 	}
@@ -204,10 +214,10 @@ func (c Config) Validate() error {
 		ids[s.ID] = true
 		names[name] = true
 		ok := s.Strategy == ""
-		for _, v := range Strategies() {
+		for _, v := range strategies {
 			ok = ok || s.Strategy == v
 		}
-		if !ok || (s.QUIC != "" && !slices.Contains(catalog(true), s.QUIC)) {
+		if !ok || (s.QUIC != "" && (mobile || !slices.Contains(catalog(true), s.QUIC))) {
 			return errInvalid
 		}
 		for j, r := range s.Resources {

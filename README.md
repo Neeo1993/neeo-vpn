@@ -70,6 +70,14 @@ README описывает текущую ветку. Список изменен
 
 Для диагностики Windows установите соответствующую тестовую сборку, включите нужный режим и запустите приложенный `Test-Neeo.cmd`. В стандартном профиле YouTube приложение проверяет загрузку миниатюры, а скрипт дополнительно запрашивает первые 64 КиБ видео [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). Если прямую загрузку подтвердить нельзя, скрипт может открыть отдельное окно YouTube без звука на срок до 25 секунд. Окно использует временный профиль WebView2. Его можно закрыть, чтобы пропустить воспроизведение. Успешная проба не гарантирует плавного воспроизведения. [Описание проверок и отчёта](docs/testing.md#диагностика-windows) приведено в руководстве по тестированию.
 
+### AntiDPI для Android · тестовая версия
+
+На главной отключите VPN, выберите AntiDPI и разрешите Android создать локальное VPN-подключение. Root, подписка и удалённый VPN-сервер для этого режима не нужны. Android показывает значок VPN, но сайты видят ваш обычный IP. Одновременно запустить другой VPN в этом профиле нельзя.
+
+Для YouTube, Discord и Telegram Web клиент отдельно сравнивает обычный HTTPS, деление записей TLS, деление пакетов TCP и их сочетание. При включённом автоматическом управлении проверка идёт при запуске режима, раз в час и при смене сети. Результаты доступны в «Стратегиях». Отключите автоматическое управление, чтобы выбрать вариант вручную или изменить список ресурсов.
+
+Обработка применяется к новым HTTPS-соединениям на TCP 443, если доступно имя сайта. QUIC, голосовой UDP и собственные протоколы мессенджеров идут напрямую. Воспроизведение видео и работу приложений проверяйте отдельно. В режиме VPN доступны помощь при установке совместимых TLS-соединений и обновление подписок по HTTPS.
+
 ### Структура приложения
 
 1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
@@ -196,6 +204,14 @@ VPN assistance is also on by default. It applies only to the outer TLS connectio
 In automatic mode, each new VPN session starts with standard TLS. If connection setup is reset or times out, the client tries available alternatives with the same server. Once it receives a response, Neeo remembers the working option for that network and server. A subscription download can retry only after a TLS failure before the HTTP request is sent. A manually pinned strategy takes priority.
 
 For Windows diagnostics, install the matching test build, activate the mode you want to check and run the supplied `Test-Neeo.cmd`. In the default YouTube profile, the app checks a thumbnail, and the script also requests the first 64 KiB of [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). If the direct download cannot be confirmed, the script may open a separate muted YouTube window for up to 25 seconds. The window uses a temporary WebView2 profile. Close it to skip playback. A successful probe does not guarantee smooth playback. The [testing guide](docs/testing.md#диагностика-windows) describes the checks and the report.
+
+### AntiDPI for Android · test version
+
+Disconnect the VPN on Home, select AntiDPI and allow Android to create a local VPN connection. This mode requires no root access, subscription or remote VPN server. Android shows a VPN icon, but sites see your usual IP address. Another VPN cannot run concurrently in the same profile.
+
+For YouTube, Discord and Telegram Web, the client compares ordinary HTTPS, TLS record splitting, TCP packet splitting and a combination of both separately for each service. Automatic management runs checks at startup, hourly and on network changes. Open Strategies to view results. Disable automatic management to select a strategy manually or edit the list of resources.
+
+Processing applies to new HTTPS connections on TCP 443 with a visible server name. QUIC, UDP voice traffic and native messaging protocols pass through unchanged. Check video playback and native apps separately. VPN mode supports assistance for compatible TLS connections and HTTPS subscription updates.
 
 ### Application Structure
 
