@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
@@ -66,21 +65,10 @@ type localDialer struct {
 	mode     string
 	owner    func() string
 	telegram antidpi.TelegramObserver
-	route    func(netip.AddrPort, antidpi.RouteDial) func(error)
 }
 
 func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
-	var complete func(error)
-	if d.telegram != nil && d.route != nil && addr.IsIP() {
-		direct := d.Dialer
-		complete = d.route(netip.AddrPortFrom(addr.Addr.Unmap(), addr.Port), func(check context.Context, target netip.AddrPort) (net.Conn, error) {
-			return direct.DialContext(check, "tcp", M.SocksaddrFromNetIP(target))
-		})
-	}
 	conn, err := d.Dialer.DialContext(ctx, network, addr)
-	if complete != nil {
-		complete(err)
-	}
 	if d.telegram != nil {
 		if err != nil {
 			d.telegram(antidpi.TelegramFailed, err)
@@ -125,61 +113,35 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 			dialer = localDialer{Dialer: o.Outbound, mode: mode}
 		}
 	}
-	if observe := o.telegramFlow(m, false); observe != nil {
+	if observe := o.telegramFlow(m); observe != nil {
 		// This narrow app+address rule does not infer a login from a dial.
-		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: observe, route: o.policy.route}
+		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: observe}
 	}
 	o.manager.NewConnection(ctx, dialer, conn, m, close)
 }
 
-// Observe public flows before applying the native TCP rule. Each flow has
-// one outcome. Outside configured ranges only a known Telegram owner counts.
-// A nil callback always leaves the existing transport and voice policy intact.
-func (o *localOutbound) telegramFlow(m adapter.InboundContext, udp bool) antidpi.TelegramObserver {
+// Ask Android for the owner only after the transport and address match.
+func (o *localOutbound) telegramFlow(m adapter.InboundContext) antidpi.TelegramObserver {
 	src, dst := m.Source, m.Destination
-	if o.policy.telegram == nil || !dst.IsIP() || !antidpi.PublicProbeIP(dst.Addr) {
+	if o.policy.telegram == nil || o.finder == nil || !src.IsIP() || !dst.IsIP() ||
+		m.Protocol == C.ProtocolTLS || m.Protocol == C.ProtocolHTTP ||
+		(dst.Port != 443 && dst.Port != 80 && dst.Port != 5222) || !antidpi.PublicProbeIP(dst.Addr) {
 		return nil
 	}
-	web := m.Protocol == C.ProtocolTLS || m.Protocol == C.ProtocolHTTP
-	port := dst.Port == 443 || dst.Port == 80 || dst.Port == 5222
-	matched, observe := o.policy.telegram(dst.Addr, !udp && !web && port)
+	observe := o.policy.telegram(dst.Addr)
 	if observe == nil {
 		return nil
 	}
-	var name string
-	if o.finder != nil && src.IsIP() {
-		req := &adapter.FindConnectionOwnerRequest{
-			IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port),
-			DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
-		}
-		if udp {
-			req.IpProtocol = 17
-		}
-		name = o.finder.VoiceOwner(req)
-	}
+	name := o.finder.VoiceOwner(&adapter.FindConnectionOwnerRequest{
+		IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port),
+		DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
+	})
 	switch name {
 	case "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.messenger.beta":
-		switch {
-		case udp:
-			observe(antidpi.TelegramUDP, nil)
-		case web:
-			observe(antidpi.TelegramWeb, nil)
-		case !matched:
-			observe(antidpi.TelegramOutside, nil)
-		case !port:
-			observe(antidpi.TelegramPort, nil)
-		default:
-			observe(antidpi.TelegramMatched, nil)
-			return observe
-		}
+		observe(antidpi.TelegramMatched, nil)
+		return observe
 	case "":
-		if matched {
-			observe(antidpi.TelegramUnknownOwner, nil)
-		}
-	default:
-		if matched {
-			observe(antidpi.TelegramOtherOwner, nil)
-		}
+		observe(antidpi.TelegramUnknownOwner, nil)
 	}
 	return nil
 }
@@ -204,7 +166,6 @@ func (o *localOutbound) voiceOwner(src, dst M.Socksaddr) string {
 
 func (o *localOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, m adapter.InboundContext, close N.CloseHandlerFunc) {
 	var dialer N.Dialer = o.Outbound
-	o.telegramFlow(m, true)
 	dst, src := m.Destination, m.Source
 	if dst.IsIP() && antidpi.PublicProbeIP(dst.Addr) && !m.UDPConnect {
 		mode := "direct"

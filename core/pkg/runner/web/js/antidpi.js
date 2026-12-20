@@ -29,7 +29,6 @@ function dpiHome(local, on, button, label) {
 }
 function dpiSync(next) {
   const d = next.antidpi;
-  renderRouteTest(d);
   if (dpiSaving) return;
   if (!dpiData || (d.telegram_version !== dpiData.telegram_version && dpiEl('view-strategies').classList.contains('active')) ||
       d.running !== dpiData.running || d.published !== dpiData.published || d.revision !== dpiData.revision || next.config || next.nodes ||
@@ -204,7 +203,6 @@ function dpiTelegramState(s) {
   if (v.tcp_connected) return t('dpi.appConnected');
   if (v.tcp_failed) return t('dpi.appFailed');
   if ([v.ipv4,v.ipv6].some(f=>f?.matched)) return t('dpi.appPending');
-  if ([v.ipv4,v.ipv6].some(f=>f?.outside_ranges || f?.other_port || f?.tls_http || f?.udp)) return t('dpi.appSkipped');
   return v.unknown_owner ? t('dpi.ownerUnknown') : t('dpi.noAttempts');
 }
 function dpiTelegramRows(v) {
@@ -213,14 +211,12 @@ function dpiTelegramRows(v) {
     const causes = ['timeout','reset','refused','unreachable','cancelled','denied','other']
       .filter(k => f[k]).map(k => t('dpi.fail.'+k)+' × '+Number(f[k]));
     if (f.matched > count) causes.push(t('dpi.appWait',{n:Number(f.matched)-count}));
-    const skipped = {outside_ranges:t('dpi.appRange'),other_port:t('dpi.appPort'),tls_http:'TLS / HTTP',udp:'UDP',other_owner:t('dpi.appOther')};
-    for (const [k,label] of Object.entries(skipped)) if (f[k]) causes.push(label+' × '+Number(f[k]));
     if (f.unknown_owner) causes.push(t('dpi.ownerUnknown')+' × '+Number(f.unknown_owner));
     const total = count ? t('dpi.appCounts',{connected:Number(f.tcp_connected),total:count,replies:Number(f.received_data)}) : causes.length ? '' : t('dpi.noAttempts');
     return '<div class="dpi-pad"><div class="dpi-line"><b>'+(family==='ipv4'?'IPv4':'IPv6')+'</b><span>'+total+'</span></div>'+
       (causes.length ? '<small>'+causes.join(' · ')+'</small>' : '')+'</div>';
   }).join('');
-  return rows+(v.sample_limited ? '<small class="dpi-pad">'+t('dpi.appLimit')+'</small>' : '');
+  return rows;
 }
 function dpiTelegramStats(s) {
   const v = dpiData.telegram_android;
@@ -592,56 +588,4 @@ async function dpiRestore() {
   if (!await confirmDisconnect(() => t('dpi.reset'), () => t('dpi.restore'), () => t('dpi.restore'))) return;
   const defaults = dpiData.defaults;
   dpiChange('services', [...defaults,...dpiData.config.services.filter(s => !defaults.some(d => s.id === d.id))]);
-}
-
-function routeValue(sample) {
-  if (!sample) return '—';
-  const ms = Number(sample.ms)+' '+t('dpi.ms');
-  const failure = sample.protect==='failed' ? t('routeTest.protect') : sample.bind==='failed' ? t('routeTest.bind') :
-    I18N[currentLang]['dpi.fail.'+sample.failure] || t('dpi.failed');
-  return sample.ok ? '<span class="dpi-ok">'+ms+'</span>' :
-    '<span class="dpi-warn">'+esc(failure)+'</span><br><small>'+ms+'</small>';
-}
-function routeContents(d) {
-  const r = d.telegram_route, phase = r?.phase;
-  const active = ['waiting','checking','ready','baseline','stopping'].includes(phase);
-  const title = phase ? t('routeTest.'+phase) : t(d.local && d.running ? 'routeTest.intro':'routeTest.enable');
-  let content = '<div role="status">'+esc(title)+'</div>';
-  if (r) {
-    const net = r.network==='wifi' ? 'Wi-Fi' : r.network==='ethernet' ? 'Ethernet' :
-      t(r.network==='cellular'?'routeTest.cellular':'routeTest.other');
-    const stamp = new Date(r.at_ms).toLocaleString(currentLang);
-    content += '<small>'+esc(net+' · '+stamp)+'</small>';
-    if (r.rows?.length) {
-      const paths = {app:t('routeTest.appPath'), direct:t('routeTest.directPath'),bound:t('routeTest.boundPath'),
-        engine:t('routeTest.enginePath'),off:t('routeTest.offPath')};
-      content += '<table><thead><tr><th>TCP</th>'+r.rows.map(row=>'<td>'+esc(row.family)+'</td>').join('')+'</tr></thead><tbody>'+
-        Object.entries(paths).map(([key,label])=>'<tr><th scope="row">'+label+'</th>'+
-          r.rows.map(row=>'<td>'+routeValue(row[key])+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-      for (const row of r.rows) if (row.verdict) content+='<div><b>'+esc(row.family)+'</b> · '+esc(t('routeTest.'+row.verdict))+'</div>';
-    }
-  }
-  const id = Number(r?.id||0);
-  const action = (name,label,style='sec') => '<button class="btn '+style+'" onclick="routeAction(\''+name+'\','+id+')">'+label+'</button>';
-  let buttons = phase==='ready' ? action('off',t('routeTest.off'),'accent') : '';
-  if (['waiting','checking','ready'].includes(phase)) buttons += action('cancel',t('routeTest.cancel'));
-  if (!active && d.running && d.local) buttons += action('start',t('routeTest.start'));
-  if (r?.rows?.length && !active) buttons+='<button class="btn sec" onclick="exportAntiDPI(this)">'+t('logs.dpiExport')+'</button>';
-  if (buttons) content+='<div class="dpi-line">'+buttons+'</div>';
-  return content;
-}
-let routeRenderKey = '';
-function renderRouteTest(d) {
-  const card = dpiEl('routeTest');
-  card.hidden = !d.mobile;
-  if (card.hidden) return;
-  const key = JSON.stringify([currentLang,d.running,d.local,d.telegram_route]);
-  if (key===routeRenderKey) return;
-  routeRenderKey = key;
-  dpiEl('routeTestBody').innerHTML = routeContents(d);
-}
-async function routeAction(name,run) {
-  if (dpiSaving || busyConnecting) return;
-  if (name==='off' && !await confirmDisconnect(()=>t('routeTest.confirm'),()=>t('routeTest.title'),()=>t('routeTest.off'))) return;
-  await dpiPost({action:'route-'+name,run});
 }

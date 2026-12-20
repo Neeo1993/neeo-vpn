@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -46,15 +47,62 @@ func clearPending(dir string) error {
 	return nil
 }
 
+// The SYS can be replaced immediately even when a later DLL rename or
+// scheduling request fails. Keep the prior SYS in memory only for this step.
+func driverRollback(path string, incoming antiDPIFile) (func() error, error) {
+	st, err := os.Lstat(path)
+	missing := os.IsNotExist(err)
+	var previous []byte
+	if !missing {
+		if err != nil {
+			return nil, err
+		}
+		if !st.Mode().IsRegular() || st.Size() > 32<<20 {
+			return nil, os.ErrInvalid
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		previous, err = io.ReadAll(io.LimitReader(f, st.Size()+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(previous)) != st.Size() {
+			return nil, os.ErrInvalid
+		}
+	}
+	return func() error {
+		// Never overwrite a file that has changed since our replacement.
+		if same, err := incoming.matches(path); err != nil {
+			return err
+		} else if !same {
+			return fmt.Errorf("%s: %w", path, os.ErrInvalid)
+		}
+		if missing {
+			return os.Remove(path)
+		}
+		_, err := writeAsset(bytes.NewReader(previous), path)
+		return err
+	}, nil
+}
+
 // Resolve both WinDivert components before changing the client. Never queue
 // deletion of the existing driver. A failed queue request must leave it usable.
 func (u driverUpdate) install(dir string, pack antiDPIPackage) (total int64, err error) {
 	if err = clearPending(dir); err != nil {
 		return 0, err
 	}
+	var undo func() error
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, clearPending(dir))
+			if undo != nil {
+				if e := undo(); e != nil {
+					err = errors.Join(err, fmt.Errorf("WinDivert rollback: %w", e))
+				}
+			}
 		}
 	}()
 	deferred := false
@@ -78,8 +126,19 @@ func (u driverUpdate) install(dir string, pack antiDPIPackage) (total int64, err
 				deferred = true
 			}
 		}
+		var restore func() error
+		if !deferred && file.name == pack.driver.name {
+			restore, e = driverRollback(dst, file)
+			if e != nil {
+				if !u.locked(e) {
+					return 0, e
+				}
+				deferred = true
+			}
+		}
 		if !deferred {
 			if _, e = u.replace(file, dir); e == nil {
+				undo = restore
 				continue
 			}
 			// Failure to create/write our temporary file isn't a driver lock.

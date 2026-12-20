@@ -1,7 +1,6 @@
 package com.neeovpn.android.core
 
 interface CoreCallback {
-    fun diagnosticNetwork(fd: Int): String
     fun protectFd(fd: Int): Boolean
     fun openTun(tunJson: String): Int
     fun closeTun()

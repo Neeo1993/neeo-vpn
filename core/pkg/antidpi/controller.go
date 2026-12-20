@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
 type Probe struct {
@@ -56,23 +54,22 @@ type Result struct {
 	Scores         []Score   `json:"scores"`
 }
 type State struct {
-	Route           *RouteReport `json:"telegram_route,omitempty"`
-	TelegramVersion uint64       `json:"telegram_version,omitempty"`
-	Mobile          bool         `json:"mobile,omitempty"`
-	Background      bool         `json:"background,omitempty"`
-	Quick           bool         `json:"quick,omitempty"`
-	Published       uint64       `json:"published"`
-	DriverUpdate    string       `json:"driver_update,omitempty"`
-	Generation      uint64       `json:"-"`
-	Local           bool         `json:"local"`
-	Running         bool         `json:"running"`
-	Since           time.Time    `json:"since"`
-	Revision        uint64       `json:"revision"`
-	Version         uint64       `json:"version"`
-	Testing         string       `json:"testing"`
-	Done            int          `json:"done"`
-	Total           int          `json:"total"`
-	Error           string       `json:"error"`
+	TelegramVersion uint64    `json:"telegram_version,omitempty"`
+	Mobile          bool      `json:"mobile,omitempty"`
+	Background      bool      `json:"background,omitempty"`
+	Quick           bool      `json:"quick,omitempty"`
+	Published       uint64    `json:"published"`
+	DriverUpdate    string    `json:"driver_update,omitempty"`
+	Generation      uint64    `json:"-"`
+	Local           bool      `json:"local"`
+	Running         bool      `json:"running"`
+	Since           time.Time `json:"since"`
+	Revision        uint64    `json:"revision"`
+	Version         uint64    `json:"version"`
+	Testing         string    `json:"testing"`
+	Done            int       `json:"done"`
+	Total           int       `json:"total"`
+	Error           string    `json:"error"`
 }
 type stored struct {
 	Config   Config
@@ -105,10 +102,8 @@ type platform interface {
 }
 
 type Controller struct {
-	route   *routeRun
-	routeID uint64
-	mu      sync.Mutex
-	mobile  bool
+	mu     sync.Mutex
+	mobile bool
 	platform
 	path            string
 	data            stored
@@ -126,16 +121,12 @@ type Controller struct {
 	telegram        NativeTelegram
 	telegramEpoch   uint64
 	telegramHistory []TelegramSession
-	telegramLimit   *rate.Limiter
 }
 
 func open(ctx context.Context, dir string, p platform) *Controller {
 	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
 	_, c.mobile = p.(*mobilePlatform)
 	c.state.Mobile = c.mobile
-	if c.mobile {
-		c.telegramLimit = rate.NewLimiter(16, 32)
-	}
 	if m, ok := p.(*mobilePlatform); ok && m.tcp == nil {
 		m.configure(m.features)
 	}
@@ -379,9 +370,6 @@ func (c *Controller) commit(d stored, network string) error {
 	if network != c.net {
 		c.event("network_changed", "", "", 0, 0)
 	}
-	if c.route != nil && (!d.Config.Local || !reflect.DeepEqual(d.Config, c.data.Config) || network != c.net) {
-		c.endRouteLocked("interrupted")
-	}
 	c.data = d
 	c.net = network
 	c.state.Local = d.Config.Local
@@ -526,7 +514,6 @@ func (c *Controller) start(test bool, id string) error {
 	}
 	c.state.Version++
 	if c.mobile {
-		c.endRouteLocked("interrupted")
 		c.rotateTelegram("restarted")
 		c.state.Running = true
 		c.state.Since = time.Now()
@@ -555,9 +542,6 @@ func (c *Controller) Stop(close bool) {
 	defer c.mu.Unlock()
 	if c.state.Running {
 		c.event("stopped", "", "", 0, 0)
-	}
-	if c.route != nil && (close || c.state.Route.Phase != "stopping") {
-		c.endRouteLocked("interrupted")
 	}
 	c.closed = c.closed || close
 	c.cancelTest()
@@ -697,10 +681,11 @@ func (c *Controller) startTest(id string, manual bool) error {
 }
 
 func (c *Controller) finish(epoch uint64, results map[string]Result) {
-	c.publishScores(epoch, results, true)
+	c.publishScores(epoch, results, 0, true)
 }
 
-func (c *Controller) publishScores(epoch uint64, results map[string]Result, final bool) bool {
+// Scores accumulate across the sweep for selection. Log only the new batch.
+func (c *Controller) publishScores(epoch uint64, results map[string]Result, batchStart int, final bool) bool {
 	// A plan change restarts the Windows process. Keep a live comparison
 	// on one plan, even when automatic measurements finish mid-check.
 	for {
@@ -769,7 +754,7 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 		if strings.HasPrefix(id, "tls:") {
 			continue
 		}
-		for _, score := range r.Scores[max(0, len(r.Scores)-3):] {
+		for _, score := range r.Scores[batchStart:] {
 			c.event("measured", id, score.Strategy, score.OK, score.Total)
 		}
 		c.event("selected", id, next[id].Choice, 0, 0)

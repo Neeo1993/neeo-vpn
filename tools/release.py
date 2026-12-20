@@ -38,6 +38,23 @@ def verify_dlls():
         require(digest(ASSETS/name) == expected, "Не совпадает SHA-256 " + name)
 
 
+def verify_antidpi(archive, probe):
+    # Compare the unpacked files with the exact pins checked at startup.
+    src = (ROOT/"core/pkg/antidpi/native_windows.go").read_text()
+    table = re.search(r'var runtimeFiles = map\[string\]string\{([^}]+)\}', src)
+    require(table, "Не найдены контрольные суммы AntiDPI")
+    pins = dict(re.findall(r'"([^"]+)":\s*"([0-9a-f]{64})"', table[1]))
+    with zipfile.ZipFile(archive) as z:
+        names = set(pins) | {"neeo-probe-0.exe", "zapret-license.txt"}
+        require(pins and sorted(z.namelist()) == sorted(names), "Неверный состав пакета AntiDPI")
+        for name, expected in pins.items():
+            require(hashlib.sha256(gzip.decompress(z.read(name))).hexdigest() == expected,
+                    "Не совпадает SHA-256 AntiDPI " + name)
+        require(gzip.decompress(z.read("neeo-probe-0.exe")) == probe.read_bytes(),
+                "Неверная утилита проверки AntiDPI")
+        require(gzip.decompress(z.read("zapret-license.txt")).strip(), "Нет лицензии AntiDPI")
+
+
 def verify_gradle():
     wrapper = ANDROID / "gradle/wrapper"
     require(digest(wrapper/"gradle-wrapper.jar") ==
@@ -143,9 +160,7 @@ def build(release, folder, version, code, windows_only=False):
                 "В приложении отсутствует контрольная сумма утилиты AntiDPI")
         archive = ASSETS/"antidpi.gz"
         require(archive.read_bytes() in setup, "Нет пакета AntiDPI")
-        with zipfile.ZipFile(archive) as z:
-            require(gzip.decompress(z.read("neeo-probe-0.exe")) == (work/"neeo-probe.exe").read_bytes(),
-                    "Неверная утилита проверки AntiDPI")
+        verify_antidpi(archive, work/"neeo-probe.exe")
         if windows_only:
             script = (ROOT/"tools/Test-Neeo.cmd").read_text(encoding="ascii")
             require(script.count("@PROBE_SHA256@")==1, "Неверный шаблон диагностики")

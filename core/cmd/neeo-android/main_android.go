@@ -58,15 +58,6 @@ func goStartCore(cDataDir *C.char) *C.char {
 	})
 
 	mgr.SetAndroidHooks(&runner.AndroidHooks{
-		RouteNetwork: func(fd int) string {
-			value := C.android_diagnostic_network(C.int(fd))
-			if value == nil {
-				return ""
-			}
-			defer C.free(unsafe.Pointer(value))
-			return C.GoString(value)
-		},
-		RouteProtect: func(fd int) bool { return C.android_protect_fd(C.int(fd)) != 0 },
 		GetSystemDNS: func() string {
 			cRes := C.android_get_system_dns()
 			if cRes == nil {

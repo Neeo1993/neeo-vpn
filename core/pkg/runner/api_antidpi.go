@@ -108,7 +108,6 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Action   string          `json:"action"`
-		Run      uint64          `json:"run"`
 		ID       string          `json:"id"`
 		Revision uint64          `json:"revision"`
 		Strategy string          `json:"strategy"`
@@ -143,24 +142,6 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		err = m.dpi.Save(req.Revision, *req.Config)
 		if err == nil {
 			m.notifyStatus()
-		}
-	case "route-start", "route-cancel", "route-off":
-		m.mu.Lock()
-		hooks := m.androidHooks
-		m.mu.Unlock()
-		d := m.dpi.State()
-		if !d.Mobile || hooks == nil || !d.Local || !d.Running || m.pending != nil || m.applied().State != engine.StateDisconnected {
-			err = errors.New("stale")
-		} else if req.Action == "route-start" {
-			err = m.dpi.BeginRouteCheck(m.lifeCtx, antidpi.RouteHooks{Network: hooks.RouteNetwork, Protect: hooks.RouteProtect})
-		} else if req.Action == "route-cancel" {
-			err = m.dpi.CancelRoute(req.Run)
-		} else if err = m.dpi.ConfirmRoute(req.Run); err == nil {
-			_, err = m.stopLocked()
-			m.dpi.FinishRouteStop(req.Run, err == nil)
-			if err != nil {
-				err = errors.New("routeStopFailed")
-			}
 		}
 	case "choose":
 		err = m.dpi.Choose(req.Revision, req.ID, req.Strategy)

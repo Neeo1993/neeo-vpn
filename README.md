@@ -14,6 +14,8 @@ README описывает текущую ветку. Список изменен
 
 ### Возможности
 
+- **[Локальный режим AntiDPI](#antidpi-ru)** для Windows и Android с автоматическим подбором стратегий по сервисам и сетям.
+
 - **Поддержка современных протоколов**:
   - `VLESS` (Vision, REALITY, XHTTP + ECH, `fm`/`finalmask`, `vcn`/`pcs`)
   - `Hysteria2`, `TUIC`, `NaiveProxy`, `VMess`, `Trojan`, `Shadowsocks`
@@ -48,56 +50,50 @@ README описывает текущую ветку. Список изменен
   - **Windows**: установщик `neeo-vpn-setup.exe` с регистрацией в системе и деинсталлятором, системный трей с цветовой индикацией статуса (зелёная / красная рамка) и быстрым подключением, автозапуск с Windows, сворачивание в трей, опциональные пресеты маршрутизации для РФ (`RU-NET`, `RU-NET allVPN`).
   - **Android**: нативное приложение `neeo-vpn-android-arm64.apk`, плитка быстрых настроек (Quick Settings Tile), постоянное уведомление в шторке с отображением режима, сервера и кнопкой подключения, автозапуск после перезагрузки и управление оптимизацией батареи.
 
-### AntiDPI для Windows · тестовая версия
+<a id="antidpi-ru"></a>
 
-При обновлении Neeo сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
+### AntiDPI · подготовка к 0.9.0
 
-На главной выберите VPN или AntiDPI. Для смены режима сначала отключитесь. AntiDPI работает без туннеля. В стандартном списке три сервиса — YouTube, Discord и Telegram. Обновление сохраняет изменённые и добавленные сервисы.
+В Neeo два режима. **VPN** подключается к выбранному серверу. **AntiDPI** обрабатывает соединения выбранных сервисов на устройстве. Для него не нужны подписка и удалённый сервер. Трафик идёт через вашего провайдера.
 
-«Управлять стратегиями автоматически» включено по умолчанию. При запуске AntiDPI, раз в час и после смены сети Neeo проверяет сервисы, сохраняет результаты по сети и применяет рабочие варианты. На HTTPS проверяются отмеченные домены, на HTTP/3 — первый отмеченный домен. Быстрый подбор длится до четырёх минут. Затем Neeo проверяет оставшиеся варианты по одному в фоне и перепроверяет действующую стратегию перед заменой. Для Discord проверяется загрузка стандартного аватара с CDN. Если HTTPS работает, а соединение по HTTP/3 не установилось за отведённое время, статус HTTP/3 будет «Не подтверждён». На общий результат диагностики влияют только активные варианты.
+1. На главной отключитесь, выберите **AntiDPI** и нажмите кнопку подключения. На Android подтвердите системный запрос VPN.
+2. Откройте YouTube, Discord или Telegram. Для этих трёх сервисов уже есть правила. При запуске режима, раз в час и после смены сети Neeo проверяет варианты и автоматически применяет подходящие для этой сети.
+3. В **«Стратегиях»** откройте сервис. Для HTTPS по TCP и HTTP/3 по QUIC видны отдельные результаты. Если сайт не поддерживает HTTP/3, ориентируйтесь на HTTPS. Новые настройки применяются к новым соединениям.
 
-Если выбранная стратегия работает, Neeo реже повторяет неудачные проверки на этой сети. После двух серий тайм-аутов всего каталога QUIC при рабочем HTTPS Neeo временно проверяет только прямое подключение и текущую стратегию QUIC. Ручная проверка охватывает весь каталог.
+**Ручной выбор.** Раскройте «Настройки» → AntiDPI и выключите «Управлять стратегиями автоматически». В «Стратегиях» откройте сервис и протокол, посмотрите параметры и замеры, нажмите «Применить» для текущей сети или «Закрепить стратегию» для всех сетей. Можно изменить список ресурсов, выбрать сайты для проверки, запустить полный тест и отдельно настроить периодические проверки. В автоматическом режиме ручное редактирование заблокировано, закрепления сохраняются. Обновление сохраняет ваши сервисы и настройки.
 
-В «Стратегиях» можно начать полную проверку и посмотреть замеры по каждому сервису. Чтобы самому выбрать вариант, отключите автоматическое управление в настройках AntiDPI. Откройте сервис, выберите HTTPS или QUIC и нажмите «Применить» в строке стратегии. «Закрепить стратегию» сохраняет выбор для всех сетей. Можно изменить ресурсы сервиса и отдельно включить периодические проверки. При обновлении установок с ручными закреплениями или отключённым автоподбором остаётся ручное управление.
+**Помощь при подключении VPN.** Опция «Использовать AntiDPI для VPN-соединения» включена по умолчанию. Она относится к внешнему TLS-соединению совместимых узлов sing-box и загрузке подписок по HTTPS. В автоматическом режиме Neeo начинает с обычного TLS. При обрыве или тайм-ауте на этапе подключения клиент пробует другие варианты с тем же сервером и запоминает рабочий вариант для этой сети. Ручное закрепление имеет приоритет при выключенном автоматическом управлении. Уже отправленный запрос подписки не повторяется. Эта настройка не меняет работу Xray, REALITY, ECH, NaiveProxy и QUIC-серверов.
 
-Включая контроль без обработки, доступны 58 вариантов TCP и 14 QUIC. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) взяты 45 вариантов TLS и 13 QUIC. Одинаковые правила объединены.
+#### Windows x64
 
-В режиме AntiDPI настройка «Голосовые вызовы» по умолчанию включена. Она помогает установить голосовое соединение в Discord и Telegram Desktop. Если вы уже отключили эту настройку, обновление оставит её выключенной. В браузерах для Discord обрабатываются только отдельные сигналы. Открытие страницы не подтверждает воспроизведение видео или звук в звонке. Проверьте их отдельно.
+Для локальной обработки Neeo использует winws2 и Lua из [zapret2](https://github.com/bol-van/zapret2) v1.0.9 и драйвер [WinDivert](https://github.com/basil00/WinDivert). В режиме VPN winws2 не запускается. В каталоге 58 вариантов TCP и 14 QUIC с учётом прямого подключения. Из [Flowseal / zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) 2.0.0 взяты 45 профилей TLS и 13 QUIC после объединения одинаковых правил.
 
-Помощь для VPN также включена по умолчанию. Она касается только внешнего TLS-соединения совместимого сервера sing-box и HTTPS-загрузки подписок. В режиме VPN клиент не запускает winws2. В «Настройках» обе функции можно отключить независимо.
+Быстрый подбор занимает до четырёх минут. При нехватке времени Neeo проверяет оставшиеся варианты по одному в фоне и перепроверяет действующую стратегию перед заменой. При рабочем HTTPS после двух серий тайм-аутов всего каталога QUIC клиент временно проверяет только прямое подключение и текущую стратегию QUIC. Ручной тест охватывает весь каталог.
 
-При автоматическом выборе каждое новое подключение VPN начинается с обычного TLS. Если при установлении соединения произошёл обрыв или тайм-аут, клиент пробует доступные варианты с тем же сервером. Получив ответ, Neeo запоминает рабочий вариант для этой сети и сервера. Для подписки повторная попытка допустима только при сбое TLS до отправки HTTP-запроса. Явно закреплённая стратегия имеет приоритет.
+При обновлении установщик сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
 
-Для приложения Telegram действуют отдельные правила по 11 сетям IPv4 и 5 сетям IPv6. На Windows они применяются к Telegram.exe, на Android 10 и новее — к распознанному приложению Telegram. При прямом подключении на порты TCP 80, 443 и 5222 Neeo разделяет начало первого сообщения. Проверка Telegram Web не подтверждает работу приложения.
+#### Android arm64
 
-На Windows и Android откройте «Логи» → «Выгрузить AntiDPI» сразу после воспроизведения проблемы. JSON содержит последние события текущего процесса, выбор стратегий и сохранённые результаты проверок без адресов сайтов и ссылок на подписки. На Windows в «Настройки» → «Логи и диагностика» → «Журнал AntiDPI» доступна кнопка «Проверить и скачать» для свежих проб. На Android системное меню позволяет выбрать, куда отправить файл.
+Режим работает без root. Neeo использует локальный Android VpnService, поэтому система показывает значок VPN. Одновременно запустить другой VPN в этом профиле нельзя. Для выбранных доменов обработка применяется к новым соединениям TCP и UDP на порту 443, когда доступно имя сайта.
 
-Для дополнительной проверки воспроизведения на Windows можно запустить `Test-Neeo.cmd` из соответствующего комплекта. В стандартном профиле YouTube приложение проверяет загрузку миниатюры, а скрипт дополнительно запрашивает первые 64 КиБ видео [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). Если прямую загрузку подтвердить нельзя, скрипт может открыть отдельное окно YouTube без звука на срок до 25 секунд. Окно использует временный профиль WebView2. Его можно закрыть, чтобы пропустить воспроизведение. Успешная проба не гарантирует плавного воспроизведения. [Описание проверок и отчёта](docs/testing.md#диагностика-windows) приведено в руководстве по тестированию.
+Доступны 47–53 варианта TCP и 8 UDP, включая прямое подключение. По методам [ByeDPI](https://github.com/hufrea/byedpi) и [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid) реализованы до 46 профилей TCP и 5 UDP. При запуске ядро проверяет поддержку TCP Fake и Drop SACK на устройстве. Из [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) адаптированы три схемы деления начального сообщения TLS и два профиля QUIC. Отдельный прокси не запускается.
 
-### AntiDPI для Android · тестовая версия
+Автоматическая проверка занимает до четырёх минут. При стабильном доступе хватает шести вариантов HTTPS и трёх HTTP/3. Остальные чередуются в следующих сериях. Веб-проверка пробует до двух адресов IPv4 и двух IPv6. Если в обоих раундах все первые кандидаты не смогли установить TCP-соединение с основным сайтом, подбор HTTPS для этого сервиса приостанавливается до следующей серии. Выбор сохраняется, проверка QUIC продолжается.
 
-На главной отключите VPN, выберите AntiDPI и разрешите Android создать локальное VPN-подключение. Root, подписка и удалённый VPN-сервер для этого режима не нужны. Android показывает значок VPN. Одновременно запустить другой VPN в этом профиле нельзя.
+#### Telegram, звонки и журнал
 
-Для YouTube, Discord и Telegram Web клиент отдельно выбирает стратегии HTTPS и HTTP/3. Доступны от 47 до 53 вариантов TCP и 8 UDP, включая прямое соединение в каждой группе. По методам [ByeDPI](https://github.com/hufrea/byedpi) и [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid) реализованы до 46 профилей TCP и 5 профилей QUIC без root. При запуске ядра локальная проверка определяет, доступны ли TCP Fake и Drop SACK. Совместимые варианты добавляются в автоподбор. Названия стратегий содержат источник, например ByeDPI или Flowseal. Откройте стратегию, чтобы посмотреть её параметры. Отдельный прокси не запускается. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) адаптированы три схемы деления начального сообщения TLS и два профиля QUIC. При включённом автоматическом управлении проверка идёт при запуске режима, раз в час и при смене сети. Если сервис стабильно доступен, быстрый проход завершается после шести вариантов TCP и трёх UDP. Остальные чередуются при следующих проверках. Результаты доступны в «Стратегиях». Отключите автоматическое управление, чтобы выбрать вариант вручную или изменить список ресурсов.
-
-Для сравнения маршрутов включите AntiDPI, откройте «Логи» → «Диагностика Telegram» и нажмите «Начать проверку». Откройте Telegram и отправьте сообщение. Neeo ждёт новое подключение до минуты. Вернитесь в «Логи», оставаясь в той же сети. Для последнего замера нажмите «Отключить и сравнить» и подтвердите остановку AntiDPI. Режим останется выключенным. Нажмите «Выгрузить AntiDPI». В JSON сохраняется только последнее сравнение. Для сравнения двух сетей выгрузите отдельный отчёт в каждой. Таймауты сами по себе не доказывают блокировку.
-
-В «Стратегиях» откройте Telegram. В блоке «Приложение Telegram» видны подключения по IPv4 и IPv6, ошибки и первые ответы. В разделе «Прошлые сеансы» и выгрузке AntiDPI остаются до 16 предыдущих непустых сеансов после смены сети и перезапуска режима. История хранится в памяти до очистки логов, истечения срока хранения или завершения процесса Neeo. Для распознанного приложения видны также подключения вне списка сетей, другие порты TCP, TLS/HTTP и UDP. При высокой нагрузке часть дополнительных проверок владельца пропускается.
-
-На Android карточка сервиса отдельно показывает соединение с основным сайтом и результат проверки сохранённой стратегии. Telegram Web проверяет загрузку [WebA и WebK](https://telegram.org/apps) без авторизации. Успешная загрузка страницы и получение данных приложением сами по себе не подтверждают доставку сообщений.
-
-Веб-проверка пробует до двух адресов IPv4 и двух IPv6. Если в первых двух раундах все варианты не смогли установить TCP-соединение с основным сайтом, автоматический перебор HTTPS для этого сервиса останавливается до следующей проверки. Выбор сохраняется. На автоматическую серию отводится до четырёх минут. При ручном запуске доступен весь каталог.
-
-Для выбранных доменов обработка применяется к новым соединениям на TCP и UDP 443 при доступном имени сайта. Проверка HTTP/3 не переходит на TCP. Если сайт не поддерживает HTTP/3, ориентируйтесь на результат HTTPS.
-
-«Голосовые вызовы» включены по умолчанию. На Android 10 и новее Neeo помогает установить звонок, когда распознаёт приложение Discord или Telegram и служебный пакет UDP. Если владельца соединения определить нельзя, UDP проходит без изменений. Звук в обе стороны и воспроизведение видео проверяйте отдельно. В режиме VPN доступны помощь при установке совместимых TLS-соединений и обновление подписок по HTTPS.
+- **Telegram Web и приложение.** На Android Neeo проверяет загрузку [WebA и WebK](https://telegram.org/apps) без авторизации. Для Telegram.exe на Windows и распознанного приложения на Android 10+ действует отдельное правило для 11 подсетей IPv4 и 5 подсетей IPv6 на TCP 80, 443 и 5222. Обработка первого сообщения возможна после установления TCP-соединения. Если сеть не даёт установить его, веб-версия может работать, а приложение оставаться без связи.
+- **Голосовые вызовы** включены по умолчанию. Neeo обрабатывает установление звонка в Discord и Telegram. На Android 10+ нужны распознанное приложение и служебный пакет UDP. В браузерах Windows поддерживаются отдельные сигналы Discord. Проверка миниатюры YouTube или аватара Discord не подтверждает воспроизведение видео или звук в звонке.
+- **«Логи» → «Выгрузить AntiDPI»** сохраняет JSON на Windows или открывает меню отправки на Android. В отчёте есть события, выбранные стратегии и замеры без адресов сайтов и ссылок на подписки. Выгрузка не запускает новые проверки. На Android в «Стратегиях» → Telegram видны счётчики подключений и первых ответов по IPv4 и IPv6. До 16 прошлых непустых сеансов хранятся в памяти до очистки логов, истечения срока хранения или завершения процесса.
+- На Windows для свежих проб откройте «Настройки» → «Логи и диагностика» → «Журнал AntiDPI» → «Проверить и скачать». Дополнительная [диагностика Windows](docs/testing.md#диагностика-windows) через `Test-Neeo.cmd` из соответствующего комплекта проверяет загрузку фрагмента видео и может открыть временное окно YouTube без звука на срок до 25 секунд.
 
 ### Структура приложения
 
-1. **Главное** — подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
+1. **Главное** — выбор VPN или AntiDPI, подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
 2. **Правила** — выбор набора правил маршрутизации (`.conf`), редактирование правил и параметров `[General]` на отдельном экране и управление модулями (`.sgmodule` / `.conf`).
-3. **Логи** — журналы работы прокси, DNS и ядра, активные соединения.
-4. **Настройки** — оформление, язык интерфейса, автозапуск, автоподключение, восстановление, обновления, выбор приложений для VPN, базы GeoLite2 и параметры сети. Отчёт для поддержки доступен в разделе «Логи и диагностика».
+3. **Стратегии** — выбор и проверка стратегий AntiDPI для каждого сервиса, настройка ресурсов и просмотр замеров.
+4. **Логи** — журналы работы прокси, DNS и ядра, активные соединения и выгрузка отчёта AntiDPI.
+5. **Настройки** — управление AntiDPI, оформление, язык интерфейса, автозапуск, автоподключение, восстановление, обновления, выбор приложений для VPN, базы GeoLite2 и параметры сети. Отчёт для поддержки доступен в разделе «Логи и диагностика».
 
 ### Структура репозитория
 
@@ -163,6 +159,8 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
 
 ### Capabilities
 
+- **[Local AntiDPI mode](#antidpi-en)** on Windows and Android with automatic strategy selection per service and network.
+
 - **Modern Protocol Support**:
   - `VLESS` (Vision, REALITY, XHTTP + ECH, `fm`/`finalmask`, `vcn`/`pcs`)
   - `Hysteria2`, `TUIC`, `NaiveProxy`, `VMess`, `Trojan`, `Shadowsocks`
@@ -197,58 +195,50 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
   - **Windows**: `neeo-vpn-setup.exe` installer with system registration and uninstaller, system tray icon with connection status indicator (green / red border) and quick connect menu, launch on Windows startup, minimize to tray, and optional RF routing presets (`RU-NET`, `RU-NET allVPN`).
   - **Android**: native `neeo-vpn-android-arm64.apk` app, Quick Settings Tile, persistent notification showing status, mode, active server, and a connect/disconnect button, auto-start on boot, and battery optimization management.
 
-### AntiDPI for Windows · test version
+<a id="antidpi-en"></a>
 
-Neeo keeps identical WinDivert files during updates. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
+### AntiDPI · preview for 0.9.0
 
-Select VPN or AntiDPI on Home. Disconnect before switching modes. AntiDPI works without a tunnel. The three default services are YouTube, Discord and Telegram. Updates preserve edited and custom services.
+Neeo has two modes. **VPN** connects to a server you select. **AntiDPI** handles connections to selected services on your device. It needs no subscription or remote server. Traffic goes through your internet provider.
 
-Manage strategies automatically is on by default. When AntiDPI starts, every hour and after a network change, Neeo checks services, saves results per network and applies working options. HTTPS tests cover all marked hosts. HTTP/3 tests use the first marked host. The initial check runs for up to four minutes. Neeo then tests remaining options one at a time in the background and retests the current strategy before switching. The Discord check downloads a default avatar from the CDN. When HTTPS works and the HTTP/3 handshake times out, HTTP/3 is marked Unconfirmed. Only active options affect the overall diagnostic result.
+1. Disconnect on Home, select **AntiDPI** and connect. On Android, approve the system VPN prompt.
+2. Open YouTube, Discord or Telegram. These three services have built-in rules. At startup, every hour and after a network change, Neeo checks the available options and automatically applies suitable strategies for that network.
+3. Open a service in **Strategies**. Results are separate for HTTPS over TCP and HTTP/3 over QUIC. If the site does not support HTTP/3, use the HTTPS result. Changes apply to new connections.
 
-When the selected strategy works, Neeo retries repeated failures less often on that network. If all QUIC options time out twice in a row while HTTPS works, Neeo temporarily checks only the direct connection and the current QUIC strategy. Manual checks cover the full catalog.
+**Manual selection.** Expand Settings → AntiDPI and turn off Manage strategies automatically. In Strategies, open a service and protocol, inspect the settings and measurements, then choose Apply for the current network or Pin strategy for all networks. You can edit resources, select sites to test, run a full check and configure periodic checks separately. Automatic management locks manual editing and retains your pins. Updates preserve your services and settings.
 
-Open Strategies to run a full check and see measurements by service. For manual selection, turn off automatic management in AntiDPI settings. Open a service, choose HTTPS or QUIC and click Apply next to a strategy. Pin strategy keeps it on all networks. You can edit service resources and enable periodic checks separately. Upgrades keep manual management for installations with existing pins or automatic selection turned off.
+**VPN connection assistance.** Use AntiDPI for the VPN connection is on by default. It applies to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. In automatic mode, Neeo starts with standard TLS. If connection setup is reset or times out, it tries alternatives with the same server and remembers a working option for that network. A manual pin takes priority when automatic management is off. It never replays a subscription request that has already been sent. This setting leaves Xray, REALITY, ECH, NaiveProxy and QUIC servers unchanged.
 
-Including the untreated control, there are 58 TCP and 14 QUIC options. These include 45 TLS and 13 QUIC profiles from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0), with duplicates merged.
+#### Windows x64
 
-The Voice calls option is on by default in AntiDPI mode. It handles call setup for Discord and Telegram Desktop. Upgrades keep your saved setting. Browser support covers only specific Discord signals. Loading the site cannot verify video playback or audio in calls. Check those separately.
+Local mode uses winws2 and Lua from [zapret2](https://github.com/bol-van/zapret2) v1.0.9 and the [WinDivert](https://github.com/basil00/WinDivert) driver. VPN mode does not start winws2. The catalog has 58 TCP and 14 QUIC options including direct connections. [Flowseal / zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube) 2.0.0 contributes 45 TLS and 13 QUIC profiles after merging identical rules.
 
-VPN assistance is also on by default. It applies only to the outer TLS connection of compatible sing-box servers and HTTPS subscription downloads. VPN mode does not start winws2. You can turn off either feature independently in Settings.
+Quick selection takes up to four minutes. If time runs out, Neeo checks the remaining options one at a time in the background and retests the current strategy before switching. If HTTPS works and the entire QUIC catalog times out twice in a row, Neeo temporarily checks only the direct connection and the current QUIC strategy. Manual tests cover the full catalog.
 
-In automatic mode, each new VPN session starts with standard TLS. If connection setup is reset or times out, the client tries available alternatives with the same server. Once it receives a response, Neeo remembers the working option for that network and server. A subscription download can retry only after a TLS failure before the HTTP request is sent. A manually pinned strategy takes priority.
+Setup keeps identical WinDivert files. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
 
-The Telegram app has separate rules for 11 IPv4 and 5 IPv6 networks. They apply to Telegram.exe on Windows and to identified Telegram apps on Android 10 or later. For direct connections on TCP ports 80, 443 and 5222, Neeo splits the start of the first message. A successful Telegram Web test does not confirm that the app works.
+#### Android arm64
 
-On Windows and Android, open Logs → Export AntiDPI log immediately after reproducing the issue. The JSON file contains recent events from the current process, strategy selections and saved test results without site addresses or subscription URLs. On Windows, Settings → Logs and diagnostics → AntiDPI log offers Check and download for fresh probes. Android opens the system share sheet so you can choose where to send the file.
+No root access is required. Neeo uses a local Android VpnService, so the system shows a VPN icon. You cannot run a second VPN in the same profile at the same time. For selected domains, processing applies to new TCP and UDP connections on port 443 when the server name is visible.
 
-For an additional Windows playback check, you can run `Test-Neeo.cmd` from the matching test kit. In the default YouTube profile, the app checks a thumbnail, and the script also requests the first 64 KiB of [Big Buck Bunny](https://www.youtube.com/watch?v=YE7VzlLtp-4). If the direct download cannot be confirmed, the script may open a separate muted YouTube window for up to 25 seconds. The window uses a temporary WebView2 profile. Close it to skip playback. A successful probe does not guarantee smooth playback. The [testing guide](docs/testing.md#диагностика-windows) describes the checks and the report.
+There are 47–53 TCP and 8 UDP options including direct connections. Methods from [ByeDPI](https://github.com/hufrea/byedpi) and [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid) are adapted into up to 46 TCP and 5 UDP profiles. At startup the core checks device support for TCP Fake and Drop SACK. Three TLS splitting patterns and two QUIC profiles are adapted from [Flowseal](https://github.com/Flowseal/zapret-discord-youtube). No separate proxy is started.
 
-### AntiDPI for Android · test version
+Automatic checks take up to four minutes. With stable access, six HTTPS and three HTTP/3 options suffice. Other profiles rotate through subsequent checks. A web check tries up to two IPv4 and two IPv6 addresses. If every initial candidate fails to establish TCP to the primary site in both rounds, automatic HTTPS selection pauses for that service until the next sweep. The current choice is kept and QUIC checks continue.
 
-Disconnect the VPN on Home, select AntiDPI and allow Android to create a local VPN connection. This mode requires no root access, subscription or remote VPN server. Android shows a VPN icon. Another VPN cannot run concurrently in the same profile.
+#### Telegram, calls and logs
 
-The client selects HTTPS and HTTP/3 strategies independently for YouTube, Discord and Telegram Web. There are 47 to 53 TCP and 8 UDP options, each group including a direct connection. Methods from [ByeDPI](https://github.com/hufrea/byedpi) and [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid) are adapted into up to 46 TCP and 5 QUIC presets without root. A local check when the core starts determines whether TCP Fake and Drop SACK are supported. Compatible presets enter automatic selection. Strategy names include their source, such as ByeDPI or Flowseal. Open a strategy to inspect its parameters. No separate proxy is started. Three TLS splitting patterns and two QUIC profiles are adapted from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0). Automatic management runs checks at startup, hourly and on network changes. With stable service access, the quick pass stops after six TCP and three UDP options. Other presets rotate through subsequent checks. Open Strategies to view results. Disable automatic management to select a strategy manually or edit the list of resources.
-
-To compare routes, enable AntiDPI, open Logs → Telegram diagnostics and tap Start check. Open Telegram and send a message. Neeo waits up to one minute for a fresh connection. Return to Logs on the same network. For the last measurement tap Disconnect and compare and confirm stopping AntiDPI. It will stay off. Tap Export AntiDPI log. The JSON includes only the latest comparison. Export a separate report for each network before switching. Timeouts alone do not prove blocking.
-
-Open Telegram in Strategies. The Telegram app section shows IPv4 and IPv6 connections, errors and first replies. Previous sessions and the AntiDPI export retain up to 16 non-empty intervals across network changes and mode restarts. History stays in memory until logs are cleared, the retention period expires or the Neeo process exits. For identified Telegram apps, counters also cover destinations outside the configured ranges, other TCP ports, TLS/HTTP and UDP. Under heavy load some additional owner checks are skipped.
-
-On Android each service shows connectivity to the primary site separately from validation of the saved strategy. Telegram Web checks [WebA and WebK](https://telegram.org/apps) without signing in. Loading a page or receiving data in the app does not verify message delivery.
-
-A web check tries up to two IPv4 and two IPv6 addresses. If every candidate in the first two rounds fails to establish TCP to the primary site, automatic HTTPS selection pauses for that service until the next check. The current selection is kept. Each automatic sweep has a four-minute budget. Manual testing still covers the full catalog.
-
-For selected domains, processing applies to new TCP and UDP connections on port 443 with a visible server name. The HTTP/3 check does not fall back to TCP. If a site does not support HTTP/3, refer to the HTTPS result.
-
-Voice calls are enabled by default. On Android 10 and later, Neeo assists with call setup when it identifies a Discord or Telegram app and a matching UDP signaling packet. When the connection owner is unknown, UDP passes through unchanged. Check two-way audio and video playback separately. VPN mode supports assistance for compatible TLS connections and HTTPS subscription updates.
+- **Telegram Web and the app.** On Android, Neeo checks [WebA and WebK](https://telegram.org/apps) without signing in. Telegram.exe on Windows and recognized Telegram apps on Android 10+ have a separate rule covering 11 IPv4 and 5 IPv6 subnets on TCP ports 80, 443 and 5222. First-message processing requires an established TCP connection. If the network prevents that connection, the web client may work while the app stays offline.
+- **Voice calls** are enabled by default. Neeo handles call setup for Discord and Telegram. Android 10+ requires a recognized app and a matching UDP signaling packet. Windows browsers support specific Discord signals. A successful YouTube thumbnail or Discord avatar check cannot confirm video playback or audio in calls.
+- **Logs → Export AntiDPI log** saves JSON on Windows or opens the Android share sheet. It includes events, selected strategies and measurements without site addresses or subscription URLs. Exporting does not trigger new checks. On Android, Strategies → Telegram shows connection and first-response counts for IPv4 and IPv6. Up to 16 previous non-empty sessions remain in memory until logs are cleared, the retention period expires or the process exits.
+- For fresh Windows probes, open Settings → Logs and diagnostics → AntiDPI log → Check and download. Optional [Windows diagnostics](docs/testing.md#диагностика-windows) via `Test-Neeo.cmd` from the matching kit check a video fragment and may open a temporary muted YouTube window for up to 25 seconds.
 
 ### Application Structure
 
-The interface is organized into 4 main sections:
-
-1. **Home** — connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
+1. **Home** — VPN or AntiDPI mode, connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
 2. **Rules** — select a routing rule set (`.conf`), edit rules and `[General]` settings on a dedicated screen, and manage extra modules (`.sgmodule` / `.conf`).
-3. **Logs** — live Proxy, DNS, and Core logs and active connections.
-4. **Settings** — theme, interface language, autostart, auto-connect, recovery, updates, app selection, GeoLite2 databases, and network options. The support report is available under Logs and Diagnostics.
+3. **Strategies** — select and test AntiDPI strategies per service, edit resources and inspect measurements.
+4. **Logs** — live Proxy, DNS, and Core logs, active connections and AntiDPI log export.
+5. **Settings** — AntiDPI controls, theme, interface language, autostart, auto-connect, recovery, updates, app selection, GeoLite2 databases, and network options. The support report is available under Logs and Diagnostics.
 
 ### Repository Structure
 

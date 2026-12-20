@@ -16,7 +16,6 @@ static JavaVM* g_jvm = NULL;
 static jobject g_callback = NULL;
 
 static jmethodID m_protectFd = NULL;
-static jmethodID m_diagnosticNetwork = NULL;
 static jmethodID m_openTun = NULL;
 static jmethodID m_closeTun = NULL;
 static jmethodID m_beforeStart = NULL;
@@ -83,7 +82,6 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass
         g_callback = (*env)->NewGlobalRef(env, callback);
         jclass cbCls = (*env)->GetObjectClass(env, callback);
         if (cbCls != NULL) {
-            m_diagnosticNetwork = (*env)->GetMethodID(env, cbCls, "diagnosticNetwork", "(I)Ljava/lang/String;");
             m_protectFd = (*env)->GetMethodID(env, cbCls, "protectFd", "(I)Z");
             m_openTun = (*env)->GetMethodID(env, cbCls, "openTun", "(Ljava/lang/String;)I");
             m_closeTun = (*env)->GetMethodID(env, cbCls, "closeTun", "()V");
@@ -155,21 +153,6 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeShutdown(JNIEnv* env, jclass 
 }
 
 /* ---------- Go -> Kotlin JNI Callbacks ---------- */
-
-char* android_diagnostic_network(int fd) {
-    int attached = 0;
-    JNIEnv* env = attach_env(&attached);
-    if (!env || !g_callback || !m_diagnosticNetwork) {
-        detach_env(attached);
-        return NULL;
-    }
-    jstring jres = (jstring)(*env)->CallObjectMethod(env, g_callback, m_diagnosticNetwork, (jint)fd);
-    clear_exception(env);
-    char* out = jstring_to_cstr(env, jres);
-    if (jres) (*env)->DeleteLocalRef(env, jres);
-    detach_env(attached);
-    return out;
-}
 
 int android_protect_fd(int fd) {
     int attached = 0;

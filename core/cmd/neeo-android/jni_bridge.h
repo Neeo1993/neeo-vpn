@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 int   android_protect_fd(int fd);
-char* android_diagnostic_network(int fd);
 int   android_open_tun(const char* tun_json);
 void  android_close_tun(void);
 char* android_before_start(void);

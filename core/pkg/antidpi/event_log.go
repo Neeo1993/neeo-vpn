@@ -40,11 +40,6 @@ type TelegramSession struct {
 
 type TelegramFamily struct {
 	Matched      int `json:"matched"`
-	Outside      int `json:"outside_ranges"`
-	Port         int `json:"other_port"`
-	Web          int `json:"tls_http"`
-	UDP          int `json:"udp"`
-	OtherOwner   int `json:"other_owner"`
 	Established  int `json:"tcp_connected"`
 	Failed       int `json:"tcp_failed"`
 	Responses    int `json:"received_data"`
@@ -60,7 +55,6 @@ type TelegramFamily struct {
 
 type NativeTelegram struct {
 	Last    int64          `json:"last_ms,omitempty"`
-	Limited bool           `json:"sample_limited,omitempty"`
 	Enabled bool           `json:"enabled"`
 	IPv4    TelegramFamily `json:"ipv4"`
 	IPv6    TelegramFamily `json:"ipv6"`
@@ -73,7 +67,6 @@ type NativeTelegram struct {
 }
 
 type LogReport struct {
-	Route           *RouteReport      `json:"telegram_route,omitempty"`
 	TelegramHistory []TelegramSession `json:"telegram_history,omitempty"`
 	Schema          int               `json:"schema"`
 	Version         string            `json:"version"`
@@ -135,10 +128,6 @@ func (c *Controller) PruneLog(cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = slices.DeleteFunc(c.events, func(e LogEvent) bool { return e.At < cutoff.UnixMilli() })
-	if c.state.Route != nil && c.state.Route.At < cutoff.UnixMilli() {
-		c.endRouteLocked("expired")
-		c.state.Route = nil
-	}
 	before := len(c.telegramHistory)
 	c.telegramHistory = pruneTelegram(c.telegramHistory, cutoff.UnixMilli())
 	if before != len(c.telegramHistory) {
@@ -155,8 +144,6 @@ func (c *Controller) ClearLog() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.endRouteLocked("cancelled")
-	c.state.Route = nil
 	c.events = nil
 	c.telegramHistory = nil
 	c.resetTelegram()
@@ -170,11 +157,6 @@ const (
 	TelegramFailed
 	TelegramReceived
 	TelegramMatched
-	TelegramOutside
-	TelegramPort
-	TelegramWeb
-	TelegramUDP
-	TelegramOtherOwner
 )
 
 type TelegramObserver func(TelegramObservation, error)
@@ -184,10 +166,9 @@ type TelegramObserver func(TelegramObservation, error)
 func (c *Controller) TelegramObserver(ip netip.Addr) TelegramObserver {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.telegramObserverLocked(ip)
-}
-
-func (c *Controller) telegramObserverLocked(ip netip.Addr) TelegramObserver {
+	if !c.telegramRangeLocked(ip) {
+		return nil
+	}
 	ipv4 := ip.Unmap().Is4()
 	epoch := c.telegramEpoch
 	return func(observation TelegramObservation, err error) {
@@ -205,16 +186,6 @@ func (c *Controller) telegramObserverLocked(ip netip.Addr) TelegramObserver {
 		switch observation {
 		case TelegramMatched:
 			family.Matched++
-		case TelegramOutside:
-			family.Outside++
-		case TelegramPort:
-			family.Port++
-		case TelegramWeb:
-			family.Web++
-		case TelegramUDP:
-			family.UDP++
-		case TelegramOtherOwner:
-			family.OtherOwner++
 		case TelegramUnknownOwner:
 			n.UnknownOwner++
 			family.UnknownOwner++
@@ -286,9 +257,6 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	if days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
 		events = slices.DeleteFunc(events, func(e LogEvent) bool { return e.At < cutoff })
-		if s.Route != nil && s.Route.At < cutoff {
-			s.Route = nil
-		}
 		s.TelegramHistory = pruneTelegram(s.TelegramHistory, cutoff)
 		if s.Telegram != nil && s.Telegram.Last < cutoff {
 			s.Telegram = &NativeTelegram{Enabled: s.Telegram.Enabled}
@@ -300,7 +268,6 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	}
 	if s.Mobile {
 		out.Platform = "android"
-		out.Route = s.Route
 		out.Telegram = s.Telegram
 		out.TelegramHistory = s.TelegramHistory
 	}

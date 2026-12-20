@@ -67,43 +67,19 @@ func telegramResources(cfg Config, results map[string]Result) []Resource {
 func (c *Controller) TelegramDestination(ip netip.Addr) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	matched, _ := c.telegramRangeLocked(ip)
-	return matched
+	return c.telegramRangeLocked(ip)
 }
 
-func (c *Controller) telegramRangeLocked(ip netip.Addr) (matched, enabled bool) {
+func (c *Controller) telegramRangeLocked(ip netip.Addr) bool {
 	if !c.mobile || !c.state.Running {
-		return false, false
+		return false
 	}
 	for _, r := range telegramResources(c.data.Config, c.data.Networks[c.net]) {
-		if p, ok := telegramByName[r.Host]; ok {
-			enabled = true
-			if p.Contains(ip.Unmap()) {
-				matched = true
-				break
-			}
+		if p, ok := telegramByName[r.Host]; ok && p.Contains(ip.Unmap()) {
+			return true
 		}
 	}
-	return matched, enabled
-}
-
-// Bind counters before asking Android for the owner. Only extra diagnostic
-// lookups are sampled. A candidate for the existing rule always gets through.
-func (c *Controller) TelegramScope(ip netip.Addr, candidate bool) (bool, TelegramObserver) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	matched, enabled := c.telegramRangeLocked(ip)
-	if !enabled {
-		return false, nil
-	}
-	if !(matched && candidate) && !c.telegramLimit.Allow() {
-		if !c.telegram.Limited {
-			c.telegram.Limited = true
-			c.state.TelegramVersion++
-		}
-		return false, nil
-	}
-	return matched, c.telegramObserverLocked(ip)
+	return false
 }
 
 // Only the first write on an app-owned connection to an enabled prefix.

@@ -131,3 +131,38 @@ func TestDriverUpdateRejectsOtherErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDriverRollbackAfterDLLFailure(t *testing.T) {
+	for _, old := range []string{"old driver", ""} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, driverName)
+		if old != "" {
+			if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, libraryName), []byte("old library"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pack := antiDPIPackage{driver: antiDPIFile{driverName, []byte("new driver")}, library: antiDPIFile{libraryName, []byte("new library")}}
+		queueErr := errors.New("queue unavailable")
+		u := driverUpdate{
+			active: func() bool { return false },
+			locked: func(err error) bool { return errors.Is(err, os.ErrPermission) },
+			replace: func(file antiDPIFile, dir string) (int64, error) {
+				if file.name == libraryName {
+					return 0, &os.LinkError{Op: "rename", New: filepath.Join(dir, file.name), Err: os.ErrPermission}
+				}
+				return file.install(dir)
+			},
+			schedule: func(src, dst string) error { return queueErr },
+		}
+		if _, err := u.install(dir, pack); !errors.Is(err, queueErr) || rebootPending(dir) {
+			t.Fatal("expected queue failure with clean staging", err)
+		}
+		data, err := os.ReadFile(path)
+		if old == "" && !os.IsNotExist(err) || old != "" && (err != nil || string(data) != old) {
+			t.Fatal("partial driver update", string(data), err)
+		}
+	}
+}

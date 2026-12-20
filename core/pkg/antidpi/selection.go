@@ -233,7 +233,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 			result := measuredResult(s.Service, fresh)
 			result.WebClients = c.mobile && testsHost(s.Service, telegramWebHost)
 			result.TCPUnavailable = c.mobile && !isQUIC(s.ID) && noTCPPath(fresh)
-			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
+			if !c.publishScores(epoch, map[string]Result{s.ID: result}, off, false) {
 				return
 			}
 			if !manual {
@@ -348,7 +348,7 @@ func (c *Controller) fillMissing(ctx context.Context, epoch uint64, targets []te
 			}
 		}
 		r := measuredResult(s.Service, scores)
-		if !c.publishScores(epoch, map[string]Result{s.ID: r}, false) {
+		if !c.publishScores(epoch, map[string]Result{s.ID: r}, 0, false) {
 			return
 		}
 		queue = queue[1:]

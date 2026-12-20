@@ -120,11 +120,25 @@ func TestByeSelectionAndFullSweep(t *testing.T) {
 	if mobileQUIC[order[1]] != "bye-udp-1" || mobileQUIC[order[2]] == "flow-quic-general" {
 		t.Fatal("stalled QUIC rotation", order)
 	}
+	c.ClearLog()
 	if err := c.Test("youtube", false); err != nil {
 		t.Fatal(err)
 	}
 	d = waitTest(t, c)
 	if len(d.Results["youtube"].Scores) != len(mobileStrategies) || len(d.Results["quic:youtube"].Scores) != 3 || d.Done != d.Total {
 		t.Fatal("full selection", d.Done, d.Total)
+	}
+	seen := map[string]bool{}
+	for _, e := range c.LogReport("1", 0).Events {
+		if e.Event != "measured" {
+			continue
+		}
+		if seen[e.Strategy] {
+			t.Fatalf("duplicate measurement for %s", e.Strategy)
+		}
+		seen[e.Strategy] = true
+	}
+	if len(seen) != len(mobileStrategies) {
+		t.Fatal("missing measurements", len(seen))
 	}
 }

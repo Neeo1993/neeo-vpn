@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
 type webFixture func(*http.Request) (*http.Response, error)
@@ -110,35 +108,26 @@ func TestMobileTelegramSessionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	ip := netip.MustParseAddr("149.154.167.28")
-	c.telegramLimit = rate.NewLimiter(0, 1)
-	if matched, cb := c.TelegramScope(netip.MustParseAddr("1.1.1.1"), true); matched || cb == nil {
-		t.Fatal("outside-range observation unavailable")
-	} else {
-		cb(TelegramOutside, nil)
+	if c.TelegramObserver(netip.MustParseAddr("1.1.1.1")) != nil {
+		t.Fatal("observer outside configured ranges")
 	}
-	if _, cb := c.TelegramScope(ip, false); cb != nil {
-		t.Fatal("sampling bypass")
-	}
-	matched, cb := c.TelegramScope(ip, true)
-	if !matched || cb == nil {
-		t.Fatal("rate limit interferes with native rule")
-	}
+	cb := c.TelegramObserver(ip)
 	cb(TelegramMatched, nil)
 	cb(TelegramFailed, context.DeadlineExceeded)
 	c.MobileNetwork("mobile")
 	c.MobileNetwork("mobile-next")
 	cb(TelegramConnected, nil)
-	c.TelegramObserver(ip)(TelegramPort, nil)
+	c.TelegramObserver(ip)(TelegramMatched, nil)
 	c.Stop(false)
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	r := c.LogReport("1", 0)
-	if len(r.TelegramHistory) != 2 || r.TelegramHistory[0].End != "network_changed" || r.TelegramHistory[1].End != "restarted" || r.TelegramHistory[1].Stats.IPv4.Port != 1 || r.Telegram.Last != 0 {
+	if len(r.TelegramHistory) != 2 || r.TelegramHistory[0].End != "network_changed" || r.TelegramHistory[1].End != "restarted" || r.TelegramHistory[1].Stats.IPv4.Matched != 1 || r.Telegram.Last != 0 {
 		t.Fatal(r.TelegramHistory)
 	}
 	v := r.TelegramHistory[0].Stats
-	if !v.Limited || v.IPv4.Matched != 1 || v.IPv4.Outside != 1 || v.IPv4.Timeout != 1 || v.Established != 0 {
+	if v.IPv4.Matched != 1 || v.IPv4.Timeout != 1 || v.Established != 0 {
 		t.Fatal(v)
 	}
 	b, _ := json.Marshal(r)
@@ -148,7 +137,7 @@ func TestMobileTelegramSessionHistory(t *testing.T) {
 		}
 	}
 	for i := range telegramHistoryLimit + 3 {
-		c.TelegramObserver(ip)(TelegramUDP, nil)
+		c.TelegramObserver(ip)(TelegramMatched, nil)
 		c.MobileNetwork(strings.Repeat("n", i+1))
 	}
 	if len(c.Snapshot().TelegramHistory) != telegramHistoryLimit || r.TelegramHistory[0].Stats.IPv4.Timeout != 1 {
@@ -158,7 +147,7 @@ func TestMobileTelegramSessionHistory(t *testing.T) {
 	if len(c.Snapshot().TelegramHistory) > 0 {
 		t.Fatal("retention")
 	}
-	c.TelegramObserver(ip)(TelegramWeb, nil)
+	c.TelegramObserver(ip)(TelegramMatched, nil)
 	c.MobileNetwork("new")
 	c.ClearLog()
 	if len(c.LogReport("1", 0).TelegramHistory) > 0 {
