@@ -1,6 +1,7 @@
 package antidpi
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -21,16 +22,34 @@ type LogEvent struct {
 }
 
 type ServiceLog struct {
-	Target    int    `json:"target"`
-	Service   string `json:"service"`
-	Transport string `json:"transport"`
-	Enabled   bool   `json:"enabled"`
-	Selected  string `json:"selected"`
-	Pinned    bool   `json:"pinned"`
-	Measured  int64  `json:"measured_ms,omitempty"`
+	TCPUnavailable bool   `json:"tcp_unavailable,omitempty"`
+	Target         int    `json:"target"`
+	Service        string `json:"service"`
+	Transport      string `json:"transport"`
+	Enabled        bool   `json:"enabled"`
+	Selected       string `json:"selected"`
+	Pinned         bool   `json:"pinned"`
+	Measured       int64  `json:"measured_ms,omitempty"`
+}
+
+type TelegramFamily struct {
+	Established  int `json:"tcp_connected"`
+	Failed       int `json:"tcp_failed"`
+	Responses    int `json:"received_data"`
+	UnknownOwner int `json:"unknown_owner"`
+	Timeout      int `json:"timeout"`
+	Reset        int `json:"reset"`
+	Refused      int `json:"refused"`
+	Unreachable  int `json:"unreachable"`
+	Cancelled    int `json:"cancelled"`
+	Denied       int `json:"denied"`
+	Other        int `json:"other"`
 }
 
 type NativeTelegram struct {
+	Enabled bool           `json:"enabled"`
+	IPv4    TelegramFamily `json:"ipv4"`
+	IPv6    TelegramFamily `json:"ipv6"`
 	// These are Android app-owner observations, not proof of MTProto or login.
 	UnknownOwner    int `json:"unknown_owner"`
 	Responses       int `json:"received_data"`
@@ -109,7 +128,7 @@ func (c *Controller) ClearLog() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = nil
-	c.telegram = NativeTelegram{}
+	c.resetTelegram()
 }
 
 type TelegramObservation uint8
@@ -121,25 +140,67 @@ const (
 	TelegramReceived
 )
 
-// Only count outcomes. No address, package name or payload enters the log.
-func (c *Controller) ObserveTelegram(observation TelegramObservation) {
+type TelegramObserver func(TelegramObservation, error)
+
+// Obtain a session-bound callback before dialing. Only the address family
+// survives in the callback. Late completions cannot pollute a new network.
+func (c *Controller) TelegramObserver(ip netip.Addr) TelegramObserver {
+	ipv4 := ip.Unmap().Is4()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.mobile || !c.state.Running {
-		return
+	epoch := c.telegramEpoch
+	c.mu.Unlock()
+	return func(observation TelegramObservation, err error) {
+		reason := dialFailure(err)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.mobile || !c.state.Running || epoch != c.telegramEpoch {
+			return
+		}
+		n := &c.telegram
+		family := &n.IPv6
+		if ipv4 {
+			family = &n.IPv4
+		}
+		switch observation {
+		case TelegramUnknownOwner:
+			n.UnknownOwner++
+			family.UnknownOwner++
+		case TelegramConnected:
+			n.UnclassifiedTCP++
+			n.Established++
+			family.Established++
+		case TelegramFailed:
+			n.UnclassifiedTCP++
+			n.Failed++
+			family.Failed++
+			switch reason {
+			case "timeout":
+				family.Timeout++
+			case "reset":
+				family.Reset++
+			case "refused":
+				family.Refused++
+			case "unreachable":
+				family.Unreachable++
+			case "cancelled":
+				family.Cancelled++
+			case "denied":
+				family.Denied++
+			default:
+				family.Other++
+			}
+		case TelegramReceived:
+			n.Responses++
+			family.Responses++
+		}
+		c.state.TelegramVersion++
 	}
-	switch observation {
-	case TelegramUnknownOwner:
-		c.telegram.UnknownOwner++
-	case TelegramConnected:
-		c.telegram.UnclassifiedTCP++
-		c.telegram.Established++
-	case TelegramFailed:
-		c.telegram.UnclassifiedTCP++
-		c.telegram.Failed++
-	case TelegramReceived:
-		c.telegram.Responses++
-	}
+}
+
+func (c *Controller) resetTelegram() {
+	c.telegramEpoch++
+	c.telegram = NativeTelegram{}
+	c.state.TelegramVersion++
 }
 
 func (c *Controller) LogReport(version string, days int) LogReport {
@@ -147,7 +208,6 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	s := c.snapshotLocked()
 	networkKnown := c.net != ""
 	events := slices.Clone(c.events)
-	native := c.telegram
 	c.mu.Unlock()
 	if days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
@@ -159,7 +219,7 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	}
 	if s.Mobile {
 		out.Platform = "android"
-		out.Telegram = &native
+		out.Telegram = s.Telegram
 	}
 	switch s.Error {
 	case "write", "driver", "rollback", "corrupt", "network":
@@ -178,7 +238,7 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 				modes = s.QUICStrategies
 			}
 			r := s.Results[svc.ID]
-			v := ServiceLog{Target: i + 1, Service: safeService(svc.ID), Transport: transportName(q), Enabled: svc.Enabled}
+			v := ServiceLog{TCPUnavailable: r.TCPUnavailable, Target: i + 1, Service: safeService(svc.ID), Transport: transportName(q), Enabled: svc.Enabled}
 			switch {
 			case slices.Contains(modes, svc.Strategy):
 				v.Selected = svc.Strategy

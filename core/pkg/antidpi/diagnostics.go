@@ -63,16 +63,17 @@ func (s Snapshot) SourceCheck(id string, eligible bool) SourceCheck {
 
 // Measurements are indexed by service and test host, never by name.
 type Measurement struct {
-	Transport string `json:"transport"`
-	Target    int    `json:"target"`
-	Variant   int    `json:"variant"`
-	Host      int    `json:"host"`
-	OK        int    `json:"ok"`
-	Total     int    `json:"total"`
-	MS        int64  `json:"ms"`
-	HTTP      int    `json:"http,omitempty"`
-	Stage     string `json:"stage,omitempty"`
-	Failure   string `json:"failure,omitempty"`
+	IP        *IPResults `json:"ip,omitempty"`
+	Transport string     `json:"transport"`
+	Target    int        `json:"target"`
+	Variant   int        `json:"variant"`
+	Host      int        `json:"host"`
+	OK        int        `json:"ok"`
+	Total     int        `json:"total"`
+	MS        int64      `json:"ms"`
+	HTTP      int        `json:"http,omitempty"`
+	Stage     string     `json:"stage,omitempty"`
+	Failure   string     `json:"failure,omitempty"`
 }
 
 // Forecast based on the saved snapshot. A failed active recheck may
@@ -88,7 +89,7 @@ func category(v string) string {
 	switch v {
 	case "tls_header", "tls_truncated", "tls_eof", "tls_bad_record", "tls_handshake", "tls_version", "tls_alpn", "tls_name", "tls_message", "tls_peer_alert", "tls_local_alert", "tls_unknown":
 		return v
-	case "player", "media", "no_stream", "video_content", "", "tcp", "quic", "tls", "http", "content", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
+	case "refused", "unreachable", "denied", "player", "media", "no_stream", "video_content", "", "tcp", "quic", "tls", "http", "content", "dns", "non_public", "certificate", "timeout", "reset", "cancelled", "helper", "request", "rejected":
 		return v
 	default:
 		return "other"
@@ -121,7 +122,7 @@ func (r *Report) measurements(targets []Service, results map[string]Result, vari
 				}
 				for j, h := range v.Hosts[:min(len(v.Hosts), len(s.Resources))] {
 					p := h.Sample
-					r.Matrix = append(r.Matrix, Measurement{Transport: transportName(quic), Target: i + 1, Variant: index, Host: j + 1, OK: h.OK, Total: h.Total, MS: p.MS, HTTP: p.HTTP, Stage: category(p.Stage), Failure: category(p.Failure)})
+					r.Matrix = append(r.Matrix, Measurement{IP: h.IP.sanitized(), Transport: transportName(quic), Target: i + 1, Variant: index, Host: j + 1, OK: h.OK, Total: h.Total, MS: p.MS, HTTP: p.HTTP, Stage: category(p.Stage), Failure: category(p.Failure)})
 				}
 			}
 		}

@@ -30,7 +30,8 @@ function dpiHome(local, on, button, label) {
 function dpiSync(next) {
   const d = next.antidpi;
   if (dpiSaving) return;
-  if (!dpiData || d.running !== dpiData.running || d.published !== dpiData.published || d.revision !== dpiData.revision || next.config || next.nodes ||
+  if (!dpiData || (d.telegram_version !== dpiData.telegram_version && dpiEl('view-strategies').classList.contains('active')) ||
+      d.running !== dpiData.running || d.published !== dpiData.published || d.revision !== dpiData.revision || next.config || next.nodes ||
       d.quick !== dpiData.quick || d.background !== dpiData.background ||
       (d.testing !== dpiData.testing || (!d.testing && d.version !== dpiData.version))) dpiFetch();
   else dpiProgress(d);
@@ -196,6 +197,43 @@ function dpiStamp(score, result) {
   const date = score?.measured || result?.at;
   return date && score?.total ? new Date(date).toLocaleString(currentLang, {day:'numeric', month:'short',hour:'2-digit',minute:'2-digit'}) : t('dpi.untested');
 }
+function dpiHasTelegram(s) {
+  return s.id === 'telegram' && dpiData.mobile && dpiData.telegram_android;
+}
+function dpiTelegramState(s) {
+  const v = dpiData.telegram_android;
+  if (!s.enabled || !v.enabled) return t('dpi.disabled');
+  if (v.received_data) return t('dpi.appReply');
+  if (v.tcp_connected) return t('dpi.appConnected');
+  if (v.tcp_failed) return t('dpi.appFailed');
+  return v.unknown_owner ? t('dpi.ownerUnknown') : t('dpi.noAttempts');
+}
+function dpiTelegramStats(s) {
+  const v = dpiData.telegram_android;
+  const rows = ['ipv4','ipv6'].map(family => {
+    const f = v[family] || {}, count = Number(f.tcp_connected || 0) + Number(f.tcp_failed || 0);
+    const causes = ['timeout','reset','refused','unreachable','cancelled','denied','other']
+      .filter(k => f[k]).map(k => t('dpi.fail.'+k)+' × '+Number(f[k]));
+    if (f.unknown_owner) causes.push(t('dpi.ownerUnknown')+' × '+Number(f.unknown_owner));
+    const total = count ? t('dpi.appCounts',{connected:Number(f.tcp_connected),total:count,replies:Number(f.received_data)}) : t('dpi.noAttempts');
+    return '<div class="dpi-pad"><div class="dpi-line"><b>'+(family==='ipv4'?'IPv4':'IPv6')+'</b><span>'+total+'</span></div>'+
+      (causes.length ? '<small>'+causes.join(' · ')+'</small>' : '')+'</div>';
+  }).join('');
+  return '<section class="dpi-panel"><div class="dpi-line dpi-pad"><h2 class="card-title">'+t('dpi.nativeApp')+'</h2>'+
+    '<span class="'+(v.tcp_failed && !v.tcp_connected ? 'dpi-warn':'')+'">'+dpiTelegramState(s)+'</span></div>'+rows+'</section>'+
+    '<h2 class="card-title">Telegram Web</h2>';
+}
+function dpiWebIP(ip) {
+  if (!ip) return '';
+  const lines = ['ipv4','ipv6'].map(k => {
+    const f=ip[k], label=k==='ipv4'?'IPv4':'IPv6';
+    if (!f?.attempts) return label+' · '+t('dpi.noAttempts');
+    const latency=f.best_ms ? ' · '+Number(f.best_ms)+' '+t('dpi.ms') : '';
+    const error=f.failure ? ' · '+esc(I18N[currentLang]['dpi.fail.'+f.failure] || t('dpi.failed')) : '';
+    return label+' · '+Number(f.ok)+' / '+Number(f.attempts)+latency+error;
+  });
+  return '<small class="dpi-ip-stats">'+lines.join('<br>')+'</small>';
+}
 function dpiOverview(s,quic) {
   const key = (quic?'quic:':'')+s.id, result = dpiData.results?.[key];
   const pin = !dpiManaged() && (quic?s.quic:s.strategy);
@@ -204,14 +242,14 @@ function dpiOverview(s,quic) {
   const testing = dpiData.testing === key;
   const ok = score?.total && score.ok === score.total;
   const status = !s.enabled ? 'disabled' : testing ? 'checking' : !s.resources.some(r=>r.test) ? 'noHost' :
-    ok ? 'passed' : score?.ok ? 'partial' : score ? (quic && dpiOptionalH3(s,score)?'h3Unknown':'failed') : 'waiting';
-  const tone = status === 'passed' ? 'dpi-ok' : ['failed','partial'].includes(status) ? 'dpi-warn' : '';
-  return `<span><span class="dpi-protocol">${quic?'HTTP/3':'HTTPS'} · </span><b class="${tone}">${t('dpi.'+status)}</b><small>${s.enabled && score ? dpiStamp(score,result) : ''}</small></span>`;
+    result?.tcp_unavailable ? 'noTCP' : ok ? 'passed' : score?.ok ? 'partial' : score ? (quic && dpiOptionalH3(s,score)?'h3Unknown':'failed') : 'waiting';
+  const tone = status === 'passed' ? 'dpi-ok' : ['failed','partial','noTCP'].includes(status) ? 'dpi-warn' : '';
+  return `<span><span class="dpi-protocol">${dpiHasTelegram(s)?'Web · ':''}${quic?'HTTP/3':'HTTPS'} · </span><b class="${tone}">${t('dpi.'+status)}</b><small>${s.enabled && score ? dpiStamp(score,result) : ''}</small></span>`;
 }
 function dpiService(s,i) {
   return `<button class="dpi-row dpi-service" onclick="dpiOpen(${i})">
     <span class="dpi-identity"><span class="dpi-icon">${dpiIcon(s.id)}</span>
-      <span><b>${esc(s.name)}</b><small>${t('dpi.hostCount',{n:s.resources.length})}</small></span></span>
+      <span><b>${esc(s.name)}</b><small>${dpiHasTelegram(s) ? t('dpi.nativeApp')+' · '+dpiTelegramState(s) : t('dpi.hostCount',{n:s.resources.length})}</small></span></span>
     ${dpiOverview(s,false)}${dpiOverview(s,true)}${dpiIcon('next')}</button>`;
 }
 function dpiServiceList(services) {
@@ -259,7 +297,7 @@ function dpiHostStats(s,score) {
     const failure = p?.failure ? I18N[currentLang]['dpi.fail.'+p.failure] || t('dpi.failed') : '';
     const reason = p ? [p.stage?.toUpperCase(),failure,p.http ? 'HTTP '+Number(p.http) : '',Number(p.ms)+' '+t('dpi.ms')].filter(Boolean).join(' · ') : '';
     return `<div class="dpi-line dpi-pad"><span>${esc(r.host)}</span>
-      <span class="${failure && !(dpiQuic && dpiOptionalH3(s,score)) ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span></div>`;
+      <span class="${failure && !(dpiQuic && dpiOptionalH3(s,score)) ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span>${dpiWebIP(h?.ip)}</div>`;
   }).join('');
 }
 function dpiCheckLabel() {
@@ -330,14 +368,15 @@ function dpiDetail(s,i) {
   return top + `<div class="page-head"><h1 class="page-title">${esc(s.name)}</h1>
     ${managed ? '<span class="dpi-tag">'+t("dpi.choose")+'</span>' : `<div class="dpi-actions"><label class="dpi-identity"><small>${t('dpi.service')}</small><input class="switch" type="checkbox" aria-label="${esc(s.name)}" onchange="dpiEnabled(${i},this.checked)" ${s.enabled?'checked':''}></label>
     <button class="btn sec" onclick="dpiPin(${i})">${dpiIcon('pin')}${dpiPinned(s) ? t('dpi.unpin') : t('dpi.pin')}</button></div>`}</div>
+    ${dpiHasTelegram(s) ? dpiTelegramStats(s) : ''}
     ${dpiProtocols()}
     <div class="dpi-panel"><div class="dpi-line dpi-pad">
     <button class="dpi-identity dpi-current" onclick="dpiOpen(${i},${dpiCatalog().indexOf(current)})">
     <span class="dpi-icon">${dpiIcon(s.id)}</span><span><small>${dpiStatus(s)} · ${dpiProtocol()}</small><b>${esc(dpiName(current))}</b>
     <small class="dpi-link">${t('dpi.params')} ${dpiIcon('next')}</small></span></button>
     ${dpiCheckButton(s,i)}</div><div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
-    ${dpiQuic && dpiOptionalH3(s,result?.scores?.find(x=>x.strategy === current)) ? '<div class="card-hint">'+t('dpi.h3Fallback')+'</div>' : failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
-    ${s.id === 'telegram' && !dpiQuic && s.resources.some(r => r.host.includes('/')) ? '<div class="card-hint">'+t('dpi.telegramApp')+'</div>' : ''}
+    ${result?.tcp_unavailable ? '<div class="dpi-warn">'+t('dpi.noTCPHint')+'</div>' : dpiQuic && dpiOptionalH3(s,result?.scores?.find(x=>x.strategy === current)) ? '<div class="card-hint">'+t('dpi.h3Fallback')+'</div>' : failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
+    ${s.id === 'telegram' && !dpiHasTelegram(s) && !dpiQuic && s.resources.some(r => r.host.includes('/')) ? '<div class="card-hint">'+t('dpi.telegramApp')+'</div>' : ''}
     ${dpiCompatibility(s)}${dpiVariants(s,i)}<div class="card-hint">${t(managed?'dpi.managedLock':'dpi.inspectHint')} ${dpiCoverage()}</div>`;
 }
 async function dpiChoose(i,k) {

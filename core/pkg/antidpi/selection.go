@@ -157,6 +157,17 @@ func (c *Controller) run(ctx context.Context, epoch uint64, targets []testSet, m
 	c.sweep(quick, epoch, targets, false)
 	expired := quick.Err() == context.DeadlineExceeded
 	stop()
+	if expired && ctx.Err() == nil && c.mobile {
+		// On Android the hourly rotation resumes with the least recently
+		// measured variants. Do not start a second 50-minute sweep on battery.
+		c.mu.Lock()
+		if c.epoch == epoch {
+			c.event("test_budget", "", "", 0, c.state.Total-c.state.Done)
+			c.state.Total = c.state.Done
+		}
+		c.mu.Unlock()
+		return
+	}
 	if expired && ctx.Err() == nil {
 		// Leave room for the next hourly check, even on a large custom list.
 		background, cancel := context.WithTimeout(ctx, 50*time.Minute)
@@ -171,6 +182,25 @@ func testsHost(s Service, host string) bool {
 
 func measuredResult(s Service, scores []Score) Result {
 	return Result{At: time.Now(), Scores: scores, AvatarProbe: testsHost(s, DiscordCDN), ThumbnailProbe: testsHost(s, YouTubeImages)}
+}
+
+// A TCP strategy operates after connect. Stop only when both rounds
+// failed before TLS on every address of the primary for all candidates.
+// A single TLS response, HTTP error or successful dial keeps testing alive.
+func noTCPPath(scores []Score) bool {
+	if len(scores) == 0 {
+		return false
+	}
+	for _, score := range scores {
+		if len(score.Hosts) == 0 {
+			return false
+		}
+		h := score.Hosts[0]
+		if h.Total < 2 || h.BeforeTLS != h.Total || h.OK != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet, manual bool) {
@@ -201,6 +231,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 			measured[s.ID] = append(measured[s.ID], scores...)
 			fresh := measured[s.ID]
 			result := measuredResult(s.Service, fresh)
+			result.TCPUnavailable = c.mobile && !isQUIC(s.ID) && noTCPPath(fresh)
 			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
 				return
 			}
@@ -213,6 +244,12 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 				results := c.data.Networks[c.net]
 				limit := quickLimit(s.ID)
 				budget := max(end, min(limit, len(s.indexes)))
+				if result.TCPUnavailable {
+					c.state.Total -= 2 * len(scores[0].Hosts) * (budget - end)
+					c.event("tcp_unavailable", s.ID, "", 0, len(s.indexes)-end)
+					c.mu.Unlock()
+					continue
+				}
 				// Reopen deferred options on loss of the active primary, or
 				// when the short HTTP/3 check stops timing out.
 				if off == 0 && len(s.indexes) < len(c.catalog(isQUIC(s.ID))) {
@@ -351,6 +388,10 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 						v.Hosts = append(v.Hosts, HostScore{})
 					}
 					h := &v.Hosts[host]
+					if c.mobile {
+						h.recordIP(p)
+						p.paths = nil
+					}
 					host++
 					h.Total++
 					if !p.OK || h.Sample.Failure == "" {

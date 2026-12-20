@@ -55,6 +55,7 @@ func (c *Controller) MobileNetwork(link string) {
 		return
 	}
 	p.key.Store(&key)
+	c.resetTelegram()
 	c.cancelTest()
 	c.net = key
 	c.event("network_changed", "", "", 0, 0)
@@ -178,22 +179,21 @@ func probeMobileWeb(parent context.Context, h, mode string, quic bool) Probe {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	start := time.Now()
-	address, failure := ResolveProbe(ctx, h)
-	if failure != "" {
-		return Probe{Failure: failure}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+	if err != nil {
+		return Probe{Failure: "dns"}
 	}
-	var result Probe
-	if quic {
-		result = mobileHTTP3(ctx, h, address, mode, nil)
-	} else {
-		result = mobileRequest(ctx, h, address, mode)
-	}
-	result.MS = max(1, time.Since(start).Milliseconds())
-	return result
+	return probeAddresses(ctx, start, ips, func(attempt context.Context, address string) Probe {
+		if quic {
+			return mobileHTTP3(attempt, h, address, mode, nil)
+		}
+		return mobileRequest(attempt, h, address, mode)
+	})
 }
 
 func mobileRequest(ctx context.Context, host, address, mode string) Probe {
 	var stage atomic.Int32
+	var dialError atomic.Pointer[string]
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		TLSHandshakeStart: func() { stage.Store(1) },
 		GotConn:           func(httptrace.GotConnInfo) { stage.Store(2) },
@@ -202,9 +202,15 @@ func mobileRequest(ctx context.Context, host, address, mode string) Probe {
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 			if err != nil {
+				reason := dialFailure(err)
+				dialError.Store(&reason)
 				return nil, err
 			}
 			return mobileSplit(ctx, wrap(ctx, conn, mode), mode, true), nil
 		}}
-	return ProbeResponse(ctx, host, tr, false, &stage)
+	result := ProbeResponse(ctx, host, tr, false, &stage)
+	if reason := dialError.Load(); reason != nil && result.Stage == "tcp" {
+		result.Failure = *reason
+	}
+	return result
 }

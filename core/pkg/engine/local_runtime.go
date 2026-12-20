@@ -64,16 +64,16 @@ type localDialer struct {
 	N.Dialer
 	mode     string
 	owner    func() string
-	telegram func(antidpi.TelegramObservation)
+	telegram antidpi.TelegramObserver
 }
 
 func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, addr)
 	if d.telegram != nil {
 		if err != nil {
-			d.telegram(antidpi.TelegramFailed)
+			d.telegram(antidpi.TelegramFailed, err)
 		} else {
-			d.telegram(antidpi.TelegramConnected)
+			d.telegram(antidpi.TelegramConnected, nil)
 		}
 	}
 	if err != nil {
@@ -115,7 +115,7 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 	}
 	if m.Protocol != C.ProtocolTLS && m.Protocol != C.ProtocolHTTP && o.policy.telegram != nil && o.telegramTCP(m.Source, m.Destination) {
 		// This narrow app+address rule does not infer a login from a dial.
-		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: o.policy.telegram}
+		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: o.policy.telegram(m.Destination.Addr)}
 	}
 	o.manager.NewConnection(ctx, dialer, conn, m, close)
 }
@@ -131,7 +131,7 @@ func (o *localOutbound) telegramTCP(src, dst M.Socksaddr) bool {
 		IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port), DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
 	})
 	if name == "" && o.policy.telegram != nil {
-		o.policy.telegram(antidpi.TelegramUnknownOwner)
+		o.policy.telegram(dst.Addr)(antidpi.TelegramUnknownOwner, nil)
 	}
 	switch name {
 	case "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.messenger.beta":

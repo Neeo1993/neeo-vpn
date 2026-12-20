@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestAndroidLocalLifecycle(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"mobile":true`) || strings.Contains(rec.Body.String(), "vless://") {
 		t.Fatal("mobile snapshot", rec.Code)
 	}
-	m.dpi.ObserveTelegram(antidpi.TelegramConnected)
+	m.dpi.TelegramObserver(netip.MustParseAddr("149.154.167.28"))(antidpi.TelegramConnected, nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/antidpi/report", nil))
 	var log antidpi.LogReport

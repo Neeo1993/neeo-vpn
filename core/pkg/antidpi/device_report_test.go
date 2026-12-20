@@ -122,7 +122,7 @@ func TestAntiDPITelegramScope(t *testing.T) {
 		}
 	}
 	dst := new(mobileWrites)
-	wrapped := TelegramTCP(t.Context(), dst, c.ObserveTelegram)
+	wrapped := TelegramTCP(t.Context(), dst, c.TelegramObserver(telegramNetworks[0].Addr()))
 	raw := []byte{0x91, 2, 3, 4, 0, 9}
 	for range 2 {
 		if _, err := wrapped.Write(raw); err != nil {

@@ -61,6 +61,7 @@
 #dpiList small { display:block; margin-top:2px; }
 .dpi-panel { border:1px solid var(--border); background:var(--surface); border-radius:16px; overflow:hidden; }
 .dpi-panel > * + * { border-top:1px solid var(--border); }
+.dpi-ip-stats { flex-basis:100%; }
 .dpi-row { display:grid; gap:16px; align-items:center; width:100%; min-width:0; }
 .dpi-row, .dpi-pad { padding:16px 20px; line-height:1.5; }
 button.dpi-row, .dpi-current { cursor:pointer; font:inherit; text-align:left; color:inherit; background:none; border-radius:0; }

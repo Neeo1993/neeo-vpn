@@ -80,20 +80,20 @@ func (c *Controller) TelegramDestination(ip netip.Addr) bool {
 
 // Only the first write on an app-owned connection to an enabled prefix.
 // The bytes may be opaque MTProto. Never apply TLS rewriting or fake data.
-func TelegramTCP(ctx context.Context, c net.Conn, observe func(TelegramObservation)) net.Conn {
+func TelegramTCP(ctx context.Context, c net.Conn, observe TelegramObserver) net.Conn {
 	return &telegramConn{Conn: &splitConn{Conn: c, ctx: ctx, mode: "telegram-tcp"}, observe: observe}
 }
 
 type telegramConn struct {
 	net.Conn
 	once    sync.Once
-	observe func(TelegramObservation)
+	observe TelegramObserver
 }
 
 func (c *telegramConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		c.once.Do(func() { c.observe(TelegramReceived) })
+		c.once.Do(func() { c.observe(TelegramReceived, nil) })
 	}
 	return n, err
 }

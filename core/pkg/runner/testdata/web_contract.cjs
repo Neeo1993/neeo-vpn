@@ -137,6 +137,20 @@ vm.runInContext(`
   assert(dpiCompatibility(example).includes(t('dpi.available')) && dpiCompatibility(example).includes(t('dpi.unavailable')));
   assert.equal(dpiByeSteps({method:'fake',position:'11',ttl:5,drop_sack:true}).join(','),'fake 11,TTL 5,Drop SACK');
   dpiFamily='';
+  dpiInspect=-1;
+  const tg = {...example,id:'telegram',name:'Telegram'};
+  dpiData.telegram_android={enabled:true,non_tls_tcp:44,tcp_connected:0,tcp_failed:44,
+    ipv4:{tcp_connected:0,tcp_failed:44,received_data:0,timeout:43,refused:1},ipv6:{}};
+  dpiData.results.telegram={choice:'record',tcp_unavailable:true,scores:[]};
+  const tgDetail=dpiDetail(tg,0);
+  assert(tgDetail.includes(t('dpi.nativeApp')) && tgDetail.includes('Telegram Web'));
+  assert(tgDetail.includes('IPv4') && tgDetail.includes('IPv6') && tgDetail.includes(t('dpi.noTCPHint')));
+  assert(tgDetail.includes(t('dpi.fail.timeout')+' × 43') && tgDetail.includes(t('dpi.fail.refused')+' × 1'));
+  assert(dpiService(tg,0).includes(t('dpi.appFailed')));
+  dpiData.telegram_android.received_data=2;
+  assert.equal(dpiTelegramState(tg),t('dpi.appReply'));
+  const tgPaths=dpiWebIP({ipv4:{attempts:2,ok:0,failure:'timeout'},ipv6:{attempts:2,ok:2,best_ms:34}});
+  assert(tgPaths.includes('IPv4 · 0 / 2') && tgPaths.includes('IPv6 · 2 / 2'));
   dpiData=desktopDpi;
   dpiQuic=true;
   dpiData.quic_strategies=['direct','flow-quic-general'];

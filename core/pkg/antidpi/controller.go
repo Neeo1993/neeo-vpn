@@ -15,6 +15,7 @@ import (
 )
 
 type Probe struct {
+	paths   *IPResults
 	OK      bool   `json:"ok"`
 	MS      int64  `json:"ms"`
 	HTTP    int    `json:"http,omitempty"`
@@ -22,9 +23,11 @@ type Probe struct {
 	Stage   string `json:"stage,omitempty"`
 }
 type HostScore struct {
-	OK     int   `json:"ok"`
-	Total  int   `json:"total"`
-	Sample Probe `json:"sample"` // Last failure, or the last successful response if both passed.
+	IP        *IPResults `json:"ip,omitempty"`
+	BeforeTLS int        `json:"before_tls,omitempty"`
+	OK        int        `json:"ok"`
+	Total     int        `json:"total"`
+	Sample    Probe      `json:"sample"` // Last failure, or the last successful response if both passed.
 }
 type Score struct {
 	Misses          int         `json:"misses,omitempty"`
@@ -37,6 +40,7 @@ type Score struct {
 	MS              int64       `json:"ms"`
 }
 type Result struct {
+	TCPUnavailable bool      `json:"tcp_unavailable,omitempty"`
 	ThumbnailProbe bool      `json:"thumbnail_probe,omitempty"`
 	AvatarProbe    bool      `json:"avatar_probe,omitempty"`
 	Manual         bool      `json:"manual,omitempty"`
@@ -46,27 +50,29 @@ type Result struct {
 	Scores         []Score   `json:"scores"`
 }
 type State struct {
-	Mobile       bool      `json:"mobile,omitempty"`
-	Background   bool      `json:"background,omitempty"`
-	Quick        bool      `json:"quick,omitempty"`
-	Published    uint64    `json:"published"`
-	DriverUpdate string    `json:"driver_update,omitempty"`
-	Generation   uint64    `json:"-"`
-	Local        bool      `json:"local"`
-	Running      bool      `json:"running"`
-	Since        time.Time `json:"since"`
-	Revision     uint64    `json:"revision"`
-	Version      uint64    `json:"version"`
-	Testing      string    `json:"testing"`
-	Done         int       `json:"done"`
-	Total        int       `json:"total"`
-	Error        string    `json:"error"`
+	TelegramVersion uint64    `json:"telegram_version,omitempty"`
+	Mobile          bool      `json:"mobile,omitempty"`
+	Background      bool      `json:"background,omitempty"`
+	Quick           bool      `json:"quick,omitempty"`
+	Published       uint64    `json:"published"`
+	DriverUpdate    string    `json:"driver_update,omitempty"`
+	Generation      uint64    `json:"-"`
+	Local           bool      `json:"local"`
+	Running         bool      `json:"running"`
+	Since           time.Time `json:"since"`
+	Revision        uint64    `json:"revision"`
+	Version         uint64    `json:"version"`
+	Testing         string    `json:"testing"`
+	Done            int       `json:"done"`
+	Total           int       `json:"total"`
+	Error           string    `json:"error"`
 }
 type stored struct {
 	Config   Config
 	Networks map[string]map[string]Result
 }
 type Snapshot struct {
+	Telegram *NativeTelegram `json:"telegram_android,omitempty"`
 	State
 	Config         Config            `json:"config"`
 	Results        map[string]Result `json:"results"`
@@ -107,6 +113,7 @@ type Controller struct {
 	firstService   int
 	events         []LogEvent
 	telegram       NativeTelegram
+	telegramEpoch  uint64
 }
 
 func open(ctx context.Context, dir string, p platform) *Controller {
@@ -224,14 +231,22 @@ func (c *Controller) snapshotLocked() Snapshot {
 	flow := flowCatalog
 	var bye []byePreset
 	var device *DeviceFeatures
+	var native *NativeTelegram
 	if c.mobile {
 		flow = mobileFlow
 		p := c.platform.(*mobilePlatform)
 		bye = p.presets
 		features := p.features
 		device = &features
+		copyStats := c.telegram
+		copyStats.Enabled = slices.ContainsFunc(telegramResources(c.data.Config, c.data.Networks[c.net]), func(r Resource) bool { _, ip := telegramByName[r.Host]; return ip })
+		native = &copyStats
 	}
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, device, bye, next, Defaults().Services}
+	return Snapshot{
+		State: c.state, Config: c.data.Config, Results: c.data.Networks[c.net],
+		Strategies: c.catalog(false), QUICStrategies: c.catalog(true), Flow: flow,
+		Telegram: native, Device: device, Bye: bye, Next: next, Defaults: Defaults().Services,
+	}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {
@@ -490,6 +505,7 @@ func (c *Controller) start(test bool, id string) error {
 	}
 	c.state.Version++
 	if c.mobile {
+		c.resetTelegram()
 		c.state.Running = true
 		c.state.Since = time.Now()
 	} else if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
