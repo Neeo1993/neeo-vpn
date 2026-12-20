@@ -118,6 +118,9 @@ func (c *Controller) candidates(s Service) []int {
 	} else if s.ID == "youtube" {
 		preferred = "flow-youtube-general"
 	}
+	if c.mobile && !isQUIC(s.ID) {
+		preferred = "mobile-tls-general"
+	}
 	if k := slices.Index(all, preferred); k > 0 && !slices.Contains(indexes, k) {
 		indexes = append(indexes, k)
 	}
@@ -201,8 +204,8 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 				// when the short HTTP/3 check stops timing out.
 				if off == 0 && len(s.indexes) < len(c.catalog(isQUIC(s.ID))) {
 					now := time.Now()
-					quiet := quietQUIC(s.ID, previous, now)
-					if (quiet && !quietQUIC(s.ID, results, now)) || (!quiet && !currentWorks(results[s.ID], now)) {
+					quiet := quietQUICFor(s.ID, previous, now, c.catalog(true))
+					if (quiet && !quietQUICFor(s.ID, results, now, c.catalog(true))) || (!quiet && !currentWorks(results[s.ID], now)) {
 						for _, k := range c.candidates(s.Service) {
 							if !slices.Contains(s.indexes, k) {
 								s.indexes = append(s.indexes, k)

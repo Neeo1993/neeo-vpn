@@ -18,11 +18,11 @@ import (
 type mobilePlatform struct {
 	key   atomic.Pointer[string]
 	wake  chan struct{}
-	check func(context.Context, string, string) Probe
+	check func(context.Context, string, string, bool) Probe
 }
 
 func NewMobile(ctx context.Context, dir string) *Controller {
-	return open(ctx, dir, &mobilePlatform{wake: make(chan struct{}, 1), check: probeMobileHTTPS})
+	return open(ctx, dir, &mobilePlatform{wake: make(chan struct{}, 1), check: probeMobileWeb})
 }
 
 func (p *mobilePlatform) network() string {
@@ -102,28 +102,28 @@ func (c *Controller) watchMobile(ctx context.Context, p *mobilePlatform) {
 func (*mobilePlatform) launch([]string) (process, error) { return nil, errors.New("unsupported") }
 func (*mobilePlatform) video(context.Context, int) Probe { return Probe{Failure: "unsupported"} }
 
-var mobileStrategies = []string{"direct", "record", "packet", "combined"}
-
 func (c *Controller) catalog(quic bool) []string {
 	if !c.mobile {
 		return catalog(quic)
 	}
 	if quic {
-		return nil
+		return mobileQUIC
 	}
 	return mobileStrategies
 }
 
 func (c *Controller) initial(id string) string {
-	if c.mobile {
+	if c.mobile && !isQUIC(id) {
 		return "record"
 	}
 	return defaultStrategy(id)
 }
 
-// LocalStrategy is consulted once per new TLS connection. Existing streams
+// LocalStrategy and LocalQUIC are consulted for new flows. Existing streams
 // keep their original connection when a measurement or a user edit lands.
-func (c *Controller) LocalStrategy(host string) string {
+func (c *Controller) LocalStrategy(host string) string { return c.localMode(host, false) }
+func (c *Controller) LocalQUIC(host string) string     { return c.localMode(host, true) }
+func (c *Controller) localMode(host string, quic bool) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -138,6 +138,7 @@ func (c *Controller) LocalStrategy(host string) string {
 			if host != r.Host && !(r.Suffix && strings.HasSuffix(host, "."+r.Host)) {
 				continue
 			}
+			s = transportService(s, quic)
 			if !c.data.Config.Managed && s.Strategy != "" {
 				return s.Strategy
 			}
@@ -153,17 +154,21 @@ func (c *Controller) LocalStrategy(host string) string {
 }
 
 func (p *mobilePlatform) probe(parent context.Context, index int, host string, quic bool) Probe {
-	if quic || index < 0 || index >= len(mobileStrategies) {
+	modes := mobileStrategies
+	if quic {
+		modes = mobileQUIC
+	}
+	if index < 0 || index >= len(modes) {
 		return Probe{Failure: "unsupported"}
 	}
 	h, err := Domain(host)
 	if err != nil {
 		return Probe{Failure: "request"}
 	}
-	return p.check(parent, h, mobileStrategies[index])
+	return p.check(parent, h, modes[index], quic)
 }
 
-func probeMobileHTTPS(parent context.Context, h, mode string) Probe {
+func probeMobileWeb(parent context.Context, h, mode string, quic bool) Probe {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	start := time.Now()
@@ -171,7 +176,12 @@ func probeMobileHTTPS(parent context.Context, h, mode string) Probe {
 	if failure != "" {
 		return Probe{Failure: failure}
 	}
-	result := mobileRequest(ctx, h, address, mode)
+	var result Probe
+	if quic {
+		result = mobileHTTP3(ctx, h, address, mode, nil)
+	} else {
+		result = mobileRequest(ctx, h, address, mode)
+	}
 	result.MS = max(1, time.Since(start).Milliseconds())
 	return result
 }
@@ -188,7 +198,7 @@ func mobileRequest(ctx context.Context, host, address, mode string) Probe {
 			if err != nil {
 				return nil, err
 			}
-			return wrap(ctx, conn, mode), nil
+			return MobileSplit(ctx, wrap(ctx, conn, mode), mode), nil
 		}}
 	return ProbeResponse(ctx, host, tr, false, &stage)
 }

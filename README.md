@@ -74,9 +74,11 @@ README описывает текущую ветку. Список изменен
 
 На главной отключите VPN, выберите AntiDPI и разрешите Android создать локальное VPN-подключение. Root, подписка и удалённый VPN-сервер для этого режима не нужны. Android показывает значок VPN, но сайты видят ваш обычный IP. Одновременно запустить другой VPN в этом профиле нельзя.
 
-Для YouTube, Discord и Telegram Web клиент отдельно сравнивает обычный HTTPS, деление записей TLS, деление пакетов TCP и их сочетание. При включённом автоматическом управлении проверка идёт при запуске режима, раз в час и при смене сети. Результаты доступны в «Стратегиях». Отключите автоматическое управление, чтобы выбрать вариант вручную или изменить список ресурсов.
+Для YouTube, Discord и Telegram Web клиент отдельно выбирает стратегии HTTPS и HTTP/3. Доступны семь вариантов TCP и три UDP, включая прямое соединение в каждой группе. Из [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0) адаптированы три схемы деления начального сообщения TLS и два профиля QUIC. При включённом автоматическом управлении проверка идёт при запуске режима, раз в час и при смене сети. Результаты доступны в «Стратегиях». Отключите автоматическое управление, чтобы выбрать вариант вручную или изменить список ресурсов.
 
-Обработка применяется к новым HTTPS-соединениям на TCP 443, если доступно имя сайта. QUIC, голосовой UDP и собственные протоколы мессенджеров идут напрямую. Воспроизведение видео и работу приложений проверяйте отдельно. В режиме VPN доступны помощь при установке совместимых TLS-соединений и обновление подписок по HTTPS.
+Для выбранных доменов обработка применяется к новым соединениям на TCP и UDP 443 при доступном имени сайта. Проверка HTTP/3 не переходит на TCP. Если сайт не поддерживает HTTP/3, ориентируйтесь на результат HTTPS.
+
+«Голосовые вызовы» включены по умолчанию. На Android 10 и новее Neeo помогает установить звонок, когда распознаёт приложение Discord или Telegram и служебный пакет UDP. Если владельца соединения определить нельзя, UDP проходит без изменений. Звук в обе стороны и воспроизведение видео проверяйте отдельно. В режиме VPN доступны помощь при установке совместимых TLS-соединений и обновление подписок по HTTPS.
 
 ### Структура приложения
 
@@ -209,9 +211,11 @@ For Windows diagnostics, install the matching test build, activate the mode you 
 
 Disconnect the VPN on Home, select AntiDPI and allow Android to create a local VPN connection. This mode requires no root access, subscription or remote VPN server. Android shows a VPN icon, but sites see your usual IP address. Another VPN cannot run concurrently in the same profile.
 
-For YouTube, Discord and Telegram Web, the client compares ordinary HTTPS, TLS record splitting, TCP packet splitting and a combination of both separately for each service. Automatic management runs checks at startup, hourly and on network changes. Open Strategies to view results. Disable automatic management to select a strategy manually or edit the list of resources.
+The client selects HTTPS and HTTP/3 strategies independently for YouTube, Discord and Telegram Web. There are seven TCP and three UDP options, each group including a direct connection. Three TLS splitting patterns and two QUIC profiles are adapted from [Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0). Automatic management runs checks at startup, hourly and on network changes. Open Strategies to view results. Disable automatic management to select a strategy manually or edit the list of resources.
 
-Processing applies to new HTTPS connections on TCP 443 with a visible server name. QUIC, UDP voice traffic and native messaging protocols pass through unchanged. Check video playback and native apps separately. VPN mode supports assistance for compatible TLS connections and HTTPS subscription updates.
+For selected domains, processing applies to new TCP and UDP connections on port 443 with a visible server name. The HTTP/3 check does not fall back to TCP. If a site does not support HTTP/3, refer to the HTTPS result.
+
+Voice calls are enabled by default. On Android 10 and later, Neeo assists with call setup when it identifies a Discord or Telegram app and a matching UDP signaling packet. When the connection owner is unknown, UDP passes through unchanged. Check two-way audio and video playback separately. VPN mode supports assistance for compatible TLS connections and HTTPS subscription updates.
 
 ### Application Structure
 

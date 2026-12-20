@@ -12,14 +12,17 @@ import (
 
 func TestMobileAutoAndNetwork(t *testing.T) {
 	dir := t.TempDir()
-	p := &mobilePlatform{wake: make(chan struct{}, 1), check: func(_ context.Context, host, mode string) Probe {
+	p := &mobilePlatform{wake: make(chan struct{}, 1), check: func(_ context.Context, host, mode string, quic bool) Probe {
+		if quic {
+			return Probe{OK: mode == "flow-quic-alt", MS: 17}
+		}
 		return Probe{OK: mode == "combined", MS: 20}
 	}}
 	c := open(t.Context(), dir, p)
 	defer c.Stop(true)
 	c.MobileNetwork("link-one")
 	d := c.Snapshot()
-	if !d.Mobile || d.Config.Voice || !d.Config.Managed || !d.Config.Auto || !d.Config.Assist || len(d.Flow)+len(d.QUICStrategies) != 0 || !slices.Equal(d.Strategies, []string{"direct", "record", "packet", "combined"}) {
+	if !d.Mobile || !d.Config.Voice || !d.Config.Managed || !d.Config.Auto || !d.Config.Assist || len(d.Flow) != 5 || len(d.Strategies) != 7 || !slices.Equal(d.QUICStrategies, []string{"direct", "flow-quic-general", "flow-quic-alt"}) {
 		t.Fatal(d.State)
 	}
 	d.Config.Local = true
@@ -30,13 +33,16 @@ func TestMobileAutoAndNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = waitTest(t, c)
-	if len(d.Results) != 3 || d.Next <= time.Now().UnixMilli() {
+	if len(d.Results) != 6 || d.Next <= time.Now().UnixMilli() {
 		t.Fatal(d.Results)
 	}
 	for _, s := range d.Config.Services {
-		if r := d.Results[s.ID]; r.Choice != "combined" || len(r.Scores) != 4 {
+		if r := d.Results[s.ID]; r.Choice != "combined" || len(r.Scores) != 7 {
 			t.Fatalf("%s: %+v", s.ID, r)
 		}
+	}
+	if c.LocalQUIC("www.youtube.com") != "flow-quic-alt" || c.LocalQUIC("evilgooglevideo.com") != "direct" {
+		t.Fatal("UDP selection")
 	}
 	for host, want := range map[string]string{"www.YouTube.com.": "combined", "rr.googlevideo.com": "combined", "googlevideo.com.evil.org": "direct", "badgooglevideo.com": "direct", "foo.web.telegram.org": "direct", "": "direct"} {
 		if mode := c.LocalStrategy(host); mode != want {
@@ -59,7 +65,7 @@ func TestMobileAutoAndNetwork(t *testing.T) {
 	for c.State().Published < d.Published+3 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if len(waitTest(t, c).Results) != 3 {
+	if len(waitTest(t, c).Results) != 6 {
 		t.Fatal("handover did not retest")
 	}
 	c.Stop(true)
@@ -108,11 +114,17 @@ func TestMobileManualIsolation(t *testing.T) {
 	if c.LocalStrategy("www.youtube.com") != "packet" || c.LocalStrategy("web.telegram.org") != "record" {
 		t.Fatal("pin scope")
 	}
-	if err := c.Choose(c.State().Revision, "quic:telegram", "direct"); err == nil {
-		t.Fatal("accepted UDP")
+	if err := c.Choose(c.State().Revision, "quic:telegram", "flow-quic-alt"); err != nil {
+		t.Fatal(err)
 	}
-	if err := c.Test("quic:youtube", false); err == nil {
-		t.Fatal("tested UDP")
+	if c.LocalQUIC("web.telegram.org") != "flow-quic-alt" || c.LocalStrategy("web.telegram.org") != "record" {
+		t.Fatal("QUIC affected TCP")
+	}
+	if c.VoiceEnabled("telegram") {
+		t.Fatal("disabled voice")
+	}
+	if err := c.Choose(c.State().Revision, "quic:youtube", "record"); err == nil {
+		t.Fatal("accepted TCP mode for UDP")
 	}
 }
 

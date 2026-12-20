@@ -334,6 +334,23 @@ func (p *androidPlatform) FindConnectionOwner(req *adapter.FindConnectionOwnerRe
 	if !p.enableConnOwner.Load() {
 		return &adapter.ConnectionOwner{UserId: -1}, nil
 	}
+	return p.lookupOwner(req)
+}
+
+// Called only after recognizing a public UDP voice setup packet in the
+// local Android plan. Do not enable global process lookup for this feature.
+func (p *androidPlatform) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
+	if req == nil || req.IpProtocol != 17 {
+		return ""
+	}
+	owner, err := p.lookupOwner(req)
+	if err != nil || owner.UserId < 0 || len(owner.AndroidPackageNames) != 1 {
+		return ""
+	}
+	return owner.AndroidPackageNames[0]
+}
+
+func (p *androidPlatform) lookupOwner(req *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, error) {
 	cSrc := C.CString(req.SourceAddress)
 	cDst := C.CString(req.DestinationAddress)
 	defer C.free(unsafe.Pointer(cSrc))

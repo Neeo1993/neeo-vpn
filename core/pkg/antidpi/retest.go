@@ -60,11 +60,14 @@ func currentWorks(r Result, now time.Time) bool {
 // A single failure, a mixed error, an incomplete catalog or a stale
 // measurement cannot suppress the HTTP/3 sweep.
 func quietQUIC(id string, results map[string]Result, now time.Time) bool {
+	return quietQUICFor(id, results, now, catalog(true))
+}
+func quietQUICFor(id string, results map[string]Result, now time.Time, all []string) bool {
 	if !isQUIC(id) || !currentWorks(results[strings.TrimPrefix(id, "quic:")], now) {
 		return false
 	}
 	scores := results[id].Scores
-	for _, strategy := range catalog(true) {
+	for _, strategy := range all {
 		if !slices.ContainsFunc(scores, func(v Score) bool {
 			return v.Strategy == strategy && v.HandshakeMisses >= 2 && recentScore(v, now, 12*time.Hour)
 		}) {
@@ -79,7 +82,7 @@ func autoCandidates(s Service, order []int, results map[string]Result, now time.
 }
 func filterCandidates(s Service, order []int, all []string, results map[string]Result, now time.Time) []int {
 	r := results[s.ID]
-	quiet := quietQUIC(s.ID, results, now)
+	quiet := quietQUICFor(s.ID, results, now, all)
 	if !quiet && !currentWorks(r, now) {
 		return order
 	}

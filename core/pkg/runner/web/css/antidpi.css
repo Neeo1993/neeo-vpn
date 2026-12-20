@@ -88,9 +88,6 @@ button.dpi-row:focus-visible { outline-offset:-3px; }
 #dpiList .dpi-row:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
 #dpiList .dpi-variant .dpi-link { display:inline-flex; align-items:center; gap:4px; }
 #dpiList .dpi-service { grid-template-columns:minmax(140px,1.3fr) repeat(2,minmax(120px,1fr)) 16px; }
-@media(min-width:721px) {
-  [data-android] #dpiList .dpi-service { grid-template-columns:minmax(140px,1.3fr) minmax(120px,1fr) 16px; }
-}
 @media(max-width:720px) {
   #dpiList .dpi-columns { display:none; }
   #dpiList .dpi-service { grid-template-columns:1fr 16px; }

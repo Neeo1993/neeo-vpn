@@ -146,13 +146,17 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 }
 
 type localKey struct{}
+type localPolicy struct {
+	tls, quic func(string) string
+	voice     func(string) bool
+}
 
 // StartLocal reserves the backend without publishing a VPN server or plan.
 // The runner owns local-mode status and stops this instance through Stop.
-func (o *Orchestrator) StartLocal(ctx context.Context, choose func(string) string) error {
+func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if choose == nil || o.local || (o.status.State != StateDisconnected && o.status.State != StateError) {
+	if c == nil || o.local || (o.status.State != StateDisconnected && o.status.State != StateError) {
 		return fmt.Errorf("busy")
 	}
 	if err := ctx.Err(); err != nil {
@@ -162,7 +166,7 @@ func (o *Orchestrator) StartLocal(ctx context.Context, choose func(string) strin
 	if err != nil {
 		return err
 	}
-	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, choose)
+	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{c.LocalStrategy, c.LocalQUIC, c.VoiceEnabled})
 	if err = o.backend.StartSingBox(session, raw); err != nil {
 		return err
 	}

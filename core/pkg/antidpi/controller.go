@@ -109,20 +109,17 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
 	_, c.mobile = p.(*mobilePlatform)
 	c.state.Mobile = c.mobile
-	if c.mobile {
-		c.data.Config.Voice = false
-	}
 	b, err := os.ReadFile(c.path)
 	if err == nil {
 		d := stored{Config: Defaults()}
-		d.Config.Voice = c.data.Config.Voice
 		if json.Unmarshal(b, &d) != nil || d.Config.validate(c.mobile) != nil || d.Networks == nil || len(d.Networks) > 8 {
 			c.state.Error = "corrupt"
 		} else {
 			// An explicit opt-out in a pre-QUIC file covered the entire
 			// service. Preserve it until the user unpins the UDP setting.
 			var legacy struct {
-				Config struct {
+				MobileVoice bool `json:"mobile_voice"`
+				Config      struct {
 					Managed  *bool `json:"managed"`
 					Services []struct {
 						QUIC *string `json:"quic"`
@@ -130,6 +127,10 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 				}
 			}
 			if json.Unmarshal(b, &legacy) == nil {
+				// Before Android voice support, false was forced and the switch hidden.
+				if c.mobile && !legacy.MobileVoice {
+					d.Config.Voice = true
+				}
 				for i, v := range legacy.Config.Services {
 					if !c.mobile && v.QUIC == nil && i < len(d.Config.Services) && d.Config.Services[i].Strategy == "direct" {
 						d.Config.Services[i].QUIC = "direct"
@@ -204,7 +205,7 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	flow := flowCatalog
 	if c.mobile {
-		flow = nil
+		flow = mobileFlow
 	}
 	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, next, Defaults().Services}
 }
@@ -230,7 +231,14 @@ func (c *Controller) Assist(vpn bool, id string) string {
 	return "direct"
 }
 func (c *Controller) persist(d stored) error {
-	b, e := json.Marshal(d)
+	var payload any = d
+	if c.mobile {
+		payload = struct {
+			stored
+			MobileVoice bool `json:"mobile_voice"`
+		}{d, true}
+	}
+	b, e := json.Marshal(payload)
 	if e != nil {
 		return e
 	}
@@ -439,9 +447,6 @@ func (c *Controller) start(test bool, id string) error {
 	if test && c.mobile && c.net == "" {
 		return errors.New("network")
 	}
-	if test && c.mobile && isQUIC(id) {
-		return errInvalid
-	}
 	if test && !slices.ContainsFunc(c.data.Config.Services, func(s Service) bool {
 		return s.Enabled && (id == "" || id == s.ID || id == "quic:"+s.ID) && slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test })
 	}) {
@@ -555,9 +560,6 @@ func (c *Controller) startTest(id string, manual bool) error {
 	count := 0
 	for _, original := range c.data.Config.profiles() {
 		for _, quic := range []bool{false, true} {
-			if c.mobile && quic {
-				continue
-			}
 			s := transportService(original, quic)
 			if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
 				continue

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
+	quic "github.com/sagernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -56,7 +58,7 @@ func TestAndroidLocalRouting(t *testing.T) {
 		}
 		return "direct"
 	}
-	if err = backend.StartSingBox(context.WithValue(ctx, localKey{}, choose), raw); err != nil {
+	if err = backend.StartSingBox(context.WithValue(ctx, localKey{}, localPolicy{tls: choose, quic: choose, voice: func(string) bool { return false }}), raw); err != nil {
 		t.Fatal(err)
 	}
 	defer backend.StopSingBox()
@@ -90,5 +92,105 @@ func TestAndroidLocalRouting(t *testing.T) {
 	normal, _ := other.sbBox.Outbound().Outbound("direct")
 	if _, ok := normal.(*localOutbound); ok {
 		t.Fatal("handler escaped into an ordinary instance")
+	}
+}
+
+// Stop before dialing. Only the test client and the sniffing socket use UDP,
+// both bound to loopback. The public destination exists in metadata alone.
+type packetRouteFixture struct {
+	adapter.ConnectionManager
+	mode     string
+	metadata adapter.InboundContext
+	owner    func() string
+}
+
+func (p *packetRouteFixture) NewPacketConnection(_ context.Context, d N.Dialer, conn N.PacketConn, m adapter.InboundContext, _ N.CloseHandlerFunc) {
+	if conn != nil {
+		defer conn.Close()
+	}
+	p.metadata = m
+	if l, ok := d.(localDialer); ok {
+		p.mode, p.owner = l.mode, l.owner
+	}
+}
+
+func TestAndroidLocalQUICRouting(t *testing.T) {
+	plan := compiler.AndroidLocalPlan()
+	delete(plan, "inbounds")
+	delete(plan["route"].(map[string]any), "auto_detect_interface")
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	policy := localPolicy{quic: func(host string) string {
+		if host == "example.com" {
+			return "flow-quic-alt"
+		}
+		return "direct"
+	}}
+	backend := &coreRuntimeBackend{}
+	if err = backend.StartSingBox(context.WithValue(ctx, localKey{}, policy), raw); err != nil {
+		t.Fatal(err)
+	}
+	defer backend.StopSingBox()
+	ob, _ := backend.sbBox.Outbound().Outbound("direct")
+	local := ob.(*localOutbound)
+	fixture := new(packetRouteFixture)
+	local.manager = fixture
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, _ := quic.DialAddr(ctx, pc.LocalAddr().String(), &tls.Config{ServerName: "example.com", NextProtos: []string{"h3"}}, nil)
+		if c != nil {
+			c.CloseWithError(0, "")
+		}
+	}()
+	metadata := adapter.InboundContext{Source: M.ParseSocksaddrHostPort("172.19.0.1", 60001), Destination: M.ParseSocksaddrHostPort("1.1.1.1", 443), Network: "udp"}
+	backend.sbBox.Router().RoutePacketConnectionEx(ctx, bufio.NewPacketConn(pc), metadata, nil)
+	cancel()
+	<-done
+	if fixture.metadata.Domain != "example.com" || fixture.mode != "flow-quic-alt" {
+		t.Fatalf("QUIC sniff: %s %s %s %v", fixture.metadata.Protocol, fixture.metadata.Domain, fixture.mode, fixture.metadata.SniffError)
+	}
+}
+
+type voiceFinder string
+
+func (f voiceFinder) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
+	if req.IpProtocol != 17 || req.SourcePort != 60001 || req.DestinationPort != 50000 {
+		return ""
+	}
+	return string(f)
+}
+func TestAndroidLocalVoiceScope(t *testing.T) {
+	for _, tc := range []struct {
+		app, ip, expected string
+		enabled           bool
+	}{
+		{"com.discord", "1.1.1.1", "discord", true},
+		{"org.telegram.messenger", "1.1.1.1", "telegram", true},
+		{"com.android.chrome", "1.1.1.1", "", true},
+		{"com.discord", "192.168.1.1", "", true},
+		{"com.discord", "1.1.1.1", "", false},
+		{"", "1.1.1.1", "", true},
+	} {
+		fixture := new(packetRouteFixture)
+		l := &localOutbound{manager: fixture, finder: voiceFinder(tc.app), policy: localPolicy{voice: func(string) bool { return tc.enabled }}}
+		m := adapter.InboundContext{Source: M.ParseSocksaddrHostPort("172.19.0.1", 60001), Destination: M.ParseSocksaddrHostPort(tc.ip, 50000)}
+		l.NewPacketConnection(t.Context(), nil, m, nil)
+		got := ""
+		if fixture.owner != nil {
+			got = fixture.owner()
+		}
+		if got != tc.expected {
+			t.Errorf("%+v => %q", tc, got)
+		}
 	}
 }

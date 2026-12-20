@@ -181,14 +181,11 @@ func Domain(s string) (string, error) {
 }
 func (c Config) Validate() error { return c.validate(false) }
 func (c Config) validate(mobile bool) error {
-	var strategies []string
+	var strategies, udp []string
 	if mobile {
-		if c.Voice {
-			return errInvalid
-		}
-		strategies = mobileStrategies
+		strategies, udp = mobileStrategies, mobileQUIC
 	} else {
-		strategies = Strategies()
+		strategies, udp = Strategies(), catalog(true)
 	}
 	if len(c.Services) > 32 || len(c.VPN)+len(c.Sources) > 2048 {
 		return errInvalid
@@ -217,7 +214,7 @@ func (c Config) validate(mobile bool) error {
 		for _, v := range strategies {
 			ok = ok || s.Strategy == v
 		}
-		if !ok || (s.QUIC != "" && (mobile || !slices.Contains(catalog(true), s.QUIC))) {
+		if !ok || (s.QUIC != "" && !slices.Contains(udp, s.QUIC)) {
 			return errInvalid
 		}
 		for j, r := range s.Resources {

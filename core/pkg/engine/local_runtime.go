@@ -6,13 +6,16 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
 )
@@ -20,7 +23,7 @@ import (
 // Override only the local plan's private registry. Keep the standard direct
 // dialer (including Android socket protection), UDP and ICMP implementation.
 func installLocal(ctx context.Context) error {
-	choose, ok := ctx.Value(localKey{}).(func(string) string)
+	policy, ok := ctx.Value(localKey{}).(localPolicy)
 	if !ok {
 		return nil
 	}
@@ -38,7 +41,8 @@ func installLocal(ctx context.Context) error {
 		if !ok || manager == nil {
 			return nil, fmt.Errorf("local direct transport unavailable")
 		}
-		return &localOutbound{base, manager, choose}, nil
+		finder, _ := service.FromContext[adapter.PlatformInterface](ctx).(voiceOwnerFinder)
+		return &localOutbound{base, manager, policy, finder}, nil
 	})
 	return nil
 }
@@ -46,14 +50,95 @@ func installLocal(ctx context.Context) error {
 type localOutbound struct {
 	*direct.Outbound
 	manager adapter.ConnectionManager
-	choose  func(string) string
+	policy  localPolicy
+	finder  voiceOwnerFinder
+}
+
+type voiceOwnerFinder interface {
+	VoiceOwner(*adapter.FindConnectionOwnerRequest) string
+}
+
+// Direct sockets still come from sing-box and retain VpnService.protect.
+// Use this narrow dialer only when a connection needs first-write handling.
+type localDialer struct {
+	N.Dialer
+	mode  string
+	owner func() string
+}
+
+func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return antidpi.MobileSplit(ctx, conn, d.mode), nil
+}
+
+func (d localDialer) ListenPacket(ctx context.Context, addr M.Socksaddr) (net.PacketConn, error) {
+	pc, err := d.Dialer.ListenPacket(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return antidpi.MobilePackets(pc, *addr.UDPAddr(), d.mode, d.owner), nil
 }
 
 func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adapter.InboundContext, close N.CloseHandlerFunc) {
-	if m.Protocol == C.ProtocolTLS && m.Destination.Port == 443 && m.Domain != "" {
-		strategy := o.choose(m.Domain)
-		m.TLSFragment = strategy == "packet" || strategy == "combined"
-		m.TLSRecordFragment = strategy == "record" || strategy == "combined"
+	var dialer N.Dialer = o.Outbound
+	if m.Protocol == C.ProtocolTLS && m.Domain != "" {
+		mode := "direct"
+		if m.Destination.Port == 443 {
+			mode = o.policy.tls(m.Domain)
+		}
+		host := strings.ToLower(strings.TrimSuffix(m.Domain, "."))
+		if (host == "discord.media" || strings.HasSuffix(host, ".discord.media")) && o.policy.voice("discord") {
+			switch m.Destination.Port {
+			case 443, 2053, 2083, 2087, 2096, 8443:
+				mode = "mobile-tls-general"
+			}
+		}
+		m.TLSFragment = mode == "packet" || mode == "combined"
+		m.TLSRecordFragment = mode == "record" || mode == "combined"
+		if antidpi.IsMobileSplit(mode) {
+			dialer = localDialer{Dialer: o.Outbound, mode: mode}
+		}
 	}
-	o.manager.NewConnection(ctx, o.Outbound, conn, m, close)
+	o.manager.NewConnection(ctx, dialer, conn, m, close)
+}
+
+func (o *localOutbound) voiceOwner(src, dst M.Socksaddr) string {
+	name := o.finder.VoiceOwner(&adapter.FindConnectionOwnerRequest{
+		IpProtocol: 17, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port),
+		DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
+	})
+	switch name {
+	case "com.discord", "com.discord.ptb", "com.discord.canary":
+		if o.policy.voice("discord") {
+			return "discord"
+		}
+	case "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.messenger.beta":
+		if o.policy.voice("telegram") {
+			return "telegram"
+		}
+	}
+	return ""
+}
+
+func (o *localOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, m adapter.InboundContext, close N.CloseHandlerFunc) {
+	var dialer N.Dialer = o.Outbound
+	dst, src := m.Destination, m.Source
+	if dst.IsIP() && antidpi.PublicProbeIP(dst.Addr) && !m.UDPConnect {
+		mode := "direct"
+		var owner func() string
+		if m.Protocol == C.ProtocolQUIC {
+			if dst.Port == 443 && m.Domain != "" {
+				mode = o.policy.quic(m.Domain)
+			}
+		} else if o.finder != nil && src.IsIP() && (dst.Port >= 1024 || dst.Port == 443 || dst.Port == 80) && (o.policy.voice("discord") || o.policy.voice("telegram")) {
+			owner = func() string { return o.voiceOwner(src, dst) }
+		}
+		if mode != "direct" || owner != nil {
+			dialer = localDialer{Dialer: o.Outbound, mode: mode, owner: owner}
+		}
+	}
+	o.manager.NewPacketConnection(ctx, dialer, conn, m, close)
 }

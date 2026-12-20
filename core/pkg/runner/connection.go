@@ -189,7 +189,7 @@ func (m *Manager) startLocalLocked(ctx context.Context, test bool, id string) er
 	if err := hooks.BeforeStart(ctx); err != nil {
 		return err
 	}
-	if err := m.orch.StartLocal(ctx, m.dpi.LocalStrategy); err != nil {
+	if err := m.orch.StartLocal(ctx, m.dpi); err != nil {
 		hooks.AfterStop()
 		return err
 	}
