@@ -26,7 +26,7 @@ func mobileHTTP3(ctx context.Context, h, address, mode string, roots *tls.Config
 		return Probe{Failure: ProbeFailure("quic", err), Stage: "quic"}
 	}
 	defer pc.Close()
-	socket := MobilePackets(pc, *target, mode, nil)
+	socket := mobilePacketSocket(pc, *target, mode, nil, true)
 	var stage atomic.Int32
 	stage.Store(3)
 	tr := &http3.Transport{TLSClientConfig: roots, MaxResponseHeaderBytes: 32768,

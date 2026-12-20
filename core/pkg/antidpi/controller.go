@@ -73,6 +73,7 @@ type Snapshot struct {
 	Strategies     []string          `json:"strategies"`
 	QUICStrategies []string          `json:"quic_strategies"`
 	Flow           []flowPreset      `json:"flow"`
+	Bye            []byePreset       `json:"bye,omitempty"`
 	Next           int64             `json:"next,omitempty"`
 	Defaults       []Service         `json:"defaults"`
 }
@@ -204,10 +205,12 @@ func (c *Controller) Snapshot() Snapshot {
 		next = c.next.UnixMilli()
 	}
 	flow := flowCatalog
+	var bye []byePreset
 	if c.mobile {
 		flow = mobileFlow
+		bye = byePresets
 	}
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, next, Defaults().Services}
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, bye, next, Defaults().Services}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {

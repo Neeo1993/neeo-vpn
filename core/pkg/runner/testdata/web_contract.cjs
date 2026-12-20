@@ -117,6 +117,23 @@ vm.runInContext(`
   assert(mobileQUIC.includes('quic_google × 6') && !mobileQUIC.includes('--lua-desync'));
   await dpiChoose(0,1);
   assert.equal(request.id,'quic:safe');
+  dpiData.bye=[{id:'bye-udp-3',method:'udp-fake',count:3,ttl:8},
+    {id:'bye-disorder-record',method:'disorder',position:'1',record:'1+s'}];
+  dpiData.quic_strategies.push('bye-udp-3');
+  dpiData.strategies.push('bye-disorder-record');
+  dpiFamily='bye';
+  const filtered=dpiVariants(example,0);
+  assert(filtered.includes('ByeDPI') && filtered.includes('dpiOpen(0,3)') && !filtered.includes('dpiOpen(0,1)'));
+  dpiInspect=3;
+  const byeUdp=dpiDetail(example,0);
+  assert(byeUdp.includes('TTL 8') && byeUdp.includes(t('dpi.byeUdp')));
+  await dpiChoose(0,3);
+  assert.equal(request.strategy,'bye-udp-3');
+  dpiQuic=false;
+  dpiInspect=4;
+  const byeTcp=dpiDetail(example,0);
+  assert(byeTcp.includes('disorder 1') && byeTcp.includes('tlsrec 1+s') && !byeTcp.includes('--lua-desync'));
+  dpiFamily='';
   dpiData=desktopDpi;
   dpiQuic=true;
   dpiData.quic_strategies=['direct','flow-quic-general'];

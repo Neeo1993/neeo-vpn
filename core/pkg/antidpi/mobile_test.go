@@ -22,7 +22,7 @@ func TestMobileAutoAndNetwork(t *testing.T) {
 	defer c.Stop(true)
 	c.MobileNetwork("link-one")
 	d := c.Snapshot()
-	if !d.Mobile || !d.Config.Voice || !d.Config.Managed || !d.Config.Auto || !d.Config.Assist || len(d.Flow) != 5 || len(d.Strategies) != 7 || !slices.Equal(d.QUICStrategies, []string{"direct", "flow-quic-general", "flow-quic-alt"}) {
+	if !d.Mobile || !d.Config.Voice || !d.Config.Managed || !d.Config.Auto || !d.Config.Assist || len(d.Flow) != 5 || len(d.Strategies) != 47 || len(d.QUICStrategies) != 8 || len(d.Bye) != 45 || !slices.Contains(d.QUICStrategies, "bye-udp-1") {
 		t.Fatal(d.State)
 	}
 	d.Config.Local = true
@@ -37,7 +37,7 @@ func TestMobileAutoAndNetwork(t *testing.T) {
 		t.Fatal(d.Results)
 	}
 	for _, s := range d.Config.Services {
-		if r := d.Results[s.ID]; r.Choice != "combined" || len(r.Scores) != 7 {
+		if r := d.Results[s.ID]; r.Choice != "combined" || len(r.Scores) != quickLimit(s.ID) {
 			t.Fatalf("%s: %+v", s.ID, r)
 		}
 	}

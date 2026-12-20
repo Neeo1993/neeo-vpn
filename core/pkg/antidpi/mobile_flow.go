@@ -51,6 +51,11 @@ func mobileCatalog(quic bool) []string {
 			modes = append(modes, p.ID)
 		}
 	}
+	for _, p := range byePresets {
+		if (p.Count > 0) == quic {
+			modes = append(modes, p.ID)
+		}
+	}
 	return modes
 }
 
@@ -58,14 +63,18 @@ var mobileStrategies = mobileCatalog(false)
 var mobileQUIC = mobileCatalog(true)
 
 func IsMobileSplit(mode string) bool {
-	return strings.HasPrefix(mode, "mobile-tls-") && slices.Contains(mobileStrategies, mode)
+	return (strings.HasPrefix(mode, "mobile-tls-") || strings.HasPrefix(mode, "bye-")) && slices.Contains(mobileStrategies, mode)
 }
 
 func MobileSplit(ctx context.Context, conn net.Conn, mode string) net.Conn {
+	return mobileSplit(ctx, conn, mode, false)
+}
+
+func mobileSplit(ctx context.Context, conn net.Conn, mode string, probe bool) net.Conn {
 	if !IsMobileSplit(mode) {
 		return conn
 	}
-	return &splitConn{Conn: conn, ctx: ctx, mode: mode}
+	return &splitConn{Conn: conn, ctx: ctx, mode: mode, probe: probe}
 }
 
 type splitConn struct {
@@ -74,6 +83,7 @@ type splitConn struct {
 	mode    string
 	mu      sync.Mutex
 	started bool
+	probe   bool
 }
 
 func splitPositions(b []byte, mode string) []int {
@@ -114,6 +124,9 @@ func (c *splitConn) Write(b []byte) (int, error) {
 		return c.Conn.Write(b)
 	}
 	c.started = true
+	if p, ok := byeMode(c.mode); ok {
+		return c.writeBye(b, p)
+	}
 	n := 0
 	for _, end := range splitPositions(b, c.mode) {
 		count, err := c.Conn.Write(b[n:end])
@@ -175,17 +188,22 @@ func initialPacket(b []byte) bool {
 // This wrapper is shared by the real local route and the HTTP/3 test client.
 type mobilePackets struct {
 	net.PacketConn
-	target net.UDPAddr
-	mode   string
-	owner  func() string
-	once   sync.Once
+	target    net.UDPAddr
+	mode      string
+	owner     func() string
+	once      sync.Once
+	prefixErr error
+	probe     bool
 }
 
 func MobilePackets(pc net.PacketConn, target net.UDPAddr, mode string, owner func() string) net.PacketConn {
+	return mobilePacketSocket(pc, target, mode, owner, false)
+}
+func mobilePacketSocket(pc net.PacketConn, target net.UDPAddr, mode string, owner func() string, probe bool) net.PacketConn {
 	if mode == "direct" && owner == nil {
 		return pc
 	}
-	return &mobilePackets{PacketConn: pc, target: target, mode: mode, owner: owner}
+	return &mobilePackets{PacketConn: pc, target: target, mode: mode, owner: owner, probe: probe}
 }
 
 func (p *mobilePackets) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -201,6 +219,18 @@ func (p *mobilePackets) WriteTo(b []byte, addr net.Addr) (int, error) {
 			}
 		}
 		if initialPacket(b) {
+			if preset, ok := byeMode(p.mode); ok && preset.Count > 0 {
+				p.prefixErr = withHopLimit(p.PacketConn, p.target.IP, preset.TTL, func() error {
+					var prefix [64]byte
+					for i := 0; i < preset.Count; i++ {
+						if _, err := p.PacketConn.WriteTo(prefix[:], addr); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+				return
+			}
 			switch p.mode {
 			case "flow-quic-general":
 				send(quicGeneral, 6)
@@ -228,5 +258,8 @@ func (p *mobilePackets) WriteTo(b []byte, addr net.Addr) (int, error) {
 			}
 		}
 	})
+	if p.probe && p.prefixErr != nil {
+		return 0, p.prefixErr
+	}
 	return p.PacketConn.WriteTo(b, addr)
 }

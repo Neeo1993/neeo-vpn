@@ -171,7 +171,8 @@ func (c *mobileWrites) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func TestMobileTLSSplits(t *testing.T) {
+func testClientHello(t *testing.T) []byte {
+	t.Helper()
 	// Capture one ordinary ClientHello generated locally, without a network.
 	a, b := net.Pipe()
 	defer b.Close()
@@ -186,7 +187,12 @@ func TestMobileTLSSplits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello := buf[:n]
+	return buf[:n]
+}
+
+func TestMobileTLSSplits(t *testing.T) {
+	ctx := t.Context()
+	hello := testClientHello(t)
 	sld := bytes.Index(hello, []byte("example.com"))
 	if sld < 0 {
 		t.Fatal("missing host")

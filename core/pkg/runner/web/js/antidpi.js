@@ -81,16 +81,26 @@ function dpiMode(local) {
   if (local !== appState.antidpi.local) dpiChange('local', local);
 }
 
-let dpiFocus = '', dpiInspect = -1, dpiMore = false, dpiQuic = false, dpiFlowOnly = false;
+let dpiFocus = '', dpiInspect = -1, dpiMore = false, dpiQuic = false, dpiFamily = '';
 function dpiCatalog() { return dpiQuic ? dpiData.quic_strategies : dpiData.strategies; }
 function dpiKey(s) { return dpiQuic ? 'quic:'+s.id : s.id; }
 function dpiPinned(s) { return dpiManaged() ? '' : dpiQuic ? s.quic : s.strategy; }
 function dpiFlow(v) { return dpiData.flow?.find(r => r.id === v); }
+function dpiBye(v) { return dpiData.bye?.find(r => r.id === v); }
+function dpiByeSteps(p) {
+  if (p.count) return ['udp-fake × '+p.count, 'TTL '+p.ttl];
+  const steps = [];
+  if (p.position) steps.push(p.method+' '+p.position);
+  if (p.record) steps.push('tlsrec '+p.record);
+  if (p.minor) steps.push('tlsminor '+p.minor);
+  return steps;
+}
 function dpiProtocol() { return dpiQuic ? 'QUIC · UDP 443' : 'HTTPS · TCP 443'; }
 function dpiTransport(quic) {
   dpiQuic = quic;
   dpiInspect = -1;
-  dpiMore = dpiFlowOnly = false;
+  dpiMore = false;
+  dpiFamily = '';
   dpiRender();
 }
 function dpiProtocols() {
@@ -106,7 +116,7 @@ function dpiOpen(i,k = -1) {
   if (k < 0 && !dpiFocus) dpiQuic = false;
   dpiFocus = dpiData?.config.services[i]?.id || '';
   dpiInspect = k;
-  if (k < 0) dpiMore = dpiFlowOnly = false;
+  if (k < 0 && (!dpiFocus || !dpiData?.mobile)) { dpiMore = false; dpiFamily = ''; }
   dpiRender();
   dpiEl('view-strategies').scrollTop = 0;
 }
@@ -132,6 +142,8 @@ function dpiIcon(kind) {
     (Object.hasOwn(paths,kind) ? paths[kind] : paths.globe) + '"/></svg>';
 }
 function dpiName(v) {
+  const bye = dpiBye(v);
+  if (bye) return 'ByeDPI · '+dpiByeSteps(bye).join(' · ');
   const flow = dpiFlow(v);
   if (flow) return 'Flowseal · '+flow.group+' · '+flow.sources[0];
   if (!v || !v.includes(':pos=')) return dpiLabel(v);
@@ -211,7 +223,8 @@ function dpiVariants(s,i) {
   const rank = a => a.score?.total ? (a.score.hosts?.[0]?.ok === 2 ? 1 : 0) + a.score.ok/a.score.total : -1;
   options.sort((a,b) => Number(b.v === current)-Number(a.v === current) || rank(b)-rank(a) ||
     (a.score?.ms || Infinity)-(b.score?.ms || Infinity) || a.k-b.k);
-  const visible = dpiFlowOnly ? options.filter(x => dpiFlow(x.v)) : options;
+  const visible = dpiFamily ? options.filter(x => dpiFamily === 'bye' ? dpiBye(x.v) : dpiFlow(x.v)) : options;
+  const familyButton = (family, label) => '<button class="link-btn" aria-pressed="'+(dpiFamily === family)+'" onclick="dpiFilter(\''+family+'\')">'+(dpiFamily === family ? t('dpi.showAll') : label)+'</button>';
   const tested = options.filter(x => x.score?.total).length;
   const rows = visible.slice(0,dpiMore ? options.length : 3).map(({v,k,score}) =>
     `<div class="dpi-option ${dpiManaged()?'':'dpi-editable'} ${v === current ? 'dpi-selected' : ''}">
@@ -223,13 +236,13 @@ function dpiVariants(s,i) {
       </div>`).join('');
   return `<div class="dpi-panel"><div class="dpi-line dpi-pad">
     <h2 class="card-title">${t('dpi.catalog')} · ${t('dpi.tested',{done:tested,total:options.length})}</h2><small>${t('dpi.success')} · ${t('dpi.avg')}</small></div>
-    ${rows}<div class="dpi-line dpi-pad" ${dpiData.mobile && dpiQuic ? 'hidden' : ''}>
+    ${rows}<div class="dpi-line dpi-pad">
     <button class="link-btn" onclick="dpiExpand()">${dpiMore ? t('dpi.less') : t('dpi.more',{n:options.length})}</button>
-    ${dpiQuic ? '<small>Flowseal 2.0.0</small>' :
-    '<button class="link-btn" aria-pressed="'+dpiFlowOnly+'" onclick="dpiFilterFlow()">'+(dpiFlowOnly?t('dpi.showAll'):'Flowseal 2.0.0')+'</button>'}</div></div>`;
+    ${dpiData.bye?.length ? familyButton('bye','ByeDPI') : ''}
+    ${dpiQuic && !dpiData.mobile ? '<small>Flowseal 2.0.0</small>' : familyButton('flow','Flowseal 2.0.0')}</div></div>`;
 }
-function dpiFilterFlow() { dpiFlowOnly = !dpiFlowOnly; dpiMore = true; dpiRender(); }
-function dpiExpand() { dpiFlowOnly = false; dpiMore = !dpiMore; dpiRender(); }
+function dpiFilter(family) { dpiFamily = dpiFamily === family ? '' : family; dpiMore = true; dpiRender(); }
+function dpiExpand() { dpiFamily = ''; dpiMore = !dpiMore; dpiRender(); }
 function dpiHostStats(s,score) {
   return s.resources.filter(r => r.test).slice(0,dpiQuic ? 1 : s.resources.length).map((r,j) => {
     const h = score?.hosts?.[j], p = h?.sample;
@@ -279,10 +292,16 @@ function dpiDetail(s,i) {
     <button class="link-btn" onclick="dpiOpen(${k<0 ? -1 : i})">${dpiIcon('back')} ${k<0 ? t('dpi.services') : esc(s.name)}</button>
     ${managed ? mode : `<button class="link-btn" onclick="dpiEdit(${i})">${dpiIcon('tune')} ${t('dpi.edit')} (${s.resources.length})</button>`}</div>`;
   if (k >= 0) {
-    const steps = v === 'direct' || (dpiData.mobile && !flow) ? esc(v) :
+    const bye = dpiBye(v);
+    const steps = bye ? dpiByeSteps(bye).map(esc).join('<br>') : v === 'direct' || (dpiData.mobile && !flow) ? esc(v) :
       (flow?.steps || [v]).map(step => esc((dpiData.mobile ? '' : '--lua-desync=')+step)).join('<br>');
     let explanation;
-    if (flow) explanation = dpiData.mobile ? t(dpiQuic ? 'dpi.mobileQUIC' : 'dpi.mobileFlow') : 'Flowseal 2.0.0 · '+esc(flow.sources.join(', '));
+    if (bye) {
+      const hints = {split:t('dpi.byeSplit'),disorder:t('dpi.byeDisorder'),oob:t('dpi.byeOob'),
+        disoob:t('dpi.byeDisoob'),'udp-fake':t('dpi.byeUdp')};
+      explanation = [hints[bye.method], bye.record && t('dpi.byeRecord'), bye.minor && t('dpi.byeMinor'),
+        (bye.position?.includes('+s') || bye.record?.includes('+s')) && t('dpi.byeSni')].filter(Boolean).join(' ');
+    } else if (flow) explanation = dpiData.mobile ? t(dpiQuic ? 'dpi.mobileQUIC' : 'dpi.mobileFlow') : 'Flowseal 2.0.0 · '+esc(flow.sources.join(', '));
     else if (v === 'direct') explanation = t('dpi.control');
     else explanation = t(dpiData.mobile ? 'dpi.mobileMethod' : v.startsWith('multisplit') ? 'dpi.splitHint' : 'dpi.orderHint');
     return top + `<div class="page-head"><h1 class="page-title">${esc(dpiName(v))}</h1>

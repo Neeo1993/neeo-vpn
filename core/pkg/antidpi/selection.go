@@ -121,10 +121,23 @@ func (c *Controller) candidates(s Service) []int {
 	if c.mobile && !isQUIC(s.ID) {
 		preferred = "mobile-tls-general"
 	}
+	from := len(indexes)
 	if k := slices.Index(all, preferred); k > 0 && !slices.Contains(indexes, k) {
 		indexes = append(indexes, k)
 	}
-	from := len(indexes)
+	// Only Windows always reserves a slot for its preferred profile.
+	if !c.mobile {
+		from = len(indexes)
+	}
+	// Tie-break unmeasured mobile strategies. Once sampled they rotate
+	// behind the rest of the catalog, including the other QUIC profiles.
+	if c.mobile {
+		for _, id := range []string{"bye-disorder-1", "bye-record-sni1", "combined", "bye-udp-1"} {
+			if k := slices.Index(all, id); k > 0 && !slices.Contains(indexes, k) {
+				indexes = append(indexes, k)
+			}
+		}
+	}
 	for i := 1; i < len(all); i++ {
 		if !slices.Contains(indexes, i) {
 			indexes = append(indexes, i)
@@ -214,7 +227,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 					}
 				}
 				complete := len(results[s.ID].Scores) >= len(c.catalog(isQUIC(s.ID)))
-				stop := end >= limit && complete && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total })
+				stop := end >= limit && (c.mobile || complete) && slices.ContainsFunc(fresh, func(v Score) bool { return v.Total > 0 && v.OK == v.Total })
 				if !stop {
 					nextBudget := min(len(s.indexes), max(limit, end+3))
 					c.state.Total += 2 * len(scores[0].Hosts) * (nextBudget - budget)

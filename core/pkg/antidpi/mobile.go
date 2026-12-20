@@ -198,7 +198,7 @@ func mobileRequest(ctx context.Context, host, address, mode string) Probe {
 			if err != nil {
 				return nil, err
 			}
-			return MobileSplit(ctx, wrap(ctx, conn, mode), mode), nil
+			return mobileSplit(ctx, wrap(ctx, conn, mode), mode, true), nil
 		}}
 	return ProbeResponse(ctx, host, tr, false, &stage)
 }
