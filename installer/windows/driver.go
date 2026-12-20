@@ -25,34 +25,12 @@ func rebootPending(dir string) bool {
 	return false
 }
 
-// Only the two private staging names belong to setup. Removing a staged
-// source also cancels a stale replacement on downgrade or uninstall.
-func clearPending(dir string) error {
-	for _, name := range []string{driverName, libraryName} {
-		path := filepath.Join(dir, name+pendingSuffix)
-		st, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("%s: %w", path, os.ErrInvalid)
-		}
-		if err = os.Remove(path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// The SYS can be replaced immediately even when a later DLL rename or
-// scheduling request fails. Keep the prior SYS in memory only for this step.
-func driverRollback(path string, incoming antiDPIFile) (func() error, error) {
+// Do not move a live WinDivert file out of the way. It can become locked
+// between querying SCM and the actual replacement.
+func (tx *installTransaction) driverRollback(path string, incoming antiDPIFile) (func() error, error) {
+	old := filepath.Join(tx.backup, incoming.name)
 	st, err := os.Lstat(path)
 	missing := os.IsNotExist(err)
-	var previous []byte
 	if !missing {
 		if err != nil {
 			return nil, err
@@ -65,16 +43,15 @@ func driverRollback(path string, incoming antiDPIFile) (func() error, error) {
 			return nil, err
 		}
 		defer f.Close()
-		previous, err = io.ReadAll(io.LimitReader(f, st.Size()+1))
+		n, err := writeAsset(io.LimitReader(f, st.Size()+1), old)
 		if err != nil {
 			return nil, err
 		}
-		if int64(len(previous)) != st.Size() {
+		if n != st.Size() {
 			return nil, os.ErrInvalid
 		}
 	}
 	return func() error {
-		// Never overwrite a file that has changed since our replacement.
 		if same, err := incoming.matches(path); err != nil {
 			return err
 		} else if !same {
@@ -83,28 +60,19 @@ func driverRollback(path string, incoming antiDPIFile) (func() error, error) {
 		if missing {
 			return os.Remove(path)
 		}
-		_, err := writeAsset(bytes.NewReader(previous), path)
-		return err
+		return renameRetry(old, path)
 	}, nil
 }
 
-// Resolve both WinDivert components before changing the client. Never queue
-// deletion of the existing driver. A failed queue request must leave it usable.
-func (u driverUpdate) install(dir string, pack antiDPIPackage) (total int64, err error) {
-	if err = clearPending(dir); err != nil {
-		return 0, err
-	}
-	var undo func() error
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, clearPending(dir))
-			if undo != nil {
-				if e := undo(); e != nil {
-					err = errors.Join(err, fmt.Errorf("WinDivert rollback: %w", e))
-				}
-			}
+// A queued replacement references its source by name. Restore any older
+// pending files on failure, or remove our new sources when none existed.
+func (u driverUpdate) apply(tx *installTransaction, pack antiDPIPackage) (total int64, err error) {
+	dir := tx.dir
+	for _, name := range []string{driverName, libraryName} {
+		if err := tx.save(name + pendingSuffix); err != nil {
+			return 0, err
 		}
-	}()
+	}
 	deferred := false
 	for _, file := range []antiDPIFile{pack.driver, pack.library} {
 		dst := filepath.Join(dir, file.name)
@@ -127,8 +95,8 @@ func (u driverUpdate) install(dir string, pack antiDPIPackage) (total int64, err
 			}
 		}
 		var restore func() error
-		if !deferred && file.name == pack.driver.name {
-			restore, e = driverRollback(dst, file)
+		if !deferred {
+			restore, e = tx.driverRollback(dst, file)
 			if e != nil {
 				if !u.locked(e) {
 					return 0, e
@@ -138,7 +106,7 @@ func (u driverUpdate) install(dir string, pack antiDPIPackage) (total int64, err
 		}
 		if !deferred {
 			if _, e = u.replace(file, dir); e == nil {
-				undo = restore
+				tx.undo = append(tx.undo, restore)
 				continue
 			}
 			// Failure to create/write our temporary file isn't a driver lock.

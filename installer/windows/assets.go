@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	probeCount    = 58
 	driverName    = "WinDivert64.sys"
 	libraryName   = "WinDivert.dll"
 	pendingSuffix = ".neeo-pending"
@@ -132,7 +133,7 @@ func (p antiDPIPackage) installFiles(dir string) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		for i := 1; i < 58; i++ {
+		for i := 1; i < probeCount; i++ {
 			alias := antiDPIFile{fmt.Sprintf("neeo-probe-%d.exe", i), file.data}
 			path := filepath.Join(dir, alias.name)
 			if old, e := os.Lstat(path); e == nil && old.Mode().IsRegular() && os.SameFile(base, old) {

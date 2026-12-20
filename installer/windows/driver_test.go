@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func (u driverUpdate) install(dir string, pack antiDPIPackage) (int64, error) {
+	tx, err := newTransaction(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.cleanup()
+	n, err := u.apply(tx, pack)
+	if err != nil {
+		err = errors.Join(err, tx.rollback())
+	}
+	return n, err
+}
+
 func TestDriverUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string

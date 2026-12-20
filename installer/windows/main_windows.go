@@ -428,6 +428,14 @@ func validateInstallDir(raw string) (string, error) {
 }
 
 func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
+	// Interactive setup and a service update can run in different sessions.
+	lock, err := windows.CreateMutex(nil, false, mustUTF16Ptr(`Global\NeeoVPNInstall`))
+	if lock != 0 {
+		defer windows.CloseHandle(lock)
+	}
+	if err != nil {
+		return fmt.Errorf("блокировка установки Neeo: %w", err)
+	}
 	cfgPath := filepath.Join(targetDir, "data", "user_config.json")
 	if !isUpdate {
 		doc, _, err := readConfig(cfgPath)
@@ -448,68 +456,9 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
-	wasRunning, err := winutil.StopService()
-	if err != nil {
-		return fmt.Errorf("остановка службы: %w", err)
-	}
-	// The driver may still be loaded after Neeo stops. Resolve it before
-	// replacing the client or any probes, while the old service is intact.
-	totalBytes, err := (driverUpdate{
-		active:   winDivertActive,
-		locked:   winutil.WinDivertLocked,
-		replace:  antiDPIFile.install,
-		schedule: scheduleReplacement,
-	}).install(targetDir, pack)
-	if err != nil {
-		if wasRunning {
-			err = errors.Join(err, winutil.RestartExistingService())
-		}
-		return fmt.Errorf("AntiDPI: %w", err)
-	}
-	winutil.TerminateProcessesByPath(filepath.Join(targetDir, "neeo-vpn.exe"))
-	time.Sleep(350 * time.Millisecond)
-
-	// Clean up obsolete .vbs launcher left over from v0.5.x
-	_ = os.Remove(filepath.Join(targetDir, "Launch Neeo VPN.vbs"))
-
 	exePath := filepath.Join(targetDir, "neeo-vpn.exe")
-	uninstallPath := filepath.Join(targetDir, "uninstall.exe")
 	iconPath := filepath.Join(targetDir, "neeo-vpn.ico")
-
-	if n, err := writeGzipAssetRetry(embeddedAppGz, exePath); err != nil {
-		err = errors.Join(err, clearPending(targetDir))
-		if wasRunning {
-			err = errors.Join(err, winutil.RestartExistingService())
-		}
-		return fmt.Errorf("neeo-vpn.exe: %w", err)
-	} else {
-		totalBytes += n
-	}
-	if n, err := writeGzipAssetRetry(embeddedWintunGz, filepath.Join(targetDir, "wintun.dll")); err != nil {
-		return fmt.Errorf("wintun.dll: %w", err)
-	} else {
-		totalBytes += n
-	}
-	if n, err := writeGzipAssetRetry(embeddedCronetGz, filepath.Join(targetDir, "libcronet.dll")); err != nil {
-		return fmt.Errorf("libcronet.dll: %w", err)
-	} else {
-		totalBytes += n
-	}
-	if n, err := pack.installFiles(targetDir); err != nil {
-		return fmt.Errorf("AntiDPI: %w", err)
-	} else {
-		totalBytes += n
-	}
-	if n, err := writeGzipAssetRetry(embeddedUninstallGz, uninstallPath); err != nil {
-		return fmt.Errorf("uninstall.exe: %w", err)
-	} else {
-		totalBytes += n
-	}
-	if err := os.WriteFile(iconPath, embeddedIconICO, 0o644); err != nil {
-		return fmt.Errorf("neeo-vpn.ico: %w", err)
-	}
-	totalBytes += int64(len(embeddedIconICO))
-
+	uninstallPath := filepath.Join(targetDir, "uninstall.exe")
 	readmeTxt := "Neeo VPN " + appVersion + " (Windows x64)\r\n" +
 		"==================================\r\n\r\n" +
 		"Компоненты:\r\n" +
@@ -517,18 +466,46 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 		"  - wintun.dll\r\n" +
 		"  - libcronet.dll\r\n" +
 		"  - uninstall.exe\r\n"
-	if err := os.WriteFile(filepath.Join(targetDir, "README.txt"), []byte(readmeTxt), 0o644); err != nil {
-		return err
-	}
 
-	start := func() error { return winutil.InstallAndStartService(exePath, dataDir) }
-	if installPresets && !isUpdate {
-		if err := updateConfig(cfgPath, applyRFPresets, start); err != nil {
-			return fmt.Errorf("установка пресетов: %w", err)
+	assets := setupAssets{
+		gzip: []antiDPIFile{
+			{"neeo-vpn.exe", embeddedAppGz},
+			{"wintun.dll", embeddedWintunGz},
+			{"libcronet.dll", embeddedCronetGz},
+			{"uninstall.exe", embeddedUninstallGz},
+		},
+		plain: []antiDPIFile{{"neeo-vpn.ico", embeddedIconICO}, {"README.txt", []byte(readmeTxt)}},
+		pack:  pack,
+	}
+	start := func() error {
+		err := winutil.InstallAndStartService(exePath, dataDir)
+		if errors.Is(err, winutil.ErrServiceRollback) {
+			return rollbackError{err}
 		}
-	} else if err := start(); err != nil {
 		return err
 	}
+	totalBytes, err := assets.install(targetDir, setupActions{
+		driver:  driverUpdate{active: winDivertActive, locked: winutil.WinDivertLocked, replace: antiDPIFile.install, schedule: scheduleReplacement},
+		stop:    winutil.StopService,
+		restart: winutil.RestartExistingService,
+		closeClient: func() {
+			winutil.TerminateProcessesByPath(exePath)
+			time.Sleep(350 * time.Millisecond)
+		},
+		start: func() error {
+			if installPresets && !isUpdate {
+				if err := updateConfig(cfgPath, applyRFPresets, start); err != nil {
+					return fmt.Errorf("установка пресетов: %w", err)
+				}
+				return nil
+			}
+			return start()
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(targetDir, "Launch Neeo VPN.vbs"))
 
 	// 3. Create native COM shortcuts pointing directly to neeo-vpn.exe (unprivileged, zero UAC!)
 	if smDir := winutil.StartMenuProgramsDir(); smDir != "" {

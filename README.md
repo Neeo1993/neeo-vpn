@@ -70,7 +70,9 @@ README описывает текущую ветку. Список изменен
 
 Быстрый подбор занимает до четырёх минут. При нехватке времени Neeo проверяет оставшиеся варианты по одному в фоне и перепроверяет действующую стратегию перед заменой. При рабочем HTTPS после двух серий тайм-аутов всего каталога QUIC клиент временно проверяет только прямое подключение и текущую стратегию QUIC. Ручной тест охватывает весь каталог.
 
-При обновлении установщик сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
+Если во время автоматического подбора сеть ненадолго пропала, Neeo повторит проверку после двух стабильных опросов сети с интервалом в четыре секунды. Ручную проверку после обрыва можно запустить заново.
+
+Перед остановкой службы установщик распаковывает новый комплект. Если замена файлов или запуск службы завершаются ошибкой, он пытается восстановить прежние файлы и вернуть работавшую службу. При обновлении установщик сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
 
 #### Android arm64
 
@@ -215,7 +217,9 @@ Local mode uses winws2 and Lua from [zapret2](https://github.com/bol-van/zapret2
 
 Quick selection takes up to four minutes. If time runs out, Neeo checks the remaining options one at a time in the background and retests the current strategy before switching. If HTTPS works and the entire QUIC catalog times out twice in a row, Neeo temporarily checks only the direct connection and the current QUIC strategy. Manual tests cover the full catalog.
 
-Setup keeps identical WinDivert files. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
+If the network drops during automatic selection, Neeo retries after two stable network checks four seconds apart. You can restart an interrupted manual check yourself.
+
+Setup unpacks the new files before stopping the service. If file replacement or service startup fails, setup attempts to restore the previous files and restart a previously running service. Setup keeps identical WinDivert files. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
 
 #### Android arm64
 

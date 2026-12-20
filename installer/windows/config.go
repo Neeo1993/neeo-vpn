@@ -46,6 +46,17 @@ func tempConfig(path string, raw []byte) (string, error) {
 	return f.Name(), nil
 }
 
+// Do not restart a service with an unrestored profile or SCM entry.
+type rollbackError struct{ error }
+
+func (e rollbackError) Unwrap() error { return e.error }
+
+// A failed cleanup after the new service has reached Running must not
+// trigger file rollback underneath the running service.
+type configCleanupError struct{ error }
+
+func (e configCleanupError) Unwrap() error { return e.error }
+
 // Run only while the service is stopped. Keep the original until the new
 // service has started, and never replace settings on read or decode errors.
 func updateConfig(path string, edit func(map[string]any) error, start func() error) error {
@@ -86,12 +97,14 @@ func updateConfig(path string, edit func(map[string]any) error, start func() err
 			restore = os.Rename(backup, path)
 		}
 		if restore != nil {
-			return fmt.Errorf("%w. Ошибка восстановления настроек (%s): %v", err, backup, restore)
+			return rollbackError{fmt.Errorf("%w. Ошибка восстановления настроек (%s): %v", err, backup, restore)}
 		}
 		return err
 	}
 	if backup != "" {
-		return os.Remove(backup)
+		if err := os.Remove(backup); err != nil {
+			return configCleanupError{err}
+		}
 	}
 	return nil
 }

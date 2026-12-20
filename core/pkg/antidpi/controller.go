@@ -114,6 +114,7 @@ type Controller struct {
 	epoch           uint64
 	closed          bool
 	next            time.Time
+	resumeSweep     bool // Windows automatic sweep interrupted by an unstable network
 	diagnostic      context.CancelFunc
 	diagnosticDone  chan struct{}
 	firstService    int
@@ -572,7 +573,7 @@ func (c *Controller) watch(ctx context.Context) {
 		if c.state.Running {
 			if key != c.net {
 				c.stopDiagnostic()
-				c.cancelTest()
+				c.interruptSweep()
 				if key != "" && key == pending {
 					if c.commit(c.data, key) == nil {
 						c.state.Revision++
@@ -582,7 +583,10 @@ func (c *Controller) watch(ctx context.Context) {
 						}
 					}
 				}
-			} else if c.data.Config.Auto && key != "" && time.Now().After(c.next) && c.cancel == nil {
+			} else if c.data.Config.Auto && key != "" && key == pending && c.cancel == nil && (c.resumeSweep || time.Now().After(c.next)) {
+				if c.state.Error == "network" {
+					c.state.Error = ""
+				}
 				c.startTest("", false)
 				c.next = time.Now().Add(time.Hour)
 			}
@@ -592,7 +596,19 @@ func (c *Controller) watch(ctx context.Context) {
 	}
 }
 
-func (c *Controller) cancelTest() { c.endTest("test_cancelled") }
+// Preserve the request across repeated offline polls. A manual test or
+// a TLS probe has neither flag and must never be relaunched by the watcher.
+func (c *Controller) interruptSweep() {
+	if !c.mobile && (c.state.Quick || c.state.Background) {
+		c.resumeSweep = true
+	}
+	c.endTest("test_cancelled")
+}
+
+func (c *Controller) cancelTest() {
+	c.resumeSweep = false
+	c.endTest("test_cancelled")
+}
 func (c *Controller) endTest(kind string) {
 	if c.cancel != nil {
 		c.event(kind, "", "", 0, c.state.Total)
@@ -618,6 +634,7 @@ func (c *Controller) Test(id string, stop bool) error {
 	return c.startTest(id, true)
 }
 func (c *Controller) startTest(id string, manual bool) error {
+	c.resumeSweep = false
 	if c.mobile && c.net == "" {
 		return errors.New("network")
 	}
@@ -709,6 +726,10 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, batc
 	}
 	key := c.network()
 	if key == "" || key != c.net {
+		// A batch can finish before the next four-second network poll.
+		if !c.mobile && !final {
+			c.interruptSweep()
+		}
 		c.state.Error = "network"
 		return false
 	}

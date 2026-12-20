@@ -3,6 +3,7 @@
 package winutil
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -35,34 +36,37 @@ func StopService() (bool, error) {
 	}
 	defer s.Close()
 
-	st, err := s.Query()
-	if err != nil {
-		return false, fmt.Errorf("запрос состояния службы %s: %w", ServiceName, err)
-	}
-	if st.State == svc.Stopped {
-		return false, nil
-	}
-	if _, err := s.Control(svc.Stop); err != nil {
-		return false, fmt.Errorf("остановка службы %s: %w", ServiceName, err)
-	}
-	lastState := st.State
+	return stopAndWait(s)
+}
+
+func stopAndWait(s *mgr.Service) (bool, error) {
+	requested := false
 	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
+	for {
 		st, err := s.Query()
 		if err != nil {
-			return false, fmt.Errorf("ожидание остановки службы %s: %w", ServiceName, err)
+			return false, fmt.Errorf("запрос состояния службы %s: %w", ServiceName, err)
 		}
-		lastState = st.State
 		if st.State == svc.Stopped {
-			return true, nil
+			return requested, nil
+		}
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("таймаут остановки службы %s (последнее состояние: %d)", ServiceName, st.State)
+		}
+		if !requested && st.State != svc.StopPending && st.State != svc.StartPending {
+			if _, err := s.Control(svc.Stop); err != nil {
+				if !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+					return false, fmt.Errorf("остановка службы %s: %w", ServiceName, err)
+				}
+			} else {
+				requested = true
+			}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return false, fmt.Errorf("таймаут остановки службы %s (последнее состояние: %d)", ServiceName, lastState)
 }
 
-// RestartExistingService is only used before any installed file has
-// changed. Keep the existing command line, account and service options.
+// RestartExistingService runs only after restoring the old files and configuration.
 func RestartExistingService() error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -77,12 +81,15 @@ func RestartExistingService() error {
 	if err := s.Start(); err != nil && err != windows.ERROR_SERVICE_ALREADY_RUNNING {
 		return fmt.Errorf("%s: %w", ServiceName, err)
 	}
-	return nil
+	return waitRunning(s)
 }
+
+// ErrServiceRollback prevents starting a service whose previous SCM state could not be restored.
+var ErrServiceRollback = errors.New("не удалось восстановить состояние службы")
 
 // InstallAndStartService creates or updates NeeoVPNService via native Win32 SCM APIs
 // (no sc.exe / schtasks.exe) and waits until it reaches Running state.
-func InstallAndStartService(exePath, dataDir string) error {
+func InstallAndStartService(exePath, dataDir string) (result error) {
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("подключение к диспетчеру служб Windows: %w", err)
@@ -98,36 +105,47 @@ func InstallAndStartService(exePath, dataDir string) error {
 	}
 
 	s, err := m.OpenService(ServiceName)
-	if err != nil {
+	created := errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST)
+	if created {
 		s, err = m.CreateService(ServiceName, exePath, cfg, "--service", "--data-dir", dataDir)
 		if err != nil {
 			return fmt.Errorf("создание службы %s: %w", ServiceName, err)
 		}
-	} else {
-		// Ensure stopped before updating binary path
-		if st, qErr := s.Query(); qErr == nil && st.State != svc.Stopped {
-			_, _ = s.Control(svc.Stop)
-			stopped := false
-			lastState := st.State
-			deadline := time.Now().Add(8 * time.Second)
-			for time.Now().Before(deadline) {
-				if st, qErr := s.Query(); qErr == nil {
-					lastState = st.State
-					if st.State == svc.Stopped {
-						stopped = true
-						break
-					}
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
-			if !stopped {
-				s.Close()
-				return fmt.Errorf("не удалось остановить существующую службу %s перед обновлением (состояние: %d)", ServiceName, lastState)
-			}
+	} else if err != nil {
+		return fmt.Errorf("доступ к службе: %w", err)
+	}
+	defer s.Close()
+	var original mgr.Config
+	if !created {
+		if _, err := stopAndWait(s); err != nil {
+			return err
 		}
-		if curCfg, cErr := s.Config(); cErr == nil {
-			cfg = curCfg
+		original, err = s.Config()
+		if err != nil {
+			return fmt.Errorf("чтение конфигурации службы: %w", err)
 		}
+	}
+	// UpdateConfig itself is multi-step. Restore the original SCM entry even
+	// when the update fails part way through, before setup restores the files.
+	defer func() {
+		if result == nil {
+			return
+		}
+		if _, e := stopAndWait(s); e != nil {
+			result = errors.Join(result, ErrServiceRollback, e)
+		}
+		var e error
+		if created {
+			e = s.Delete()
+		} else {
+			e = s.UpdateConfig(original)
+		}
+		if e != nil {
+			result = errors.Join(result, ErrServiceRollback, fmt.Errorf("откат конфигурации службы: %w", e))
+		}
+	}()
+	if !created {
+		cfg = original
 		if cfg.ServiceType == 0 {
 			cfg.ServiceType = windows.SERVICE_WIN32_OWN_PROCESS
 		}
@@ -136,12 +154,16 @@ func InstallAndStartService(exePath, dataDir string) error {
 		cfg.StartType = mgr.StartAutomatic
 		cfg.BinaryPathName = fmt.Sprintf(`"%s" --service --data-dir "%s"`, exePath, dataDir)
 		if err := s.UpdateConfig(cfg); err != nil {
-			s.Close()
 			return fmt.Errorf("обновление конфигурации службы: %w", err)
 		}
 	}
-	defer s.Close()
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("запуск службы %s: %w", ServiceName, err)
+	}
 
+	if err := waitRunning(s); err != nil {
+		return err
+	}
 	// Configure automatic recovery (restart after 3s on unexpected crash)
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 3 * time.Second},
@@ -149,10 +171,10 @@ func InstallAndStartService(exePath, dataDir string) error {
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
 	}, 86400)
 
-	if err := s.Start(); err != nil {
-		return fmt.Errorf("запуск службы %s: %w", ServiceName, err)
-	}
+	return nil
+}
 
+func waitRunning(s *mgr.Service) error {
 	var lastState svc.State
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
