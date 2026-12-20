@@ -26,6 +26,27 @@ func registerDiagnosticsAPI(mux *http.ServeMux, mgr *Manager) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("/api/antidpi/report", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if mgr.dpi == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.RawQuery != "" || r.ContentLength != 0 {
+			http.Error(w, "invalid", 400)
+			return
+		}
+		mgr.mu.Lock()
+		days := mgr.cfg.LogRetentionDays
+		mgr.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Disposition", `attachment; filename="neeo-antidpi.json"`)
+		writeJSON(w, 200, mgr.dpi.LogReport(AppVersion, days))
+	})
+
 	mux.HandleFunc("/api/debug-report", func(w http.ResponseWriter, r *http.Request) {
 		report := mgr.DebugReport()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

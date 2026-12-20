@@ -80,6 +80,8 @@ async function toggleSidebar() {
 
 function applyPlatformUI(platform, batteryUnrestricted) {
   const isAndroid = platform === 'android';
+  document.getElementById('checkDpiLog').hidden = isAndroid;
+  document.getElementById('exportDpiLog').textContent = isAndroid ? t('common.share') : t('common.download');
   document.getElementById('exportReport').textContent = isAndroid ? t('common.share') : t('common.download');
   document.getElementById('rowMinimizeToTray').style.display = isAndroid ? 'none' : '';
   document.getElementById('rowAndroidBattery').style.display = isAndroid ? '' : 'none';

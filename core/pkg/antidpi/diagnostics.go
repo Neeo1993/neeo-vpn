@@ -94,12 +94,12 @@ func category(v string) string {
 		return "other"
 	}
 }
-func (r *Report) measurements(targets []Service, results map[string]Result) {
+func (r *Report) measurements(targets []Service, results map[string]Result, variants func(bool) []string) {
 	now := time.Now()
 	for i, original := range targets {
 		for _, quic := range []bool{false, true} {
 			s := transportService(original, quic)
-			catalog := catalog(quic)
+			catalog := variants(quic)
 			if !s.Enabled {
 				continue
 			}
@@ -174,7 +174,7 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 	report.Testing, report.Background = c.state.Testing != "", c.state.Background
 	report.Flowseal = "2.0.0"
 	c.mu.Unlock()
-	report.measurements(targets, results)
+	report.measurements(targets, results, c.catalog)
 	defer func() {
 		cancel()
 		c.mu.Lock()

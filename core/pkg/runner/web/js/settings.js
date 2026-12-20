@@ -122,6 +122,45 @@ async function copyDebugReport() {
   } catch (e) { toast(t('settings.copyFail', { msg: e.message })); }
 }
 
+async function exportAntiDPI(button, check = false) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    if (androidUI) {
+      if (!androidPort) throw new Error(t('common.noCoreLink'));
+      androidPort.postMessage('share-antidpi');
+      return;
+    }
+    let checks;
+    if (check) {
+      button.textContent = t('logs.dpiChecking');
+      const active = await apiFetch('/api/antidpi/diagnostics', {method:'POST'});
+      if (!active.ok) throw new Error('HTTP '+active.status);
+      checks = await active.json();
+    }
+    const response = await apiFetch('/api/antidpi/report');
+    if (!response.ok) throw new Error('HTTP '+response.status);
+    const report = await response.json();
+    if (checks) report.active_checks = checks;
+    downloadReportFile(new Blob([JSON.stringify(report,null,2)], {type:'application/json'}), 'neeo-antidpi.json');
+  } catch (e) { toast(t('settings.downloadFail', {msg:e.message})); }
+  finally {
+    button.disabled = false;
+    if (check) button.textContent = t('logs.dpiCheck');
+  }
+}
+
+function downloadReportFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 async function downloadDebugReport() {
   try {
     if (androidUI) {
@@ -131,14 +170,6 @@ async function downloadDebugReport() {
     }
     const res = await apiFetch('/api/debug-report');
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'neeo-vpn-debug.txt';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    downloadReportFile(await res.blob(), 'neeo-vpn-debug.txt');
   } catch (e) { toast(t('settings.downloadFail', { msg: e.message })); }
 }

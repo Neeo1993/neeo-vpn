@@ -133,6 +133,9 @@ vm.runInContext(`
   dpiInspect=4;
   const byeTcp=dpiDetail(example,0);
   assert(byeTcp.includes('disorder 1') && byeTcp.includes('tlsrec 1+s') && !byeTcp.includes('--lua-desync'));
+  dpiData.device={tcp_fake:true,drop_sack:false};
+  assert(dpiCompatibility(example).includes(t('dpi.available')) && dpiCompatibility(example).includes(t('dpi.unavailable')));
+  assert.equal(dpiByeSteps({method:'fake',position:'11',ttl:5,drop_sack:true}).join(','),'fake 11,TTL 5,Drop SACK');
   dpiFamily='';
   dpiData=desktopDpi;
   dpiQuic=true;

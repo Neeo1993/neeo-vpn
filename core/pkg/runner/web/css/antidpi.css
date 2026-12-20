@@ -41,6 +41,8 @@
 #dpiEditError, #dpiRemove, .dpi-error { color:var(--err-ink); }
 .dpi-host { margin:0 0 12px; font-size:13px; }
 .dpi-host input[type=text] { flex:1 1 176px; min-width:0; }
+.dpi-host label[hidden], #checkDpiLog[hidden] { display:none; }
+#view-logs .page-head .row { flex-wrap:wrap; gap:8px; }
 .dpi-host label { display:flex; gap:4px; align-items:center; }
 @media(max-width:820px) {
   [data-android] .nav, .nav:has(#dpiNav:not([hidden])) { grid-template-columns:repeat(5,minmax(0,1fr)); }

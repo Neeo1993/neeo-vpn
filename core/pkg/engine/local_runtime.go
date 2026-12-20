@@ -62,14 +62,25 @@ type voiceOwnerFinder interface {
 // Use this narrow dialer only when a connection needs first-write handling.
 type localDialer struct {
 	N.Dialer
-	mode  string
-	owner func() string
+	mode     string
+	owner    func() string
+	telegram func(antidpi.TelegramObservation)
 }
 
 func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, addr)
+	if d.telegram != nil {
+		if err != nil {
+			d.telegram(antidpi.TelegramFailed)
+		} else {
+			d.telegram(antidpi.TelegramConnected)
+		}
+	}
 	if err != nil {
 		return nil, err
+	}
+	if d.telegram != nil {
+		return antidpi.TelegramTCP(ctx, conn, d.telegram), nil
 	}
 	return antidpi.MobileSplit(ctx, conn, d.mode), nil
 }
@@ -102,7 +113,31 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 			dialer = localDialer{Dialer: o.Outbound, mode: mode}
 		}
 	}
+	if m.Protocol != C.ProtocolTLS && m.Protocol != C.ProtocolHTTP && o.policy.telegram != nil && o.telegramTCP(m.Source, m.Destination) {
+		// This narrow app+address rule does not infer a login from a dial.
+		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: o.policy.telegram}
+	}
 	o.manager.NewConnection(ctx, dialer, conn, m, close)
+}
+
+func (o *localOutbound) telegramTCP(src, dst M.Socksaddr) bool {
+	if o.finder == nil || !src.IsIP() || !dst.IsIP() || !antidpi.PublicProbeIP(dst.Addr) || (dst.Port != 443 && dst.Port != 80 && dst.Port != 5222) {
+		return false
+	}
+	if o.policy.telegramIP == nil || !o.policy.telegramIP(dst.Addr) {
+		return false
+	}
+	name := o.finder.VoiceOwner(&adapter.FindConnectionOwnerRequest{
+		IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port), DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
+	})
+	if name == "" && o.policy.telegram != nil {
+		o.policy.telegram(antidpi.TelegramUnknownOwner)
+	}
+	switch name {
+	case "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.messenger.beta":
+		return true
+	}
+	return false
 }
 
 func (o *localOutbound) voiceOwner(src, dst M.Socksaddr) string {

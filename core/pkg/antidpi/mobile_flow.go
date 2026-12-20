@@ -63,6 +63,9 @@ var mobileStrategies = mobileCatalog(false)
 var mobileQUIC = mobileCatalog(true)
 
 func IsMobileSplit(mode string) bool {
+	if _, ok := optionalMode(mode); ok {
+		return true
+	}
 	return (strings.HasPrefix(mode, "mobile-tls-") || strings.HasPrefix(mode, "bye-")) && slices.Contains(mobileStrategies, mode)
 }
 
@@ -87,6 +90,9 @@ type splitConn struct {
 }
 
 func splitPositions(b []byte, mode string) []int {
+	if mode == "telegram-tcp" && len(b) > 1 {
+		return []int{1}
+	}
 	if len(b) < 6 || b[0] != 22 || b[1] != 3 || b[5] != 1 {
 		return nil
 	}

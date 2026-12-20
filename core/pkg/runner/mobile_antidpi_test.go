@@ -58,6 +58,17 @@ func TestAndroidLocalLifecycle(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"mobile":true`) || strings.Contains(rec.Body.String(), "vless://") {
 		t.Fatal("mobile snapshot", rec.Code)
 	}
+	m.dpi.ObserveTelegram(antidpi.TelegramConnected)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/antidpi/report", nil))
+	var log antidpi.LogReport
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &log) != nil || log.Platform != "android" || log.Telegram == nil || log.Telegram.Established != 1 || !log.Running || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("missing Android log")
+	}
+	m.ClearLogs()
+	if log := m.dpi.LogReport("1", 0); len(log.Events) != 0 || log.Telegram.Established != 0 {
+		t.Fatal("clear")
+	}
 	d = m.dpi.Snapshot()
 	d.Config.Local = false
 	raw, _ := json.Marshal(map[string]any{"action": "save", "config": d.Config, "revision": d.Revision})

@@ -460,6 +460,7 @@
             <div class="page-sub" data-i18n="logs.sub">Маршрутизация трафика, активные соединения и DNS-запросы</div>
           </div>
           <div class="row">
+            <button class="btn sec sm" data-i18n="logs.dpiExport" onclick="exportAntiDPI(this)">Выгрузить AntiDPI</button>
             <button class="btn sec sm" id="pauseBtn" data-i18n="logs.pause" onclick="togglePause()">Пауза</button>
             <button class="btn danger sm" data-i18n="logs.clear" onclick="clearLogs()">Очистить</button>
           </div>
@@ -659,6 +660,13 @@
           <div class="setting-row">
             <label class="setting-label" for="logRetentionDays"><span data-i18n="settings.logRetention">Хранить логи, дней</span><span class="setting-desc" data-i18n="settings.logRetentionHint">0 — не удалять</span></label>
             <input id="logRetentionDays" type="number" min="0" value="7" onchange="saveConfig()">
+          </div>
+          <div class="setting-row wrap-setting">
+            <div class="setting-label" data-i18n="logs.dpiLog">Журнал AntiDPI</div>
+            <div class="row">
+              <button class="btn sec" id="checkDpiLog" hidden data-i18n="logs.dpiCheck" onclick="exportAntiDPI(this,true)">Проверить и скачать</button>
+              <button class="btn sec" id="exportDpiLog" data-i18n="common.download" onclick="exportAntiDPI(this)">Скачать</button>
+            </div>
           </div>
           <div class="setting-row wrap-setting">
             <div class="setting-label" data-i18n="settings.debugReport">Отчёт для поддержки</div>

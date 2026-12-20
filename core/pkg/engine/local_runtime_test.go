@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -168,6 +169,35 @@ func (f voiceFinder) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string 
 		return ""
 	}
 	return string(f)
+}
+
+type telegramFinder string
+
+func (f telegramFinder) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
+	if req.IpProtocol != 6 || req.SourcePort != 60001 {
+		return ""
+	}
+	return string(f)
+}
+func TestAndroidLocalTelegram(t *testing.T) {
+	for _, tc := range []struct {
+		app, ip  string
+		port     uint16
+		expected bool
+	}{
+		{"org.telegram.messenger", "149.154.167.28", 443, true},
+		{"org.telegram.messenger.web", "149.154.167.28", 5222, true},
+		{"org.telegram.messenger.beta", "149.154.167.28", 80, true},
+		{"com.android.chrome", "149.154.167.28", 443, false},
+		{"", "149.154.167.28", 443, false},
+		{"org.telegram.messenger", "149.154.167.28", 25, false},
+		{"org.telegram.messenger", "1.1.1.1", 443, false},
+	} {
+		l := &localOutbound{finder: telegramFinder(tc.app), policy: localPolicy{telegramIP: func(ip netip.Addr) bool { return ip.String() == "149.154.167.28" }}}
+		if l.telegramTCP(M.ParseSocksaddrHostPort("172.19.0.1", 60001), M.ParseSocksaddrHostPort(tc.ip, tc.port)) != tc.expected {
+			t.Fatal(tc)
+		}
+	}
 }
 func TestAndroidLocalVoiceScope(t *testing.T) {
 	for _, tc := range []struct {

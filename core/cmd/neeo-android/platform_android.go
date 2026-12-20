@@ -337,10 +337,10 @@ func (p *androidPlatform) FindConnectionOwner(req *adapter.FindConnectionOwnerRe
 	return p.lookupOwner(req)
 }
 
-// Called only after recognizing a public UDP voice setup packet in the
-// local Android plan. Do not enable global process lookup for this feature.
+// Scoped to voice setup or unclassified public TCP on Telegram transport
+// ports in the local Android plan. Global process lookup stays disabled.
 func (p *androidPlatform) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
-	if req == nil || req.IpProtocol != 17 {
+	if req == nil || (req.IpProtocol != 17 && req.IpProtocol != 6) {
 		return ""
 	}
 	owner, err := p.lookupOwner(req)

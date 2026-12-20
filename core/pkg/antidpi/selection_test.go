@@ -200,7 +200,7 @@ func TestVoiceScopes(t *testing.T) {
 		}
 	}
 	cfg.Services[1].Enabled = false
-	if a := strings.Join(arguments(cfg, nil), " "); strings.Contains(a, "ACTIVE_DISCORD") || !strings.Contains(a, "--wf-tcp-out=443 --wf-udp-out=443 ") {
+	if a := strings.Join(arguments(cfg, nil), " "); strings.Contains(a, "ACTIVE_DISCORD") || !strings.Contains(a, "--wf-tcp-out=443,80,5222 --wf-udp-out=443 ") {
 		t.Fatal("disabled Discord captured")
 	}
 	cfg.Services[2].Enabled = false

@@ -52,7 +52,7 @@ func Defaults() Config {
 			{"youtube.com", false, false}, {"youtu.be", false, false}, {"youtubei.googleapis.com", false, false}, {"yt3.ggpht.com", false, false}, {"s.ytimg.com", false, false}}},
 		{"discord", "Discord", true, "", "", []Resource{{"discord.com", true, true}, {"gateway.discord.gg", false, true}, {DiscordCDN, false, true},
 			{"discord.gg", false, false}, {"discordapp.net", true, false}, {"discordapp.com", false, false}}},
-		{"telegram", "Telegram", true, "", "", []Resource{{"web.telegram.org", false, true}}},
+		{"telegram", "Telegram", true, "", "", withTelegramNetworks([]Resource{{"web.telegram.org", false, true}})},
 	}}
 }
 
@@ -183,7 +183,10 @@ func (c Config) Validate() error { return c.validate(false) }
 func (c Config) validate(mobile bool) error {
 	var strategies, udp []string
 	if mobile {
-		strategies, udp = mobileStrategies, mobileQUIC
+		strategies, udp = slices.Clone(mobileStrategies), mobileQUIC
+		for _, v := range optionalBye {
+			strategies = append(strategies, v.ID)
+		}
 	} else {
 		strategies, udp = Strategies(), catalog(true)
 	}
@@ -205,7 +208,7 @@ func (c Config) validate(mobile bool) error {
 		s := &c.Services[i]
 		s.Name = strings.TrimSpace(s.Name)
 		name := strings.ToLower(s.Name)
-		if !idPattern.MatchString(s.ID) || ids[s.ID] || name == "" || names[name] || len([]rune(name)) > 60 || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(s.Resources) < 1 || len(s.Resources) > 24 {
+		if !idPattern.MatchString(s.ID) || ids[s.ID] || name == "" || names[name] || len([]rune(name)) > 60 || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(s.Resources) < 1 || len(s.Resources) > 24+len(telegramNetworks) {
 			return errInvalid
 		}
 		ids[s.ID] = true
@@ -217,7 +220,15 @@ func (c Config) validate(mobile bool) error {
 		if !ok || (s.QUIC != "" && !slices.Contains(udp, s.QUIC)) {
 			return errInvalid
 		}
+		ranges := map[string]bool{}
 		for j, r := range s.Resources {
+			if _, known := telegramByName[r.Host]; known {
+				if s.ID != "telegram" || r.Test || r.Suffix || ranges[r.Host] {
+					return errInvalid
+				}
+				ranges[r.Host] = true
+				continue
+			}
 			h, e := Domain(r.Host)
 			if e != nil {
 				return errors.New("domain")
@@ -235,6 +246,9 @@ func (c Config) validate(mobile bool) error {
 			}
 			seen = append(seen, r)
 		}
+		if len(s.Resources)-len(ranges) > 24 {
+			return errInvalid
+		}
 	}
 	return nil
 }
@@ -247,6 +261,7 @@ func probeName(i int) string { return fmt.Sprintf("neeo-probe-%d.exe", i) }
 func arguments(c Config, results map[string]Result) []string {
 	a := []string{"--wf-tcp-out=443", "--wf-udp-out=443", "--lua-init=@zapret-lib.lua", "--lua-init=@zapret-antidpi.lua", "--lua-init=@neeo-flow.lua"}
 	a = voiceProfiles(a, c)
+	a = telegramProfile(a, c, results)
 	steps := map[string][]string{}
 	for _, r := range flowCatalog {
 		steps[r.ID] = r.Steps
@@ -287,12 +302,17 @@ func arguments(c Config, results map[string]Result) []string {
 		p := pair{tcp: choice(s), udp: choice(transportService(s, true))}
 		for _, r := range s.Resources {
 			h := r.Host
+			if _, ip := telegramByName[h]; ip {
+				continue
+			}
 			if !r.Suffix {
 				h = "^" + h
 			}
 			p.domains = append(p.domains, h)
 		}
-		active = append(active, p)
+		if len(p.domains) > 0 {
+			active = append(active, p)
+		}
 	}
 	names := map[string]string{}
 	for idx, all := range [][]string{tcp, udp} {

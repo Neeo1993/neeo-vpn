@@ -141,7 +141,11 @@ func (m *Manager) syncSchedulersLocked() {
 		s.cleanup.stop()
 		s.retention = days
 		if days > 0 {
-			s.cleanup.set(time.Hour, 0, func(context.Context) { m.pruneOldLogs(days) })
+			dpi := m.dpi
+			s.cleanup.set(time.Hour, 0, func(context.Context) {
+				dpi.PruneLog(time.Now().AddDate(0, 0, -days))
+				m.pruneOldLogs(days)
+			})
 		}
 	}
 }

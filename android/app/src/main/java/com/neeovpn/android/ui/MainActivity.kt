@@ -198,6 +198,7 @@ class MainActivity : AppCompatActivity() {
                         NeeoTileService.requestSync(applicationContext)
                     }
                     "share-report" -> shareDebugReport(session)
+                    "share-antidpi" -> shareDebugReport(session, antiDpi = true)
                 }
             }
         })
@@ -252,12 +253,12 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun shareDebugReport(session: UiSession) {
+    private fun shareDebugReport(session: UiSession, antiDpi: Boolean = false) {
         val requestingPort = uiPort ?: return
         Thread {
             try {
-                val report = session.debugReport()
-                val outFile = File(cacheDir, "neeo-vpn-debug.txt")
+                val report = session.debugReport(antiDpi)
+                val outFile = File(cacheDir, if (antiDpi) "neeo-antidpi.json" else "neeo-vpn-debug.txt")
                 outFile.writeBytes(report)
                 val uri: Uri = FileProvider.getUriForFile(
                     this,
@@ -265,9 +266,9 @@ class MainActivity : AppCompatActivity() {
                     outFile
                 )
                 val share = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
+                    type = if (antiDpi) "application/json" else "text/plain"
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "Neeo VPN Debug Report")
+                    putExtra(Intent.EXTRA_SUBJECT, if (antiDpi) "Neeo AntiDPI" else "Neeo VPN Debug Report")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 runOnUiThread {

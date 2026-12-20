@@ -73,6 +73,7 @@ type Snapshot struct {
 	Strategies     []string          `json:"strategies"`
 	QUICStrategies []string          `json:"quic_strategies"`
 	Flow           []flowPreset      `json:"flow"`
+	Device         *DeviceFeatures   `json:"device,omitempty"`
 	Bye            []byePreset       `json:"bye,omitempty"`
 	Next           int64             `json:"next,omitempty"`
 	Defaults       []Service         `json:"defaults"`
@@ -104,12 +105,17 @@ type Controller struct {
 	diagnostic     context.CancelFunc
 	diagnosticDone chan struct{}
 	firstService   int
+	events         []LogEvent
+	telegram       NativeTelegram
 }
 
 func open(ctx context.Context, dir string, p platform) *Controller {
 	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
 	_, c.mobile = p.(*mobilePlatform)
 	c.state.Mobile = c.mobile
+	if m, ok := p.(*mobilePlatform); ok && m.tcp == nil {
+		m.configure(m.features)
+	}
 	b, err := os.ReadFile(c.path)
 	if err == nil {
 		d := stored{Config: Defaults()}
@@ -119,8 +125,9 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 			// An explicit opt-out in a pre-QUIC file covered the entire
 			// service. Preserve it until the user unpins the UDP setting.
 			var legacy struct {
-				MobileVoice bool `json:"mobile_voice"`
-				Config      struct {
+				MobileVoice    bool `json:"mobile_voice"`
+				TelegramRanges bool `json:"telegram_ranges"`
+				Config         struct {
 					Managed  *bool `json:"managed"`
 					Services []struct {
 						QUIC *string `json:"quic"`
@@ -135,6 +142,13 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 				for i, v := range legacy.Config.Services {
 					if !c.mobile && v.QUIC == nil && i < len(d.Config.Services) && d.Config.Services[i].Strategy == "direct" {
 						d.Config.Services[i].QUIC = "direct"
+					}
+				}
+				if !legacy.TelegramRanges {
+					for i, s := range d.Config.Services {
+						if s.ID == "telegram" {
+							d.Config.Services[i].Resources = withTelegramNetworks(s.Resources)
+						}
 					}
 				}
 				if legacy.Config.Managed == nil {
@@ -200,17 +214,24 @@ func (c *Controller) State() State {
 func (c *Controller) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+func (c *Controller) snapshotLocked() Snapshot {
 	var next int64
 	if c.state.Running && c.data.Config.Auto && (!c.mobile || c.net != "") {
 		next = c.next.UnixMilli()
 	}
 	flow := flowCatalog
 	var bye []byePreset
+	var device *DeviceFeatures
 	if c.mobile {
 		flow = mobileFlow
-		bye = byePresets
+		p := c.platform.(*mobilePlatform)
+		bye = p.presets
+		features := p.features
+		device = &features
 	}
-	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, bye, next, Defaults().Services}
+	return Snapshot{c.state, c.data.Config, c.data.Networks[c.net], c.catalog(false), c.catalog(true), flow, device, bye, next, Defaults().Services}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
 	if c == nil {
@@ -234,13 +255,11 @@ func (c *Controller) Assist(vpn bool, id string) string {
 	return "direct"
 }
 func (c *Controller) persist(d stored) error {
-	var payload any = d
-	if c.mobile {
-		payload = struct {
-			stored
-			MobileVoice bool `json:"mobile_voice"`
-		}{d, true}
-	}
+	payload := struct {
+		stored
+		MobileVoice    bool `json:"mobile_voice,omitempty"`
+		TelegramRanges bool `json:"telegram_ranges"`
+	}{d, c.mobile, true}
 	b, e := json.Marshal(payload)
 	if e != nil {
 		return e
@@ -313,6 +332,7 @@ func (c *Controller) commit(d stored, network string) error {
 	}
 	c.state.Version++
 	if e != nil {
+		c.event("commit_failed", "", "", 0, 0)
 		c.state.Error = e.Error()
 		if replace {
 			c.stopProcess()
@@ -323,6 +343,9 @@ func (c *Controller) commit(d stored, network string) error {
 		return e
 	}
 	c.state.Error = ""
+	if network != c.net {
+		c.event("network_changed", "", "", 0, 0)
+	}
 	c.data = d
 	c.net = network
 	c.state.Local = d.Config.Local
@@ -365,6 +388,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	if err := c.commit(stored{c.data.Config, networks}, c.net); err != nil {
 		return err
 	}
+	c.event("manual_choice", id, strategy, 0, 0)
 	c.state.Revision++
 	return nil
 }
@@ -380,6 +404,11 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 	if cfg.Managed && (!cfg.Auto || !reflect.DeepEqual(cfg.Services, c.data.Config.Services) ||
 		!maps.Equal(cfg.VPN, c.data.Config.VPN) || !maps.Equal(cfg.Sources, c.data.Config.Sources)) {
 		return errors.New("managedLock")
+	}
+	for _, s := range cfg.Services {
+		if !c.available(s.Strategy) && !slices.ContainsFunc(c.data.Config.Services, func(old Service) bool { return old.ID == s.ID && old.Strategy == s.Strategy }) {
+			return errInvalid
+		}
 	}
 	wasTesting := c.cancel != nil
 	c.stopDiagnostic()
@@ -465,9 +494,11 @@ func (c *Controller) start(test bool, id string) error {
 		c.state.Since = time.Now()
 	} else if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
 		c.state.Error = "driver"
+		c.event("driver_failed", "", "", 0, 0)
 		return e
 	}
 	c.state.Error = ""
+	c.event("started", "", "", 0, 0)
 	c.next = time.Now().Add(time.Hour)
 	c.rescheduleMobile()
 	if test {
@@ -484,6 +515,9 @@ func (c *Controller) Stop(close bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.state.Running {
+		c.event("stopped", "", "", 0, 0)
+	}
 	c.closed = c.closed || close
 	c.cancelTest()
 	c.stopProcess()
@@ -505,6 +539,7 @@ func (c *Controller) watch(ctx context.Context) {
 		if key != c.net && key != "" && key == pending && !c.state.Running {
 			c.cancelTest()
 			c.net = key
+			c.event("network_changed", "", "", 0, 0)
 			c.state.Revision++
 			c.state.Generation++
 			c.state.Version++
@@ -532,8 +567,10 @@ func (c *Controller) watch(ctx context.Context) {
 	}
 }
 
-func (c *Controller) cancelTest() {
+func (c *Controller) cancelTest() { c.endTest("test_cancelled") }
+func (c *Controller) endTest(kind string) {
 	if c.cancel != nil {
+		c.event(kind, "", "", 0, c.state.Total)
 		c.cancel()
 		c.cancel = nil
 		c.epoch++
@@ -564,6 +601,9 @@ func (c *Controller) startTest(id string, manual bool) error {
 	for _, original := range c.data.Config.profiles() {
 		for _, quic := range []bool{false, true} {
 			s := transportService(original, quic)
+			if !c.available(s.Strategy) {
+				s.Strategy = ""
+			}
 			if !s.Enabled || id != "" && s.ID != id || !manual && s.Strategy != "" {
 				continue
 			}
@@ -601,6 +641,11 @@ func (c *Controller) startTest(id string, manual bool) error {
 		targets = append(targets[start:], targets[:start]...)
 		c.firstService = (start + 1) % len(targets)
 	}
+	if manual {
+		c.event("test_manual", id, "", 0, count*2)
+	} else {
+		c.event("test_auto", id, "", 0, count*2)
+	}
 	c.state.Quick = !manual
 	c.state.Testing = targets[0].ID
 	c.state.Done = 0
@@ -631,7 +676,7 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 		return false
 	}
 	if final {
-		c.cancelTest()
+		c.endTest("test_finished")
 	}
 	if len(results) == 0 {
 		return true
@@ -675,6 +720,15 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 	}
 	if c.commit(stored{c.data.Config, networks}, key) != nil {
 		return false
+	}
+	for id, r := range results {
+		if strings.HasPrefix(id, "tls:") {
+			continue
+		}
+		for _, score := range r.Scores[max(0, len(r.Scores)-3):] {
+			c.event("measured", id, score.Strategy, score.OK, score.Total)
+		}
+		c.event("selected", id, next[id].Choice, 0, 0)
 	}
 	c.state.Published++
 	return true

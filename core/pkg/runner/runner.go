@@ -174,6 +174,7 @@ func (m *Manager) Logs() engine.LogSnapshot {
 // ClearLogs empties all in-memory log buffers.
 func (m *Manager) ClearLogs() {
 	m.orch.Logs().Clear()
+	m.dpi.ClearLog()
 }
 
 // DebugReport returns a sanitized diagnostic bundle of active configs and logs.

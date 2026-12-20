@@ -132,7 +132,7 @@ func (c *Controller) candidates(s Service) []int {
 	// Tie-break unmeasured mobile strategies. Once sampled they rotate
 	// behind the rest of the catalog, including the other QUIC profiles.
 	if c.mobile {
-		for _, id := range []string{"bye-disorder-1", "bye-record-sni1", "combined", "bye-udp-1"} {
+		for _, id := range []string{"bye-disorder-1", "bye-record-sni1", "combined", "bye-fake-2", "bye-sack-split", "bye-fake-sack-2", "bye-udp-1"} {
 			if k := slices.Index(all, id); k > 0 && !slices.Contains(indexes, k) {
 				indexes = append(indexes, k)
 			}

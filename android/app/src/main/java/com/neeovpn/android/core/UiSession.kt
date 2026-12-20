@@ -47,11 +47,12 @@ internal class UiSession private constructor(val origin: String, val token: Stri
         }
     }
 
-    fun debugReport(): ByteArray {
-        val conn = connection("/api/debug-report", "GET")
+    fun debugReport(antiDpi: Boolean = false): ByteArray {
+        val conn = connection(if (antiDpi) "/api/antidpi/report" else "/api/debug-report", "GET")
+        val expected = if (antiDpi) "application/json" else "text/plain"
         try {
             check(conn.responseCode == HttpURLConnection.HTTP_OK) { "HTTP ${conn.responseCode}" }
-            check(conn.contentType?.substringBefore(';') == "text/plain") { "Неверный формат отчёта" }
+            check(conn.contentType?.substringBefore(';') == expected) { "Неверный формат отчёта" }
             return conn.inputStream.use { it.readBytes() }
         } finally {
             conn.disconnect()

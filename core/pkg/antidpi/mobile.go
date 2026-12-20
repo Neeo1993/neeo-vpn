@@ -16,13 +16,18 @@ import (
 // Android uses the application's own VpnService. Its sockets are excluded
 // from the local TUN, so probes apply exactly one candidate per connection.
 type mobilePlatform struct {
-	key   atomic.Pointer[string]
-	wake  chan struct{}
-	check func(context.Context, string, string, bool) Probe
+	features DeviceFeatures
+	tcp      []string
+	presets  []byePreset
+	key      atomic.Pointer[string]
+	wake     chan struct{}
+	check    func(context.Context, string, string, bool) Probe
 }
 
 func NewMobile(ctx context.Context, dir string) *Controller {
-	return open(ctx, dir, &mobilePlatform{wake: make(chan struct{}, 1), check: probeMobileWeb})
+	p := &mobilePlatform{wake: make(chan struct{}, 1), check: probeMobileWeb}
+	p.configure(checkDevice())
+	return open(ctx, dir, p)
 }
 
 func (p *mobilePlatform) network() string {
@@ -52,6 +57,7 @@ func (c *Controller) MobileNetwork(link string) {
 	p.key.Store(&key)
 	c.cancelTest()
 	c.net = key
+	c.event("network_changed", "", "", 0, 0)
 	c.state.Revision++
 	c.state.Generation++
 	c.state.Version++
@@ -109,7 +115,7 @@ func (c *Controller) catalog(quic bool) []string {
 	if quic {
 		return mobileQUIC
 	}
-	return mobileStrategies
+	return c.platform.(*mobilePlatform).tcp
 }
 
 func (c *Controller) initial(id string) string {
@@ -139,7 +145,7 @@ func (c *Controller) localMode(host string, quic bool) string {
 				continue
 			}
 			s = transportService(s, quic)
-			if !c.data.Config.Managed && s.Strategy != "" {
+			if !c.data.Config.Managed && s.Strategy != "" && c.available(s.Strategy) {
 				return s.Strategy
 			}
 			if c.net != "" && c.net == c.network() {
@@ -154,7 +160,7 @@ func (c *Controller) localMode(host string, quic bool) string {
 }
 
 func (p *mobilePlatform) probe(parent context.Context, index int, host string, quic bool) Probe {
-	modes := mobileStrategies
+	modes := p.tcp
 	if quic {
 		modes = mobileQUIC
 	}

@@ -65,6 +65,16 @@ func TestAntiDPIDiagnosticsScope(t *testing.T) {
 	}
 	check(http.MethodGet, route, 405)
 	check(http.MethodPost, route+"?url=example.org", 400)
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{{"GET", "/api/antidpi/report", 200}, {"POST", "/api/antidpi/report", 405}, {"GET", "/api/antidpi/report?host=private", 400}} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(tc.method, tc.path, nil))
+		if recorder.Code != tc.want || b.calls.Load() != 0 || strings.Contains(recorder.Body.String(), "192.0.2.1") {
+			t.Fatal("passive log", recorder.Code)
+		}
+	}
 	if r := check(http.MethodPost, route, 200); r.Outcome != "inactive" || b.calls.Load() != 0 {
 		t.Fatal("probed an inactive connection")
 	}

@@ -57,15 +57,18 @@ class UiSessionTest {
             val responses = listOf(
                 "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n$report",
                 "302 Found\r\nLocation: $base/other\r\n\r\n",
-                "200 OK\r\nContent-Type: text/html\r\n\r\n<html/>"
+                "200 OK\r\nContent-Type: text/html\r\n\r\n<html/>",
+                "200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
+                "200 OK\r\nContent-Type: text/plain\r\n\r\nwrong"
             )
             val serve = FutureTask {
-                for (response in responses) {
+                for ((index, response) in responses.withIndex()) {
                     server.accept().use { client ->
                         client.soTimeout = 3000
                         val reader = client.getInputStream().bufferedReader()
                         val headers = reader.lineSequence().takeWhile { it.isNotEmpty() }.toList()
-                        assertEquals("GET /api/debug-report HTTP/1.1", headers.first())
+                        val path = if (index < 3) "/api/debug-report" else "/api/antidpi/report"
+                        assertEquals("GET $path HTTP/1.1", headers.first())
                         assertTrue(headers.contains("X-Neeo-Token: $token"))
                         client.getOutputStream().write("HTTP/1.1 $response".toByteArray())
                     }
@@ -76,6 +79,8 @@ class UiSessionTest {
             val redirect = assertThrows(IllegalStateException::class.java) { session.debugReport() }
             assertEquals("HTTP 302", redirect.message)
             assertThrows(IllegalStateException::class.java) { session.debugReport() }
+            assertArrayEquals("{}".toByteArray(), session.debugReport(antiDpi = true))
+            assertThrows(IllegalStateException::class.java) { session.debugReport(antiDpi = true) }
             serve.get(3, TimeUnit.SECONDS)
         }
     }

@@ -91,6 +91,8 @@ function dpiByeSteps(p) {
   if (p.count) return ['udp-fake × '+p.count, 'TTL '+p.ttl];
   const steps = [];
   if (p.position) steps.push(p.method+' '+p.position);
+  if (p.ttl) steps.push('TTL '+p.ttl);
+  if (p.drop_sack) steps.push('Drop SACK');
   if (p.record) steps.push('tlsrec '+p.record);
   if (p.minor) steps.push('tlsminor '+p.minor);
   return steps;
@@ -158,7 +160,8 @@ function dpiInitial(s,quic) {
   return s.id === 'youtube' && dpiData.strategies.includes('flow-youtube-general') ? 'flow-youtube-general' : dpiData.strategies[1];
 }
 function dpiCurrent(s) {
-  return dpiPinned(s) || dpiData.results?.[dpiKey(s)]?.choice || dpiInitial(s,dpiQuic);
+  const pinned = dpiPinned(s);
+  return (dpiCatalog().includes(pinned) && pinned) || dpiData.results?.[dpiKey(s)]?.choice || dpiInitial(s,dpiQuic);
 }
 function dpiStatus(s) {
   return !s.enabled ? t('dpi.disabled') : dpiPinned(s) ? t('dpi.fixed') :
@@ -216,6 +219,13 @@ function dpiServiceList(services) {
   return `<div class="dpi-panel"><div class="dpi-row dpi-service dpi-columns">
     <span>${t('dpi.service')}</span><span>HTTPS</span><span>HTTP/3</span></div>
     ${services.map(dpiService).join('')}</div>`;
+}
+function dpiCompatibility(s) {
+  if (!dpiData.device || dpiQuic) return '';
+  const label = available => available ? t('dpi.available') : t('dpi.unavailable');
+  const pin = dpiPinned(s);
+  return '<div class="card-hint">TCP Fake · '+label(dpiData.device.tcp_fake)+' &nbsp; Drop SACK · '+label(dpiData.device.drop_sack)+
+    (pin && !dpiCatalog().includes(pin) ? '<br>'+t('dpi.pinUnavailable') : '')+'</div>';
 }
 function dpiVariants(s,i) {
   const current = dpiCurrent(s), result = dpiData.results?.[dpiKey(s)];
@@ -297,9 +307,9 @@ function dpiDetail(s,i) {
       (flow?.steps || [v]).map(step => esc((dpiData.mobile ? '' : '--lua-desync=')+step)).join('<br>');
     let explanation;
     if (bye) {
-      const hints = {split:t('dpi.byeSplit'),disorder:t('dpi.byeDisorder'),oob:t('dpi.byeOob'),
+      const hints = {fake:t('dpi.byeFake'),split:t('dpi.byeSplit'),disorder:t('dpi.byeDisorder'),oob:t('dpi.byeOob'),
         disoob:t('dpi.byeDisoob'),'udp-fake':t('dpi.byeUdp')};
-      explanation = [hints[bye.method], bye.record && t('dpi.byeRecord'), bye.minor && t('dpi.byeMinor'),
+      explanation = [hints[bye.method], bye.drop_sack && t('dpi.byeSack'), bye.record && t('dpi.byeRecord'), bye.minor && t('dpi.byeMinor'),
         (bye.position?.includes('+s') || bye.record?.includes('+s')) && t('dpi.byeSni')].filter(Boolean).join(' ');
     } else if (flow) explanation = dpiData.mobile ? t(dpiQuic ? 'dpi.mobileQUIC' : 'dpi.mobileFlow') : 'Flowseal 2.0.0 · '+esc(flow.sources.join(', '));
     else if (v === 'direct') explanation = t('dpi.control');
@@ -327,7 +337,8 @@ function dpiDetail(s,i) {
     <small class="dpi-link">${t('dpi.params')} ${dpiIcon('next')}</small></span></button>
     ${dpiCheckButton(s,i)}</div><div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
     ${dpiQuic && dpiOptionalH3(s,result?.scores?.find(x=>x.strategy === current)) ? '<div class="card-hint">'+t('dpi.h3Fallback')+'</div>' : failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
-    ${dpiVariants(s,i)}<div class="card-hint">${t(managed?'dpi.managedLock':'dpi.inspectHint')} ${dpiCoverage()}</div>`;
+    ${s.id === 'telegram' && !dpiQuic && s.resources.some(r => r.host.includes('/')) ? '<div class="card-hint">'+t('dpi.telegramApp')+'</div>' : ''}
+    ${dpiCompatibility(s)}${dpiVariants(s,i)}<div class="card-hint">${t(managed?'dpi.managedLock':'dpi.inspectHint')} ${dpiCoverage()}</div>`;
 }
 async function dpiChoose(i,k) {
   if (dpiManaged()) return;
@@ -459,6 +470,12 @@ function dpiResource(r = {host:'',suffix:false,test:true}) {
     t('common.delete') + '</button>';
   const [host,sub,test] = row.querySelectorAll('input');
   host.value = r.host; sub.checked = r.suffix; test.checked = r.test;
+  if (r.host.includes('/')) {
+    host.readOnly = true;
+    host.setAttribute('aria-label',t('dpi.networkRange'));
+    sub.disabled = test.disabled = true;
+    sub.parentElement.hidden = test.parentElement.hidden = true;
+  }
   row.querySelector('button').onclick = () => row.remove();
   dpiEl('dpiResources').appendChild(row);
 }

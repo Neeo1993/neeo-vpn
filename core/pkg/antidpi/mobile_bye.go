@@ -16,6 +16,7 @@ import (
 // Socket-level adaptations of the options documented by hufrea/byedpi.
 // Only these built-in combinations can be selected. No command line parser.
 type byePreset struct {
+	DropSACK bool   `json:"drop_sack,omitempty"`
 	ID       string `json:"id"`
 	Method   string `json:"method"`
 	Position string `json:"position,omitempty"`
@@ -79,7 +80,7 @@ func byeMode(id string) (byePreset, bool) {
 			return p, true
 		}
 	}
-	return byePreset{}, false
+	return optionalMode(id)
 }
 
 // Positions in a TLS record are relative to its payload. TCP positions
@@ -217,9 +218,26 @@ func (c *splitConn) writeBye(b []byte, p byePreset) (int, error) {
 		}
 		return c.Conn.Write(b)
 	}
+	if p.DropSACK {
+		detach, err := attachSACK(c.Conn)
+		if err != nil {
+			if !c.probe {
+				return c.Conn.Write(b)
+			}
+			return 0, err
+		}
+		// No filter after the first retransmission window.
+		time.AfterFunc(700*time.Millisecond, func() { detach() })
+	}
 	sent := 0
 	for _, at := range h.splits {
-		n, err := c.byePart(h.wire[sent:at], p.Method)
+		var n int
+		var err error
+		if p.Method == "fake" {
+			n, err = sendTCPFake(c.Conn, h.wire[sent:at], p.TTL)
+		} else {
+			n, err = c.byePart(h.wire[sent:at], p.Method)
+		}
 		sent += n
 		if err != nil && !c.probe && sent == 0 && errors.Is(err, errors.ErrUnsupported) {
 			// A wrapped socket may not expose platform controls. No data was sent.
