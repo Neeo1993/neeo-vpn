@@ -121,9 +121,13 @@ vm.runInContext(`
     {id:'bye-disorder-record',method:'disorder',position:'1',record:'1+s'}];
   dpiData.quic_strategies.push('bye-udp-3');
   dpiData.strategies.push('bye-disorder-record');
-  dpiFamily='bye';
-  const filtered=dpiVariants(example,0);
-  assert(filtered.includes('ByeDPI') && filtered.includes('dpiOpen(0,3)') && !filtered.includes('dpiOpen(0,1)'));
+  const collapsed=dpiVariants(example,0);
+  assert(collapsed.includes('dpiExpand()') && !collapsed.includes('dpiOpen(0,3)'));
+  dpiMore=true;
+  const catalog=dpiVariants(example,0);
+  assert(catalog.includes('ByeDPI ·') && catalog.includes('Flowseal ·'));
+  assert(catalog.includes('dpiOpen(0,3)') && catalog.includes('dpiOpen(0,1)') && !catalog.includes('dpiFilter('));
+  dpiMore=false;
   dpiInspect=3;
   const byeUdp=dpiDetail(example,0);
   assert(byeUdp.includes('TTL 8') && byeUdp.includes(t('dpi.byeUdp')));
@@ -133,11 +137,18 @@ vm.runInContext(`
   dpiInspect=4;
   const byeTcp=dpiDetail(example,0);
   assert(byeTcp.includes('disorder 1') && byeTcp.includes('tlsrec 1+s') && !byeTcp.includes('--lua-desync'));
-  dpiData.device={tcp_fake:true,drop_sack:false};
-  assert(dpiCompatibility(example).includes(t('dpi.available')) && dpiCompatibility(example).includes(t('dpi.unavailable')));
-  assert.equal(dpiByeSteps({method:'fake',position:'11',ttl:5,drop_sack:true}).join(','),'fake 11,TTL 5,Drop SACK');
-  dpiFamily='';
+  dpiData.config.managed=true;
+  assert(!dpiDetail(example,0).includes('class="card-hint"'));
   dpiInspect=-1;
+  for (const device of [{tcp_fake:true,drop_sack:false},{tcp_fake:false,drop_sack:true}]) {
+    dpiData.device=device;
+    const service=dpiDetail(example,0);
+    assert(!service.includes('TCP Fake') && !service.includes('Drop SACK') && !service.includes(t('dpi.managedLock')));
+    assert(!service.includes('dpiChoose(') && service.includes('dpiPreferences()'));
+  }
+  dpiData.config.managed=false;
+  assert(dpiDetail({...example,strategy:'unavailable-pin'},0).includes(t('dpi.pinUnavailable')));
+  assert.equal(dpiByeSteps({method:'fake',position:'11',ttl:5,drop_sack:true}).join(','),'fake 11,TTL 5,Drop SACK');
   const tg = {...example,id:'telegram',name:'Telegram'};
   dpiData.telegram_android={enabled:true,non_tls_tcp:44,tcp_connected:0,tcp_failed:44,
     ipv4:{tcp_connected:0,tcp_failed:44,received_data:0,timeout:43,refused:1},ipv6:{}};

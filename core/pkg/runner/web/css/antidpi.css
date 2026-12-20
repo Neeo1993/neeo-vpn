@@ -109,7 +109,6 @@ button.dpi-row:focus-visible { outline-offset:-3px; }
 #dpiList code { font-size:13px; }
 #dpiList .dpi-steps { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
 #dpiList .dpi-tabs { justify-self:start; }
-#dpiList .link-btn[aria-pressed=true] { font-weight:600; }
 @media(max-width:540px) {
   #dpiList .dpi-tabs { width:100%; }
   #dpiList .dpi-tabs button { flex:auto; padding-inline:4px; font-size:12px; }
