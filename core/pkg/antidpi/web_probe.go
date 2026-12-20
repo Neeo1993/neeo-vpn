@@ -89,7 +89,12 @@ func ProbeResponse(ctx context.Context, h string, transport http.RoundTripper, h
 	// Only built-in origins have fixed paths and predictable content.
 	method, path := http.MethodHead, "/"
 	switch h {
-	case "www.youtube.com", "discord.com", "web.telegram.org":
+	case telegramWebHost:
+		method = http.MethodGet
+		if round, ok := ctx.Value(telegramWebRound{}).(int); ok {
+			path = [2]string{"/a/", "/k/"}[round]
+		}
+	case "www.youtube.com", "discord.com":
 		method = http.MethodGet
 	case DiscordCDN:
 		method, path = http.MethodGet, "/embed/avatars/0.png"
@@ -112,7 +117,11 @@ func ProbeResponse(ctx context.Context, h string, transport http.RoundTripper, h
 		if res.StatusCode != http.StatusOK {
 			return Probe{Stage: "http", HTTP: res.StatusCode, Failure: "http"}
 		}
-		if h == DiscordCDN || h == YouTubeImages {
+		if h == telegramWebHost && path != "/" {
+			if !telegramHTML(res) {
+				return Probe{Stage: "http", HTTP: res.StatusCode, Failure: "content"}
+			}
+		} else if h == DiscordCDN || h == YouTubeImages {
 			if h == DiscordCDN && !validAvatar(res.Body) || h == YouTubeImages && !ValidThumbnail(res.Body) {
 				return Probe{Stage: "http", HTTP: res.StatusCode, Failure: "content"}
 			}

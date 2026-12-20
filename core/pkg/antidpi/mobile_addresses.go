@@ -56,6 +56,9 @@ func (f *FamilyStats) merge(s FamilyStats) {
 }
 
 func (h *HostScore) recordIP(p Probe) {
+	if p.OK || p.Stage == "tls" || p.Stage == "http" {
+		h.Connected = true
+	}
 	if p.paths != nil {
 		if h.IP == nil {
 			h.IP = &IPResults{}

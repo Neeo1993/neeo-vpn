@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/compiler"
 	quic "github.com/sagernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
@@ -174,7 +175,7 @@ func (f voiceFinder) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string 
 type telegramFinder string
 
 func (f telegramFinder) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
-	if req.IpProtocol != 6 || req.SourcePort != 60001 {
+	if (req.IpProtocol != 6 && req.IpProtocol != 17) || req.SourcePort != 60001 {
 		return ""
 	}
 	return string(f)
@@ -193,8 +194,11 @@ func TestAndroidLocalTelegram(t *testing.T) {
 		{"org.telegram.messenger", "149.154.167.28", 25, false},
 		{"org.telegram.messenger", "1.1.1.1", 443, false},
 	} {
-		l := &localOutbound{finder: telegramFinder(tc.app), policy: localPolicy{telegramIP: func(ip netip.Addr) bool { return ip.String() == "149.154.167.28" }}}
-		if l.telegramTCP(M.ParseSocksaddrHostPort("172.19.0.1", 60001), M.ParseSocksaddrHostPort(tc.ip, tc.port)) != tc.expected {
+		l := &localOutbound{finder: telegramFinder(tc.app), policy: localPolicy{telegram: func(ip netip.Addr, _ bool) (bool, antidpi.TelegramObserver) {
+			return ip.String() == "149.154.167.28", func(antidpi.TelegramObservation, error) {}
+		}}}
+		m := adapter.InboundContext{Source: M.ParseSocksaddrHostPort("172.19.0.1", 60001), Destination: M.ParseSocksaddrHostPort(tc.ip, tc.port)}
+		if (l.telegramFlow(m, false) != nil) != tc.expected {
 			t.Fatal(tc)
 		}
 	}
@@ -221,6 +225,43 @@ func TestAndroidLocalVoiceScope(t *testing.T) {
 		}
 		if got != tc.expected {
 			t.Errorf("%+v => %q", tc, got)
+		}
+	}
+}
+
+func TestAndroidLocalTelegramObservation(t *testing.T) {
+	const tg = "org.telegram.messenger"
+	const known = "149.154.167.28"
+	for _, tc := range []struct {
+		owner, ip, proto string
+		port             uint16
+		udp              bool
+		want             antidpi.TelegramObservation
+		ignored          bool
+	}{
+		{tg, known, "", 443, false, antidpi.TelegramMatched, false},
+		{tg, known, "", 6000, false, antidpi.TelegramPort, false},
+		{tg, "1.1.1.1", "", 443, false, antidpi.TelegramOutside, false},
+		{tg, known, "tls", 443, false, antidpi.TelegramWeb, false},
+		{tg, known, "http", 80, false, antidpi.TelegramWeb, false},
+		{tg, known, "quic", 443, true, antidpi.TelegramUDP, false},
+		{"", known, "", 443, false, antidpi.TelegramUnknownOwner, false},
+		{"other", known, "", 443, false, antidpi.TelegramOtherOwner, false},
+		{"other", "1.1.1.1", "", 443, false, 0, true},
+		{"", "1.1.1.1", "", 443, false, 0, true},
+		{tg, "192.168.0.1", "", 443, false, 0, true},
+	} {
+		var events []antidpi.TelegramObservation
+		l := &localOutbound{finder: telegramFinder(tc.owner), policy: localPolicy{telegram: func(ip netip.Addr, candidate bool) (bool, antidpi.TelegramObserver) {
+			if candidate != (tc.proto == "" && tc.port == 443 && !tc.udp) {
+				t.Fatal("wrong sampling scope", tc)
+			}
+			return ip.String() == known, func(obs antidpi.TelegramObservation, _ error) { events = append(events, obs) }
+		}}}
+		m := adapter.InboundContext{Source: M.ParseSocksaddrHostPort("172.19.0.1", 60001), Destination: M.ParseSocksaddrHostPort(tc.ip, tc.port), Protocol: tc.proto}
+		cb := l.telegramFlow(m, tc.udp)
+		if (cb != nil) != (tc.want == antidpi.TelegramMatched) || tc.ignored && len(events) != 0 || !tc.ignored && (len(events) != 1 || events[0] != tc.want) {
+			t.Fatal(tc, events)
 		}
 	}
 }

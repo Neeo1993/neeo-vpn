@@ -206,22 +206,53 @@ function dpiTelegramState(s) {
   if (v.received_data) return t('dpi.appReply');
   if (v.tcp_connected) return t('dpi.appConnected');
   if (v.tcp_failed) return t('dpi.appFailed');
+  if ([v.ipv4,v.ipv6].some(f=>f?.matched)) return t('dpi.appPending');
+  if ([v.ipv4,v.ipv6].some(f=>f?.outside_ranges || f?.other_port || f?.tls_http || f?.udp)) return t('dpi.appSkipped');
   return v.unknown_owner ? t('dpi.ownerUnknown') : t('dpi.noAttempts');
 }
-function dpiTelegramStats(s) {
-  const v = dpiData.telegram_android;
+function dpiTelegramRows(v) {
   const rows = ['ipv4','ipv6'].map(family => {
     const f = v[family] || {}, count = Number(f.tcp_connected || 0) + Number(f.tcp_failed || 0);
     const causes = ['timeout','reset','refused','unreachable','cancelled','denied','other']
       .filter(k => f[k]).map(k => t('dpi.fail.'+k)+' × '+Number(f[k]));
+    if (f.matched > count) causes.push(t('dpi.appWait',{n:Number(f.matched)-count}));
+    const skipped = {outside_ranges:t('dpi.appRange'),other_port:t('dpi.appPort'),tls_http:'TLS / HTTP',udp:'UDP',other_owner:t('dpi.appOther')};
+    for (const [k,label] of Object.entries(skipped)) if (f[k]) causes.push(label+' × '+Number(f[k]));
     if (f.unknown_owner) causes.push(t('dpi.ownerUnknown')+' × '+Number(f.unknown_owner));
-    const total = count ? t('dpi.appCounts',{connected:Number(f.tcp_connected),total:count,replies:Number(f.received_data)}) : t('dpi.noAttempts');
+    const total = count ? t('dpi.appCounts',{connected:Number(f.tcp_connected),total:count,replies:Number(f.received_data)}) : causes.length ? '' : t('dpi.noAttempts');
     return '<div class="dpi-pad"><div class="dpi-line"><b>'+(family==='ipv4'?'IPv4':'IPv6')+'</b><span>'+total+'</span></div>'+
       (causes.length ? '<small>'+causes.join(' · ')+'</small>' : '')+'</div>';
   }).join('');
+  return rows+(v.sample_limited ? '<small class="dpi-pad">'+t('dpi.appLimit')+'</small>' : '');
+}
+function dpiTelegramStats(s) {
+  const v = dpiData.telegram_android;
+  const sessions = (dpiData.telegram_history || []).slice().reverse();
+  const past = sessions.length ? '<details data-key="telegram-history" class="dpi-pad"><summary>'+t('dpi.appHistory',{n:sessions.length})+'</summary>'+
+    sessions.map(item=>{
+      const at = new Date(item.stats.last_ms).toLocaleString(currentLang,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+      return '<div class="dpi-pad"><b>'+esc(at)+' · '+t(item.end==='network_changed'?'dpi.appNetwork':'dpi.appRestart')+'</b></div>'+dpiTelegramRows(item.stats);
+    }).join('')+'</details>' : '';
   return '<section class="dpi-panel"><div class="dpi-line dpi-pad"><h2 class="card-title">'+t('dpi.nativeApp')+'</h2>'+
-    '<span class="'+(v.tcp_failed && !v.tcp_connected ? 'dpi-warn':'')+'">'+dpiTelegramState(s)+'</span></div>'+rows+'</section>'+
+    '<span class="'+(v.tcp_failed && !v.tcp_connected ? 'dpi-warn':'')+'">'+dpiTelegramState(s)+'</span></div>'+dpiTelegramRows(v)+past+'</section>'+
     '<h2 class="card-title">Telegram Web</h2>';
+}
+function dpiWebStatus(s,score) {
+  const v = dpiData.web_status?.[dpiKey(s)];
+  if (!s.enabled || !v || !s.resources.some(r=>r.test)) return '';
+  const connection = v.connectivity==='connected' ? t('dpi.socketUp') : v.connectivity==='unavailable' ? t('dpi.noTCP') : t('dpi.socketUnknown');
+  const label = {passed:t('dpi.verified'),failed:t('dpi.notVerified'),partial:t('dpi.partial'),untested:t('dpi.untested')}[v.validation];
+  const tone = v.validation==='passed' ? 'dpi-ok' : v.validation==='untested' ? '' : 'dpi-warn';
+  return '<div class="dpi-pad"><div class="dpi-line"><span>'+(dpiQuic?'QUIC':'TCP')+'</span><b>'+connection+'</b></div>'+
+    '<div class="dpi-line"><span>'+t('dpi.strategyTest')+'</span><b class="'+tone+'">'+label+'</b></div>'+
+    (score?.hosts?.[0]?.telegram_web && v.validation!=='untested' ? dpiWebClients(score.hosts[0].telegram_web)+'<small>'+t('dpi.webOnly')+'</small>' : '')+'</div>';
+}
+function dpiWebClients(checks) {
+  if (!checks) return '';
+  return '<small class="dpi-ip-stats">'+checks.map((v,i)=>{
+    const error = v.failure==='content' ? t('dpi.webContent') : I18N[currentLang]['dpi.fail.'+v.failure] || t('dpi.failed');
+    return (i===0?'WebA':'WebK')+' · '+(v.ok?t('dpi.passed'):esc([v.stage?.toUpperCase(),error].filter(Boolean).join(' · ')));
+  }).join('<br>')+'</small>';
 }
 function dpiWebIP(ip) {
   if (!ip) return '';
@@ -241,10 +272,11 @@ function dpiOverview(s,quic) {
   const score = result?.scores?.find(v=>v.strategy === choice);
   const testing = dpiData.testing === key;
   const ok = score?.total && score.ok === score.total;
+  const validation = dpiData.web_status?.[key]?.validation;
   const status = !s.enabled ? 'disabled' : testing ? 'checking' : !s.resources.some(r=>r.test) ? 'noHost' :
-    result?.tcp_unavailable ? 'noTCP' : ok ? 'passed' : score?.ok ? 'partial' : score ? (quic && dpiOptionalH3(s,score)?'h3Unknown':'failed') : 'waiting';
+    result?.tcp_unavailable ? 'noTCP' : validation==='untested' ? 'waiting' : ok ? 'passed' : score?.ok ? 'partial' : score ? (quic && dpiOptionalH3(s,score)?'h3Unknown':'failed') : 'waiting';
   const tone = status === 'passed' ? 'dpi-ok' : ['failed','partial','noTCP'].includes(status) ? 'dpi-warn' : '';
-  return `<span><span class="dpi-protocol">${dpiHasTelegram(s)?'Web · ':''}${quic?'HTTP/3':'HTTPS'} · </span><b class="${tone}">${t('dpi.'+status)}</b><small>${s.enabled && score ? dpiStamp(score,result) : ''}</small></span>`;
+  return `<span><span class="dpi-protocol">${dpiHasTelegram(s)?'Web · ':''}${quic?'HTTP/3':'HTTPS'} · </span><b class="${tone}">${t('dpi.'+status)}</b><small>${s.enabled && score && validation!=='untested' ? dpiStamp(score,result) : ''}</small></span>`;
 }
 function dpiService(s,i) {
   return `<button class="dpi-row dpi-service" onclick="dpiOpen(${i})">
@@ -265,6 +297,10 @@ function dpiCompatibility(s) {
   return '<div class="card-hint">TCP Fake · '+label(dpiData.device.tcp_fake)+' &nbsp; Drop SACK · '+label(dpiData.device.drop_sack)+
     (pin && !dpiCatalog().includes(pin) ? '<br>'+t('dpi.pinUnavailable') : '')+'</div>';
 }
+function dpiSelected(s) {
+  const status = dpiData.web_status?.[dpiKey(s)];
+  return status && status.validation!=='passed' ? t('dpi.saved') : dpiIcon('check')+t('dpi.selected');
+}
 function dpiVariants(s,i) {
   const current = dpiCurrent(s), result = dpiData.results?.[dpiKey(s)];
   const options = dpiCatalog().map((v,k) => ({v,k,score:result?.scores?.find(x => x.strategy === v)}));
@@ -277,7 +313,7 @@ function dpiVariants(s,i) {
   const rows = visible.slice(0,dpiMore ? options.length : 3).map(({v,k,score}) =>
     `<div class="dpi-option ${dpiManaged()?'':'dpi-editable'} ${v === current ? 'dpi-selected' : ''}">
       <button class="dpi-row dpi-variant" onclick="dpiOpen(${i},${k})">
-      <span><b>${esc(dpiName(v))}</b> ${v === current ? '<span class="dpi-tag">'+dpiIcon('check')+t('dpi.selected')+'</span>' : ''}
+      <span><b>${esc(dpiName(v))}</b> ${v === current ? '<span class="dpi-tag">'+dpiSelected(s)+'</span>' : ''}
       <small>${score ? dpiStamp(score,result) : ''}</small></span><span>${dpiMetric(s,score)}</span>
       <span class="dpi-link">${t('dpi.view')} ${dpiIcon('next')}</span></button>
       ${!dpiManaged() && v !== current ? `<button class="btn sec" onclick="dpiChoose(${i},${k})">${t('dpi.chooseNow')}</button>` : ''}
@@ -294,10 +330,10 @@ function dpiExpand() { dpiFamily = ''; dpiMore = !dpiMore; dpiRender(); }
 function dpiHostStats(s,score) {
   return s.resources.filter(r => r.test).slice(0,dpiQuic ? 1 : s.resources.length).map((r,j) => {
     const h = score?.hosts?.[j], p = h?.sample;
-    const failure = p?.failure ? I18N[currentLang]['dpi.fail.'+p.failure] || t('dpi.failed') : '';
+    const failure = h?.telegram_web && p?.failure==='content' ? t('dpi.webContent') : p?.failure ? I18N[currentLang]['dpi.fail.'+p.failure] || t('dpi.failed') : '';
     const reason = p ? [p.stage?.toUpperCase(),failure,p.http ? 'HTTP '+Number(p.http) : '',Number(p.ms)+' '+t('dpi.ms')].filter(Boolean).join(' · ') : '';
     return `<div class="dpi-line dpi-pad"><span>${esc(r.host)}</span>
-      <span class="${failure && !(dpiQuic && dpiOptionalH3(s,score)) ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span>${dpiWebIP(h?.ip)}</div>`;
+      <span class="${failure && !(dpiQuic && dpiOptionalH3(s,score)) ? 'dpi-error' : ''}">${h ? Number(h.ok)+' / '+Number(h.total)+' · '+esc(reason) : t('dpi.untested')}</span>${dpiWebClients(h?.telegram_web)}${dpiWebIP(h?.ip)}</div>`;
   }).join('');
 }
 function dpiCheckLabel() {
@@ -333,7 +369,8 @@ function dpiDetail(s,i) {
   const score = result?.scores?.find(x=>x.strategy === v);
   const old = dpiCatalog().indexOf(result?.previous);
   const stamp = dpiStamp(score,result);
-  const failed = result?.scores?.length && !result.scores.some(x=>x.total && x.ok === x.total);
+  const recent = dpiData.mobile && result?.fresh_scores ? result.scores.slice(0,result.fresh_scores) : result?.scores;
+  const failed = recent?.length && !recent.some(x=>x.total && x.ok === x.total);
   const managed = dpiManaged();
   const mode = managed ? '<button class="link-btn" onclick="dpiPreferences()">'+dpiIcon('tune')+t('dpi.manage')+'</button>' : '';
   const top = `<div class="dpi-line">
@@ -353,7 +390,7 @@ function dpiDetail(s,i) {
     else if (v === 'direct') explanation = t('dpi.control');
     else explanation = t(dpiData.mobile ? 'dpi.mobileMethod' : v.startsWith('multisplit') ? 'dpi.splitHint' : 'dpi.orderHint');
     return top + `<div class="page-head"><h1 class="page-title">${esc(dpiName(v))}</h1>
-      ${v === current ? '<span class="dpi-tag">'+dpiIcon('check')+t('dpi.selected')+'</span>' : ''}</div>
+      ${v === current ? '<span class="dpi-tag">'+dpiSelected(s)+'</span>' : ''}</div>
       <div class="dpi-panel"><div class="dpi-line dpi-pad"><b>${esc(s.name)} · ${dpiProtocol()}</b>
       <code class="dpi-steps">${steps}</code></div>
       <div class="dpi-pad">${explanation}
@@ -374,7 +411,7 @@ function dpiDetail(s,i) {
     <button class="dpi-identity dpi-current" onclick="dpiOpen(${i},${dpiCatalog().indexOf(current)})">
     <span class="dpi-icon">${dpiIcon(s.id)}</span><span><small>${dpiStatus(s)} · ${dpiProtocol()}</small><b>${esc(dpiName(current))}</b>
     <small class="dpi-link">${t('dpi.params')} ${dpiIcon('next')}</small></span></button>
-    ${dpiCheckButton(s,i)}</div><div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
+    ${dpiCheckButton(s,i)}</div>${dpiWebStatus(s,score)}<div class="dpi-pad dpi-line"><small>${esc(stamp)}</small><small>${dpiTiming(s)}</small></div></div>
     ${result?.tcp_unavailable ? '<div class="dpi-warn">'+t('dpi.noTCPHint')+'</div>' : dpiQuic && dpiOptionalH3(s,result?.scores?.find(x=>x.strategy === current)) ? '<div class="card-hint">'+t('dpi.h3Fallback')+'</div>' : failed ? '<div class="dpi-warn">'+t('dpi.notFound')+'</div>' : ''}
     ${s.id === 'telegram' && !dpiHasTelegram(s) && !dpiQuic && s.resources.some(r => r.host.includes('/')) ? '<div class="card-hint">'+t('dpi.telegramApp')+'</div>' : ''}
     ${dpiCompatibility(s)}${dpiVariants(s,i)}<div class="card-hint">${t(managed?'dpi.managedLock':'dpi.inspectHint')} ${dpiCoverage()}</div>`;

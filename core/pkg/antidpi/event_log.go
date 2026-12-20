@@ -22,6 +22,7 @@ type LogEvent struct {
 }
 
 type ServiceLog struct {
+	*WebStatus
 	TCPUnavailable bool   `json:"tcp_unavailable,omitempty"`
 	Target         int    `json:"target"`
 	Service        string `json:"service"`
@@ -32,7 +33,18 @@ type ServiceLog struct {
 	Measured       int64  `json:"measured_ms,omitempty"`
 }
 
+type TelegramSession struct {
+	End   string         `json:"end"`
+	Stats NativeTelegram `json:"stats"`
+}
+
 type TelegramFamily struct {
+	Matched      int `json:"matched"`
+	Outside      int `json:"outside_ranges"`
+	Port         int `json:"other_port"`
+	Web          int `json:"tls_http"`
+	UDP          int `json:"udp"`
+	OtherOwner   int `json:"other_owner"`
 	Established  int `json:"tcp_connected"`
 	Failed       int `json:"tcp_failed"`
 	Responses    int `json:"received_data"`
@@ -47,6 +59,8 @@ type TelegramFamily struct {
 }
 
 type NativeTelegram struct {
+	Last    int64          `json:"last_ms,omitempty"`
+	Limited bool           `json:"sample_limited,omitempty"`
 	Enabled bool           `json:"enabled"`
 	IPv4    TelegramFamily `json:"ipv4"`
 	IPv6    TelegramFamily `json:"ipv6"`
@@ -59,28 +73,29 @@ type NativeTelegram struct {
 }
 
 type LogReport struct {
-	Schema       int             `json:"schema"`
-	Version      string          `json:"version"`
-	Platform     string          `json:"platform"`
-	Mode         string          `json:"mode"`
-	Running      bool            `json:"antidpi_running"`
-	NetworkKnown bool            `json:"network_known"`
-	Managed      bool            `json:"managed"`
-	Auto         bool            `json:"automatic"`
-	Voice        bool            `json:"voice"`
-	Assist       bool            `json:"assist"`
-	Testing      bool            `json:"testing"`
-	Done         int             `json:"done"`
-	Total        int             `json:"total"`
-	Error        string          `json:"error,omitempty"`
-	Driver       string          `json:"driver,omitempty"`
-	Device       *DeviceFeatures `json:"device,omitempty"`
-	Telegram     *NativeTelegram `json:"telegram_android,omitempty"`
-	TCP          []string        `json:"tcp_variants"`
-	QUIC         []string        `json:"quic_variants"`
-	Services     []ServiceLog    `json:"services"`
-	Events       []LogEvent      `json:"events"`
-	Matrix       []Measurement   `json:"matrix,omitempty"`
+	TelegramHistory []TelegramSession `json:"telegram_history,omitempty"`
+	Schema          int               `json:"schema"`
+	Version         string            `json:"version"`
+	Platform        string            `json:"platform"`
+	Mode            string            `json:"mode"`
+	Running         bool              `json:"antidpi_running"`
+	NetworkKnown    bool              `json:"network_known"`
+	Managed         bool              `json:"managed"`
+	Auto            bool              `json:"automatic"`
+	Voice           bool              `json:"voice"`
+	Assist          bool              `json:"assist"`
+	Testing         bool              `json:"testing"`
+	Done            int               `json:"done"`
+	Total           int               `json:"total"`
+	Error           string            `json:"error,omitempty"`
+	Driver          string            `json:"driver,omitempty"`
+	Device          *DeviceFeatures   `json:"device,omitempty"`
+	Telegram        *NativeTelegram   `json:"telegram_android,omitempty"`
+	TCP             []string          `json:"tcp_variants"`
+	QUIC            []string          `json:"quic_variants"`
+	Services        []ServiceLog      `json:"services"`
+	Events          []LogEvent        `json:"events"`
+	Matrix          []Measurement     `json:"matrix,omitempty"`
 }
 
 func safeService(id string) string {
@@ -119,6 +134,14 @@ func (c *Controller) PruneLog(cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = slices.DeleteFunc(c.events, func(e LogEvent) bool { return e.At < cutoff.UnixMilli() })
+	before := len(c.telegramHistory)
+	c.telegramHistory = pruneTelegram(c.telegramHistory, cutoff.UnixMilli())
+	if before != len(c.telegramHistory) {
+		c.state.TelegramVersion++
+	}
+	if c.telegram.Last > 0 && c.telegram.Last < cutoff.UnixMilli() {
+		c.resetTelegram()
+	}
 }
 
 func (c *Controller) ClearLog() {
@@ -128,6 +151,7 @@ func (c *Controller) ClearLog() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = nil
+	c.telegramHistory = nil
 	c.resetTelegram()
 }
 
@@ -138,6 +162,12 @@ const (
 	TelegramConnected
 	TelegramFailed
 	TelegramReceived
+	TelegramMatched
+	TelegramOutside
+	TelegramPort
+	TelegramWeb
+	TelegramUDP
+	TelegramOtherOwner
 )
 
 type TelegramObserver func(TelegramObservation, error)
@@ -145,10 +175,14 @@ type TelegramObserver func(TelegramObservation, error)
 // Obtain a session-bound callback before dialing. Only the address family
 // survives in the callback. Late completions cannot pollute a new network.
 func (c *Controller) TelegramObserver(ip netip.Addr) TelegramObserver {
-	ipv4 := ip.Unmap().Is4()
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.telegramObserverLocked(ip)
+}
+
+func (c *Controller) telegramObserverLocked(ip netip.Addr) TelegramObserver {
+	ipv4 := ip.Unmap().Is4()
 	epoch := c.telegramEpoch
-	c.mu.Unlock()
 	return func(observation TelegramObservation, err error) {
 		reason := dialFailure(err)
 		c.mu.Lock()
@@ -162,6 +196,18 @@ func (c *Controller) TelegramObserver(ip netip.Addr) TelegramObserver {
 			family = &n.IPv4
 		}
 		switch observation {
+		case TelegramMatched:
+			family.Matched++
+		case TelegramOutside:
+			family.Outside++
+		case TelegramPort:
+			family.Port++
+		case TelegramWeb:
+			family.Web++
+		case TelegramUDP:
+			family.UDP++
+		case TelegramOtherOwner:
+			family.OtherOwner++
 		case TelegramUnknownOwner:
 			n.UnknownOwner++
 			family.UnknownOwner++
@@ -193,8 +239,29 @@ func (c *Controller) TelegramObserver(ip netip.Addr) TelegramObserver {
 			n.Responses++
 			family.Responses++
 		}
+		n.Last = time.Now().UnixMilli()
 		c.state.TelegramVersion++
 	}
+}
+
+const telegramHistoryLimit = 16
+
+func pruneTelegram(history []TelegramSession, cutoff int64) []TelegramSession {
+	return slices.DeleteFunc(history, func(v TelegramSession) bool { return v.Stats.Last < cutoff })
+}
+
+// Keep completed intervals separate from live counters. Empty handover
+// notifications must not push useful observations out of the ring.
+func (c *Controller) rotateTelegram(reason string) {
+	if c.telegram.Last != 0 {
+		if len(c.telegramHistory) >= telegramHistoryLimit {
+			c.telegramHistory = slices.Delete(c.telegramHistory, 0, 1)
+		}
+		stats := c.telegram
+		stats.Enabled = true // Observations are collected only while the rule is enabled.
+		c.telegramHistory = append(c.telegramHistory, TelegramSession{reason, stats})
+	}
+	c.resetTelegram()
 }
 
 func (c *Controller) resetTelegram() {
@@ -212,6 +279,10 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	if days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
 		events = slices.DeleteFunc(events, func(e LogEvent) bool { return e.At < cutoff })
+		s.TelegramHistory = pruneTelegram(s.TelegramHistory, cutoff)
+		if s.Telegram != nil && s.Telegram.Last < cutoff {
+			s.Telegram = &NativeTelegram{Enabled: s.Telegram.Enabled}
+		}
 	}
 	out := LogReport{Schema: 1, Version: version, Platform: "windows", Mode: "vpn", Running: s.Running, NetworkKnown: networkKnown, Managed: s.Config.Managed, Auto: s.Config.Auto, Voice: s.Config.Voice, Assist: s.Config.Assist, Testing: s.Testing != "" || s.Background, Done: s.Done, Total: s.Total, Device: s.Device, TCP: s.Strategies, QUIC: s.QUICStrategies, Events: events}
 	if s.Local {
@@ -220,6 +291,7 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	if s.Mobile {
 		out.Platform = "android"
 		out.Telegram = s.Telegram
+		out.TelegramHistory = s.TelegramHistory
 	}
 	switch s.Error {
 	case "write", "driver", "rollback", "corrupt", "network":
@@ -239,6 +311,9 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 			}
 			r := s.Results[svc.ID]
 			v := ServiceLog{TCPUnavailable: r.TCPUnavailable, Target: i + 1, Service: safeService(svc.ID), Transport: transportName(q), Enabled: svc.Enabled}
+			if status, ok := s.WebStatus[svc.ID]; ok {
+				v.WebStatus = &status
+			}
 			switch {
 			case slices.Contains(modes, svc.Strategy):
 				v.Selected = svc.Strategy

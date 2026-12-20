@@ -113,31 +113,63 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 			dialer = localDialer{Dialer: o.Outbound, mode: mode}
 		}
 	}
-	if m.Protocol != C.ProtocolTLS && m.Protocol != C.ProtocolHTTP && o.policy.telegram != nil && o.telegramTCP(m.Source, m.Destination) {
+	if observe := o.telegramFlow(m, false); observe != nil {
 		// This narrow app+address rule does not infer a login from a dial.
-		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: o.policy.telegram(m.Destination.Addr)}
+		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: observe}
 	}
 	o.manager.NewConnection(ctx, dialer, conn, m, close)
 }
 
-func (o *localOutbound) telegramTCP(src, dst M.Socksaddr) bool {
-	if o.finder == nil || !src.IsIP() || !dst.IsIP() || !antidpi.PublicProbeIP(dst.Addr) || (dst.Port != 443 && dst.Port != 80 && dst.Port != 5222) {
-		return false
+// Observe public flows before applying the native TCP rule. Each flow has
+// one outcome. Outside configured ranges only a known Telegram owner counts.
+// A nil callback always leaves the existing transport and voice policy intact.
+func (o *localOutbound) telegramFlow(m adapter.InboundContext, udp bool) antidpi.TelegramObserver {
+	src, dst := m.Source, m.Destination
+	if o.policy.telegram == nil || !dst.IsIP() || !antidpi.PublicProbeIP(dst.Addr) {
+		return nil
 	}
-	if o.policy.telegramIP == nil || !o.policy.telegramIP(dst.Addr) {
-		return false
+	web := m.Protocol == C.ProtocolTLS || m.Protocol == C.ProtocolHTTP
+	port := dst.Port == 443 || dst.Port == 80 || dst.Port == 5222
+	matched, observe := o.policy.telegram(dst.Addr, !udp && !web && port)
+	if observe == nil {
+		return nil
 	}
-	name := o.finder.VoiceOwner(&adapter.FindConnectionOwnerRequest{
-		IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port), DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
-	})
-	if name == "" && o.policy.telegram != nil {
-		o.policy.telegram(dst.Addr)(antidpi.TelegramUnknownOwner, nil)
+	var name string
+	if o.finder != nil && src.IsIP() {
+		req := &adapter.FindConnectionOwnerRequest{
+			IpProtocol: 6, SourceAddress: src.Addr.String(), SourcePort: int32(src.Port),
+			DestinationAddress: dst.Addr.String(), DestinationPort: int32(dst.Port),
+		}
+		if udp {
+			req.IpProtocol = 17
+		}
+		name = o.finder.VoiceOwner(req)
 	}
 	switch name {
 	case "org.telegram.messenger", "org.telegram.messenger.web", "org.telegram.messenger.beta":
-		return true
+		switch {
+		case udp:
+			observe(antidpi.TelegramUDP, nil)
+		case web:
+			observe(antidpi.TelegramWeb, nil)
+		case !matched:
+			observe(antidpi.TelegramOutside, nil)
+		case !port:
+			observe(antidpi.TelegramPort, nil)
+		default:
+			observe(antidpi.TelegramMatched, nil)
+			return observe
+		}
+	case "":
+		if matched {
+			observe(antidpi.TelegramUnknownOwner, nil)
+		}
+	default:
+		if matched {
+			observe(antidpi.TelegramOtherOwner, nil)
+		}
 	}
-	return false
+	return nil
 }
 
 func (o *localOutbound) voiceOwner(src, dst M.Socksaddr) string {
@@ -160,6 +192,7 @@ func (o *localOutbound) voiceOwner(src, dst M.Socksaddr) string {
 
 func (o *localOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, m adapter.InboundContext, close N.CloseHandlerFunc) {
 	var dialer N.Dialer = o.Outbound
+	o.telegramFlow(m, true)
 	dst, src := m.Destination, m.Source
 	if dst.IsIP() && antidpi.PublicProbeIP(dst.Addr) && !m.UDPConnect {
 		mode := "direct"

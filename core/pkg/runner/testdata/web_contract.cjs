@@ -149,6 +149,17 @@ vm.runInContext(`
   assert(dpiService(tg,0).includes(t('dpi.appFailed')));
   dpiData.telegram_android.received_data=2;
   assert.equal(dpiTelegramState(tg),t('dpi.appReply'));
+  dpiData.telegram_android={enabled:true,ipv4:{outside_ranges:2,other_port:1},ipv6:{tls_http:3,udp:4}};
+  dpiData.telegram_history=[{end:'network_changed',stats:{last_ms:1000,ipv4:{matched:3,tcp_connected:1,tcp_failed:1,received_data:1},ipv6:{}}}];
+  dpiData.web_status={telegram:{connectivity:'unavailable',validation:'failed'}};
+  const failedWeb=dpiDetail(tg,0);
+  assert(failedWeb.includes(t('dpi.appRange')+' × 2') && failedWeb.includes(t('dpi.appPort')+' × 1'));
+  assert(failedWeb.includes(t('dpi.appSkipped')) && failedWeb.includes('UDP × 4') && failedWeb.includes('TLS / HTTP × 3'));
+  assert(failedWeb.includes(t('dpi.appNetwork')) && failedWeb.includes(t('dpi.appWait',{n:1})));
+  assert(failedWeb.includes(t('dpi.notVerified')) && dpiSelected(tg)===t('dpi.saved'));
+  dpiData.web_status.telegram={connectivity:'connected',validation:'partial'};
+  const partialWeb=dpiWebStatus(tg,{hosts:[{telegram_web:[{ok:true},{ok:false,stage:'http',failure:'content'}]}]});
+  assert(partialWeb.includes(t('dpi.socketUp')) && partialWeb.includes(t('dpi.partial')) && partialWeb.includes(t('dpi.webContent')) && partialWeb.includes('WebA') && partialWeb.includes('WebK'));
   const tgPaths=dpiWebIP({ipv4:{attempts:2,ok:0,failure:'timeout'},ipv6:{attempts:2,ok:2,best_ms:34}});
   assert(tgPaths.includes('IPv4 · 0 / 2') && tgPaths.includes('IPv6 · 2 / 2'));
   dpiData=desktopDpi;

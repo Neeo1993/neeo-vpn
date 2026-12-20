@@ -195,6 +195,9 @@ func TestMobileStopBeforeTLSOnly(t *testing.T) {
 	}
 	d := waitTest(t, c)
 	r := d.Results["telegram"]
+	if d.WebStatus["telegram"] != (WebStatus{"unavailable", "failed"}) || !r.WebClients || r.Fresh != 3 {
+		t.Fatal(d.WebStatus)
+	}
 	if !r.TCPUnavailable || attempts.Load() != 6 || r.Choice != "bye-record-1" || d.Done != d.Total || len(d.Results) != 6 || d.Results["quic:telegram"].TCPUnavailable {
 		t.Fatal("automatic", d.State, r.Choice, attempts.Load())
 	}

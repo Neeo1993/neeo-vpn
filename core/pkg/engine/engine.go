@@ -148,10 +148,9 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 
 type localKey struct{}
 type localPolicy struct {
-	tls, quic  func(string) string
-	voice      func(string) bool
-	telegram   func(netip.Addr) antidpi.TelegramObserver
-	telegramIP func(netip.Addr) bool
+	tls, quic func(string) string
+	voice     func(string) bool
+	telegram  func(netip.Addr, bool) (bool, antidpi.TelegramObserver)
 }
 
 // StartLocal reserves the backend without publishing a VPN server or plan.
@@ -169,7 +168,7 @@ func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller) er
 	if err != nil {
 		return err
 	}
-	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramObserver, telegramIP: c.TelegramDestination})
+	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramScope})
 	if err = o.backend.StartSingBox(session, raw); err != nil {
 		return err
 	}

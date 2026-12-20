@@ -231,6 +231,7 @@ func (c *Controller) sweep(ctx context.Context, epoch uint64, targets []testSet,
 			measured[s.ID] = append(measured[s.ID], scores...)
 			fresh := measured[s.ID]
 			result := measuredResult(s.Service, fresh)
+			result.WebClients = c.mobile && testsHost(s.Service, telegramWebHost)
 			result.TCPUnavailable = c.mobile && !isQUIC(s.ID) && noTCPPath(fresh)
 			if !c.publishScores(epoch, map[string]Result{s.ID: result}, false) {
 				return
@@ -380,7 +381,12 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 					if ctx.Err() != nil {
 						return
 					}
-					p := c.probe(ctx, i, r.Host, quic)
+					probeCtx := ctx
+					web := c.mobile && r.Host == telegramWebHost
+					if web {
+						probeCtx = context.WithValue(ctx, telegramWebRound{}, round)
+					}
+					p := c.probe(probeCtx, i, r.Host, quic)
 					if host == 0 {
 						failures[j].observe(p)
 					}
@@ -390,6 +396,12 @@ func (c *Controller) measureBatch(ctx context.Context, epoch uint64, s testSet, 
 					h := &v.Hosts[host]
 					if c.mobile {
 						h.recordIP(p)
+						if web {
+							if h.Web == nil {
+								h.Web = &TelegramWebChecks{}
+							}
+							h.Web[round] = webCheck(p)
+						}
 						p.paths = nil
 					}
 					host++

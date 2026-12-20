@@ -337,8 +337,8 @@ func (p *androidPlatform) FindConnectionOwner(req *adapter.FindConnectionOwnerRe
 	return p.lookupOwner(req)
 }
 
-// Scoped to voice setup or unclassified public TCP on Telegram transport
-// ports in the local Android plan. Global process lookup stays disabled.
+// Local plan only. Includes sampled public flows for Telegram diagnostics.
+// Global process lookup stays disabled.
 func (p *androidPlatform) VoiceOwner(req *adapter.FindConnectionOwnerRequest) string {
 	if req == nil || (req.IpProtocol != 17 && req.IpProtocol != 6) {
 		return ""

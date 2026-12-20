@@ -55,7 +55,7 @@ func (c *Controller) MobileNetwork(link string) {
 		return
 	}
 	p.key.Store(&key)
-	c.resetTelegram()
+	c.rotateTelegram("network_changed")
 	c.cancelTest()
 	c.net = key
 	c.event("network_changed", "", "", 0, 0)

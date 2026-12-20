@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 type Probe struct {
@@ -23,11 +25,13 @@ type Probe struct {
 	Stage   string `json:"stage,omitempty"`
 }
 type HostScore struct {
-	IP        *IPResults `json:"ip,omitempty"`
-	BeforeTLS int        `json:"before_tls,omitempty"`
-	OK        int        `json:"ok"`
-	Total     int        `json:"total"`
-	Sample    Probe      `json:"sample"` // Last failure, or the last successful response if both passed.
+	Web       *TelegramWebChecks `json:"telegram_web,omitempty"`
+	Connected bool               `json:"connected,omitempty"`
+	IP        *IPResults         `json:"ip,omitempty"`
+	BeforeTLS int                `json:"before_tls,omitempty"`
+	OK        int                `json:"ok"`
+	Total     int                `json:"total"`
+	Sample    Probe              `json:"sample"` // Last failure, or the last successful response if both passed.
 }
 type Score struct {
 	Misses          int         `json:"misses,omitempty"`
@@ -40,6 +44,8 @@ type Score struct {
 	MS              int64       `json:"ms"`
 }
 type Result struct {
+	Fresh          int       `json:"fresh_scores,omitempty"`
+	WebClients     bool      `json:"web_clients,omitempty"`
 	TCPUnavailable bool      `json:"tcp_unavailable,omitempty"`
 	ThumbnailProbe bool      `json:"thumbnail_probe,omitempty"`
 	AvatarProbe    bool      `json:"avatar_probe,omitempty"`
@@ -72,7 +78,9 @@ type stored struct {
 	Networks map[string]map[string]Result
 }
 type Snapshot struct {
-	Telegram *NativeTelegram `json:"telegram_android,omitempty"`
+	WebStatus       map[string]WebStatus `json:"web_status,omitempty"`
+	TelegramHistory []TelegramSession    `json:"telegram_history,omitempty"`
+	Telegram        *NativeTelegram      `json:"telegram_android,omitempty"`
 	State
 	Config         Config            `json:"config"`
 	Results        map[string]Result `json:"results"`
@@ -99,27 +107,32 @@ type Controller struct {
 	mu     sync.Mutex
 	mobile bool
 	platform
-	path           string
-	data           stored
-	state          State
-	net            string
-	proc           process
-	cancel         context.CancelFunc
-	epoch          uint64
-	closed         bool
-	next           time.Time
-	diagnostic     context.CancelFunc
-	diagnosticDone chan struct{}
-	firstService   int
-	events         []LogEvent
-	telegram       NativeTelegram
-	telegramEpoch  uint64
+	path            string
+	data            stored
+	state           State
+	net             string
+	proc            process
+	cancel          context.CancelFunc
+	epoch           uint64
+	closed          bool
+	next            time.Time
+	diagnostic      context.CancelFunc
+	diagnosticDone  chan struct{}
+	firstService    int
+	events          []LogEvent
+	telegram        NativeTelegram
+	telegramEpoch   uint64
+	telegramHistory []TelegramSession
+	telegramLimit   *rate.Limiter
 }
 
 func open(ctx context.Context, dir string, p platform) *Controller {
 	c := &Controller{platform: p, path: filepath.Join(dir, "antidpi.json"), net: p.network(), state: State{Revision: 1}, data: stored{Defaults(), map[string]map[string]Result{}}}
 	_, c.mobile = p.(*mobilePlatform)
 	c.state.Mobile = c.mobile
+	if c.mobile {
+		c.telegramLimit = rate.NewLimiter(16, 32)
+	}
 	if m, ok := p.(*mobilePlatform); ok && m.tcp == nil {
 		m.configure(m.features)
 	}
@@ -172,13 +185,13 @@ func open(ctx context.Context, dir string, p platform) *Controller {
 
 			}
 			for key, rs := range d.Networks {
-				// Old CDN root responses cannot be compared to file downloads.
+				// Root-page responses cannot validate files or the two Telegram web clients.
 				// Keep the choice, pins, and all unaffected measurements.
 				for _, service := range d.Config.Services {
 					for _, q := range []bool{false, true} {
 						s := transportService(service, q)
-						if r, ok := rs[s.ID]; ok && ((!r.AvatarProbe && testsHost(s, DiscordCDN)) || (!r.ThumbnailProbe && testsHost(s, YouTubeImages))) {
-							r.Scores, r.At = nil, time.Time{}
+						if r, ok := rs[s.ID]; ok && ((c.mobile && !r.WebClients && testsHost(s, telegramWebHost)) || (!r.AvatarProbe && testsHost(s, DiscordCDN)) || (!r.ThumbnailProbe && testsHost(s, YouTubeImages))) {
+							r.Scores, r.At, r.TCPUnavailable, r.Fresh = nil, time.Time{}, false, 0
 							rs[s.ID] = r
 						}
 					}
@@ -232,6 +245,7 @@ func (c *Controller) snapshotLocked() Snapshot {
 	var bye []byePreset
 	var device *DeviceFeatures
 	var native *NativeTelegram
+	var webStatus map[string]WebStatus
 	if c.mobile {
 		flow = mobileFlow
 		p := c.platform.(*mobilePlatform)
@@ -241,11 +255,12 @@ func (c *Controller) snapshotLocked() Snapshot {
 		copyStats := c.telegram
 		copyStats.Enabled = slices.ContainsFunc(telegramResources(c.data.Config, c.data.Networks[c.net]), func(r Resource) bool { _, ip := telegramByName[r.Host]; return ip })
 		native = &copyStats
+		webStatus = c.webStatusLocked()
 	}
 	return Snapshot{
 		State: c.state, Config: c.data.Config, Results: c.data.Networks[c.net],
 		Strategies: c.catalog(false), QUICStrategies: c.catalog(true), Flow: flow,
-		Telegram: native, Device: device, Bye: bye, Next: next, Defaults: Defaults().Services,
+		WebStatus: webStatus, Telegram: native, TelegramHistory: slices.Clone(c.telegramHistory), Device: device, Bye: bye, Next: next, Defaults: Defaults().Services,
 	}
 }
 func (c *Controller) Assist(vpn bool, id string) string {
@@ -505,7 +520,7 @@ func (c *Controller) start(test bool, id string) error {
 	}
 	c.state.Version++
 	if c.mobile {
-		c.resetTelegram()
+		c.rotateTelegram("restarted")
 		c.state.Running = true
 		c.state.Since = time.Now()
 	} else if e := c.launch(arguments(c.data.Config, c.data.Networks[c.net])); e != nil {
@@ -730,6 +745,9 @@ func (c *Controller) publishScores(epoch uint64, results map[string]Result, fina
 			}
 		}
 		if !strings.HasPrefix(id, "tls:") {
+			if c.mobile {
+				r.Fresh = len(r.Scores)
+			}
 			r.Scores = mergeScores(r.Scores, next[id])
 		}
 		next[id] = r

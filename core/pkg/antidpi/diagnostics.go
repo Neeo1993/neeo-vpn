@@ -63,17 +63,20 @@ func (s Snapshot) SourceCheck(id string, eligible bool) SourceCheck {
 
 // Measurements are indexed by service and test host, never by name.
 type Measurement struct {
-	IP        *IPResults `json:"ip,omitempty"`
-	Transport string     `json:"transport"`
-	Target    int        `json:"target"`
-	Variant   int        `json:"variant"`
-	Host      int        `json:"host"`
-	OK        int        `json:"ok"`
-	Total     int        `json:"total"`
-	MS        int64      `json:"ms"`
-	HTTP      int        `json:"http,omitempty"`
-	Stage     string     `json:"stage,omitempty"`
-	Failure   string     `json:"failure,omitempty"`
+	Web       *TelegramWebChecks `json:"telegram_web,omitempty"`
+	Measured  int64              `json:"measured_ms,omitempty"`
+	Fresh     bool               `json:"fresh,omitempty"`
+	IP        *IPResults         `json:"ip,omitempty"`
+	Transport string             `json:"transport"`
+	Target    int                `json:"target"`
+	Variant   int                `json:"variant"`
+	Host      int                `json:"host"`
+	OK        int                `json:"ok"`
+	Total     int                `json:"total"`
+	MS        int64              `json:"ms"`
+	HTTP      int                `json:"http,omitempty"`
+	Stage     string             `json:"stage,omitempty"`
+	Failure   string             `json:"failure,omitempty"`
 }
 
 // Forecast based on the saved snapshot. A failed active recheck may
@@ -115,14 +118,14 @@ func (r *Report) measurements(targets []Service, results map[string]Result, vari
 				}
 			}
 			scores := results[s.ID].Scores
-			for _, v := range scores[:min(len(scores), len(catalog))] {
+			for n, v := range scores[:min(len(scores), len(catalog))] {
 				index := slices.Index(catalog, v.Strategy)
 				if index < 0 {
 					continue
 				}
 				for j, h := range v.Hosts[:min(len(v.Hosts), len(s.Resources))] {
 					p := h.Sample
-					r.Matrix = append(r.Matrix, Measurement{IP: h.IP.sanitized(), Transport: transportName(quic), Target: i + 1, Variant: index, Host: j + 1, OK: h.OK, Total: h.Total, MS: p.MS, HTTP: p.HTTP, Stage: category(p.Stage), Failure: category(p.Failure)})
+					r.Matrix = append(r.Matrix, Measurement{Web: h.Web.sanitized(), Measured: v.Measured, Fresh: n < results[s.ID].Fresh, IP: h.IP.sanitized(), Transport: transportName(quic), Target: i + 1, Variant: index, Host: j + 1, OK: h.OK, Total: h.Total, MS: p.MS, HTTP: p.HTTP, Stage: category(p.Stage), Failure: category(p.Failure)})
 				}
 			}
 		}
