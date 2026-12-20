@@ -208,6 +208,7 @@ func mobileRequest(ctx context.Context, host, address, mode string) Probe {
 			}
 			return mobileSplit(ctx, wrap(ctx, conn, mode), mode, true), nil
 		}}
+	defer tr.CloseIdleConnections()
 	result := ProbeResponse(ctx, host, tr, false, &stage)
 	if reason := dialError.Load(); reason != nil && result.Stage == "tcp" {
 		result.Failure = *reason

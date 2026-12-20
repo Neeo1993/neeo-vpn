@@ -213,3 +213,43 @@ func TestCancelledAttempt(t *testing.T) {
 		t.Fatal(calls, err)
 	}
 }
+
+func TestPinActiveVPNSessionPreservesStrategy(t *testing.T) {
+	c := newTest(t, &fakePlatform{}, t.TempDir())
+	s := c.Automatic(true, "server")
+	simulate(t, s, "record", "direct", "record")()
+	cfg := Defaults()
+	cfg.Managed = false
+	cfg.VPN["server"] = "record"
+	if err := c.Save(1, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Pinning the working strategy on an active session must keep using it, not revert to direct.
+	simulate(t, s, "record", "record")
+	if s.Status().Mode != "record" {
+		t.Fatalf("mode = %q, want record", s.Status().Mode)
+	}
+}
+
+func TestCopyNetworkEvictsOldest(t *testing.T) {
+	c := newTest(t, &fakePlatform{}, t.TempDir())
+	c.mu.Lock()
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 8; i++ {
+		key := string(rune('a' + i))
+		c.data.Networks[key] = map[string]Result{
+			"youtube": {Choice: "direct", At: base.Add(time.Duration(i) * time.Minute)},
+		}
+	}
+	networks, _ := c.copyNetwork("new-net")
+	c.mu.Unlock()
+	if len(networks) != 8 {
+		t.Fatalf("len = %d, want 8", len(networks))
+	}
+	if _, exists := networks["a"]; exists {
+		t.Fatal("oldest network 'a' was not evicted")
+	}
+	if _, exists := networks["h"]; !exists {
+		t.Fatal("newest network 'h' was unexpectedly evicted")
+	}
+}

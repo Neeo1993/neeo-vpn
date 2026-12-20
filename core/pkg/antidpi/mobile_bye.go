@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tf "github.com/sagernet/sing-box/common/tlsfragment"
@@ -218,6 +219,7 @@ func (c *splitConn) writeBye(b []byte, p byePreset) (int, error) {
 		}
 		return c.Conn.Write(b)
 	}
+	var detachNow func()
 	if p.DropSACK {
 		detach, err := attachSACK(c.Conn)
 		if err != nil {
@@ -226,8 +228,13 @@ func (c *splitConn) writeBye(b []byte, p byePreset) (int, error) {
 			}
 			return 0, err
 		}
+		var detachOnce sync.Once
 		// No filter after the first retransmission window.
-		time.AfterFunc(700*time.Millisecond, func() { detach() })
+		timer := time.AfterFunc(700*time.Millisecond, func() { detachOnce.Do(func() { detach() }) })
+		detachNow = func() {
+			timer.Stop()
+			detachOnce.Do(func() { detach() })
+		}
 	}
 	sent := 0
 	for _, at := range h.splits {
@@ -240,20 +247,32 @@ func (c *splitConn) writeBye(b []byte, p byePreset) (int, error) {
 		}
 		sent += n
 		if err != nil && !c.probe && sent == 0 && errors.Is(err, errors.ErrUnsupported) {
+			if detachNow != nil {
+				detachNow()
+			}
 			// A wrapped socket may not expose platform controls. No data was sent.
 			return c.Conn.Write(b)
 		}
 		if err != nil {
+			if detachNow != nil {
+				detachNow()
+			}
 			return h.originalCount(sent), err
 		}
 		select {
 		case <-c.ctx.Done():
+			if detachNow != nil {
+				detachNow()
+			}
 			return h.originalCount(sent), c.ctx.Err()
 		case <-time.After(8 * time.Millisecond):
 		}
 	}
 	n, err := c.Conn.Write(h.wire[sent:])
 	sent += n
+	if err != nil && detachNow != nil {
+		detachNow()
+	}
 	if sent != len(h.wire) && err == nil {
 		err = io.ErrShortWrite
 	}

@@ -6,12 +6,16 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tf "github.com/sagernet/sing-box/common/tlsfragment"
+	"github.com/sagernet/sing/common"
+	N "github.com/sagernet/sing/common/network"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -85,8 +89,18 @@ type splitConn struct {
 	ctx     context.Context
 	mode    string
 	mu      sync.Mutex
-	started bool
+	started atomic.Bool
 	probe   bool
+}
+
+func (c *splitConn) Upstream() any           { return c.Conn }
+func (c *splitConn) ReaderReplaceable() bool { return true }
+func (c *splitConn) WriterReplaceable() bool { return c.started.Load() }
+func (c *splitConn) CloseWrite() error {
+	if wc, ok := common.Cast[N.WriteCloser](c.Conn); ok {
+		return wc.CloseWrite()
+	}
+	return c.Conn.Close()
 }
 
 func splitPositions(b []byte, mode string) []int {
@@ -124,12 +138,15 @@ func splitPositions(b []byte, mode string) []int {
 }
 
 func (c *splitConn) Write(b []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.started || len(b) == 0 {
+	if c.started.Load() || len(b) == 0 {
 		return c.Conn.Write(b)
 	}
-	c.started = true
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started.Load() || len(b) == 0 {
+		return c.Conn.Write(b)
+	}
+	c.started.Store(true)
 	if p, ok := byeMode(c.mode); ok {
 		return c.writeBye(b, p)
 	}
@@ -190,17 +207,24 @@ func initialPacket(b []byte) bool {
 	return false
 }
 
-// Only the first outgoing datagram of the selected destination qualifies.
+// Only the first matching outgoing datagram of the selected destination qualifies.
 // This wrapper is shared by the real local route and the HTTP/3 test client.
 type mobilePackets struct {
 	net.PacketConn
-	target    net.UDPAddr
-	mode      string
-	owner     func() string
-	once      sync.Once
-	prefixErr error
-	probe     bool
+	target     net.UDPAddr
+	targetAddr netip.AddrPort
+	mode       string
+	owner      func() string
+	mu         sync.Mutex
+	done       atomic.Bool
+	seen       int
+	prefixErr  error
+	probe      bool
 }
+
+func (p *mobilePackets) Upstream() any           { return p.PacketConn }
+func (p *mobilePackets) ReaderReplaceable() bool { return true }
+func (p *mobilePackets) WriterReplaceable() bool { return p.done.Load() }
 
 func MobilePackets(pc net.PacketConn, target net.UDPAddr, mode string, owner func() string) net.PacketConn {
 	return mobilePacketSocket(pc, target, mode, owner, false)
@@ -209,63 +233,87 @@ func mobilePacketSocket(pc net.PacketConn, target net.UDPAddr, mode string, owne
 	if mode == "direct" && owner == nil {
 		return pc
 	}
-	return &mobilePackets{PacketConn: pc, target: target, mode: mode, owner: owner, probe: probe}
+	ap := target.AddrPort()
+	if ap.IsValid() {
+		ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+	return &mobilePackets{PacketConn: pc, target: target, targetAddr: ap, mode: mode, owner: owner, probe: probe}
+}
+
+func sameUDPTarget(a net.Addr, want netip.AddrPort, fallback string) bool {
+	if want.IsValid() {
+		if ua, ok := a.(*net.UDPAddr); ok {
+			if ap := ua.AddrPort(); ap.IsValid() {
+				return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()) == want
+			}
+		}
+		if ap, err := netip.ParseAddrPort(a.String()); err == nil {
+			return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()) == want
+		}
+	}
+	return a.String() == fallback
 }
 
 func (p *mobilePackets) WriteTo(b []byte, addr net.Addr) (int, error) {
-	p.once.Do(func() {
-		if addr.String() != p.target.String() {
-			return
-		}
-		send := func(data []byte, n int) {
-			for i := 0; i < n; i++ {
-				if _, err := p.PacketConn.WriteTo(data, addr); err != nil {
-					return
-				}
-			}
-		}
-		if initialPacket(b) {
-			if preset, ok := byeMode(p.mode); ok && preset.Count > 0 {
-				p.prefixErr = withHopLimit(p.PacketConn, p.target.IP, preset.TTL, func() error {
-					var prefix [64]byte
-					for i := 0; i < preset.Count; i++ {
-						if _, err := p.PacketConn.WriteTo(prefix[:], addr); err != nil {
-							return err
+	if !p.done.Load() {
+		p.mu.Lock()
+		if !p.done.Load() {
+			p.seen++
+			if sameUDPTarget(addr, p.targetAddr, p.target.String()) {
+				send := func(data []byte, n int) {
+					for i := 0; i < n; i++ {
+						if _, err := p.PacketConn.WriteTo(data, addr); err != nil {
+							return
 						}
 					}
-					return nil
-				})
-				return
+				}
+				if initialPacket(b) {
+					p.done.Store(true)
+					if preset, ok := byeMode(p.mode); ok && preset.Count > 0 {
+						p.prefixErr = withHopLimit(p.PacketConn, p.target.IP, preset.TTL, func() error {
+							var prefix [64]byte
+							for i := 0; i < preset.Count; i++ {
+								if _, err := p.PacketConn.WriteTo(prefix[:], addr); err != nil {
+									return err
+								}
+							}
+							return nil
+						})
+					} else {
+						switch p.mode {
+						case "flow-quic-general":
+							send(quicGeneral, 6)
+						case "flow-quic-alt":
+							send(quicAlt2, 4)
+							send(quicAlt3, 1)
+						}
+					}
+				} else if p.owner != nil {
+					dc, tg := voiceSignal(b, uint16(p.target.Port))
+					if dc || tg {
+						p.done.Store(true)
+						switch p.owner() {
+						case "discord":
+							if dc {
+								send(discordVoice, 6)
+							}
+						case "telegram":
+							if tg {
+								send(make([]byte, 16), 2)
+							}
+						}
+					}
+				}
 			}
-			switch p.mode {
-			case "flow-quic-general":
-				send(quicGeneral, 6)
-			case "flow-quic-alt":
-				send(quicAlt2, 4)
-				send(quicAlt3, 1)
-			}
-			return
-		}
-		if p.owner == nil {
-			return
-		}
-		dc, tg := voiceSignal(b, uint16(p.target.Port))
-		if !dc && !tg {
-			return
-		}
-		switch p.owner() {
-		case "discord":
-			if dc {
-				send(discordVoice, 6)
-			}
-		case "telegram":
-			if tg {
-				send(make([]byte, 16), 2)
+			if p.seen >= 8 {
+				p.done.Store(true)
 			}
 		}
-	})
-	if p.probe && p.prefixErr != nil {
-		return 0, p.prefixErr
+		prefixErr := p.prefixErr
+		p.mu.Unlock()
+		if p.probe && prefixErr != nil {
+			return 0, prefixErr
+		}
 	}
 	return p.PacketConn.WriteTo(b, addr)
 }

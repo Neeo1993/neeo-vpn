@@ -73,7 +73,24 @@ func (u driverUpdate) apply(tx *installTransaction, pack antiDPIPackage) (total 
 			return 0, err
 		}
 	}
+	stagePending := func(file antiDPIFile, dst string) error {
+		src := dst + pendingSuffix
+		if _, e := writeAsset(bytes.NewReader(file.data), src); e != nil {
+			return e
+		}
+		if ok, e := file.matches(src); e != nil {
+			return e
+		} else if !ok {
+			return fmt.Errorf("%s: %w", src, os.ErrInvalid)
+		}
+		if e := u.schedule(src, dst); e != nil {
+			return fmt.Errorf("WinDivert (%s): %w", file.name, e)
+		}
+		return nil
+	}
 	deferred := false
+	driverUndoIdx := -1
+	var driverRestore func() error
 	for _, file := range []antiDPIFile{pack.driver, pack.library} {
 		dst := filepath.Join(dir, file.name)
 		total += int64(len(file.data))
@@ -106,12 +123,19 @@ func (u driverUpdate) apply(tx *installTransaction, pack antiDPIPackage) (total 
 		}
 		if !deferred {
 			if _, e = u.replace(file, dir); e == nil {
+				if file.name == driverName {
+					driverUndoIdx = len(tx.undo)
+					driverRestore = restore
+				}
 				tx.undo = append(tx.undo, restore)
 				continue
 			}
 			// Failure to create/write our temporary file isn't a driver lock.
 			var rename *os.LinkError
-			if !errors.As(e, &rename) || rename.Op != "rename" || rename.New != dst || !u.locked(e) {
+			var pathErr *os.PathError
+			isLockErr := (errors.As(e, &rename) && rename.Op == "rename" && rename.New == dst) ||
+				(errors.As(e, &pathErr) && pathErr.Op == "open" && pathErr.Path == dst)
+			if !isLockErr || !u.locked(e) {
 				return 0, e
 			}
 			if st, statErr := os.Lstat(dst); statErr != nil || !st.Mode().IsRegular() {
@@ -119,17 +143,22 @@ func (u driverUpdate) apply(tx *installTransaction, pack antiDPIPackage) (total 
 			}
 			deferred = true
 		}
-		src := dst + pendingSuffix
-		if _, e = writeAsset(bytes.NewReader(file.data), src); e != nil {
-			return 0, e
+		// Never leave a newly replaced WinDivert64.sys paired with a locked older WinDivert.dll.
+		if file.name == libraryName && driverRestore != nil {
+			if rErr := driverRestore(); rErr != nil {
+				return 0, rErr
+			}
+			tx.undo[driverUndoIdx] = func() error { return nil }
+			driverRestore = nil
+			sysDst := filepath.Join(dir, pack.driver.name)
+			if _, stErr := os.Lstat(sysDst); stErr == nil {
+				if e := stagePending(pack.driver, sysDst); e != nil {
+					return 0, e
+				}
+			}
 		}
-		if ok, e := file.matches(src); e != nil {
+		if e := stagePending(file, dst); e != nil {
 			return 0, e
-		} else if !ok {
-			return 0, fmt.Errorf("%s: %w", src, os.ErrInvalid)
-		}
-		if e = u.schedule(src, dst); e != nil {
-			return 0, fmt.Errorf("WinDivert (%s): %w", file.name, e)
 		}
 	}
 	return total, nil

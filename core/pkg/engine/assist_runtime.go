@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 
@@ -109,15 +110,15 @@ func (a *assistedOutbound) CloseIdleConnections() {
 }
 
 func (a *assistedOutbound) establish(ctx context.Context, open func(adapter.Outbound) error) (func(), error) {
-	var last error = net.ErrClosed
 	confirm, err := a.session.Try(ctx, func(mode string) error {
 		if a.ctx.Err() != nil {
 			return a.ctx.Err()
 		}
-		if v := a.variants[mode]; v != nil {
-			last = open(v)
+		v := a.variants[mode]
+		if v == nil {
+			return errors.ErrUnsupported
 		}
-		return last
+		return open(v)
 	})
 	if err != nil {
 		return nil, err
@@ -150,19 +151,6 @@ func (a *assistedOutbound) DialContext(ctx context.Context, network string, dst 
 	}}, nil), nil
 }
 
-type observedPacket struct {
-	net.PacketConn
-	confirm func()
-}
-
-func (p *observedPacket) ReadFrom(b []byte) (int, net.Addr, error) {
-	n, addr, err := p.PacketConn.ReadFrom(b)
-	if n > 0 {
-		p.confirm()
-	}
-	return n, addr, err
-}
-
 func (a *assistedOutbound) ListenPacket(ctx context.Context, dst M.Socksaddr) (net.PacketConn, error) {
 	var conn net.PacketConn
 	confirm, err := a.establish(ctx, func(v adapter.Outbound) error {
@@ -176,5 +164,10 @@ func (a *assistedOutbound) ListenPacket(ctx context.Context, dst M.Socksaddr) (n
 	if err != nil {
 		return nil, err
 	}
-	return &observedPacket{conn, confirm}, nil
+	// Preserve Upstream()/headroom/EarlyConn interfaces via sing-box's counter wrapper.
+	return bufio.NewNetPacketConn(bufio.NewCounterPacketConn(bufio.NewPacketConn(conn), []N.CountFunc{func(n int64) {
+		if n > 0 {
+			confirm()
+		}
+	}}, nil)), nil
 }

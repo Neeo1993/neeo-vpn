@@ -34,6 +34,20 @@ const i18nKeys = [
   ...collect(js, /\bt\(['"]([a-zA-Z0-9_.-]+)['"]\s*[,)]/g)
 ];
 assert(i18nKeys.includes('common.noCoreLink'), 'camelCase literal keys must be checked');
+// Reject duplicate object literal keys inside I18N.ru / I18N.en.
+const i18nBlock = js.match(/const I18N = \{([\s\S]*?)\n\};/);
+assert(i18nBlock, 'missing I18N block');
+for (const lang of ['ru', 'en']) {
+  const m = i18nBlock[1].match(new RegExp(`\\b${lang}:\\s*\\{([\\s\\S]*?)\\n  \\},?`));
+  assert(m, 'missing I18N.' + lang);
+  const seen = new Set();
+  const dups = [];
+  for (const km of m[1].matchAll(/^\s*'([^']+)'\s*:/gm)) {
+    if (seen.has(km[1])) dups.push(km[1]);
+    seen.add(km[1]);
+  }
+  assert.deepEqual(dups, [], 'duplicate I18N.' + lang + ' keys');
+}
 const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort().join(',');
 const translated = new Map();
 const copied = [];

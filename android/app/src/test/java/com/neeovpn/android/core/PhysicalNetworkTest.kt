@@ -30,4 +30,15 @@ class PhysicalNetworkTest {
         assertNull(physicalDns(invalid))
         assertEquals("192.0.2.53", physicalDns(invalid + InetAddress.getByName("192.0.2.53")))
     }
+
+    @Test
+    fun stableNetworkPrefixIgnoresTemporaryIPv6HostIDsAndLinkLocal() {
+        val v6a = stableNetworkPrefix(InetAddress.getByName("2001:db8:abcd:12::1111"), 64)
+        val v6b = stableNetworkPrefix(InetAddress.getByName("2001:db8:abcd:12:cafe:babe:1234:5678"), 128)
+        assertEquals(v6a, v6b)
+        assertEquals("2001:db8:abcd:12:0:0:0:0/64", v6a)
+        assertEquals("192.168.1.0/24", stableNetworkPrefix(InetAddress.getByName("192.168.1.42"), 24))
+        assertNull(stableNetworkPrefix(InetAddress.getByName("fe80::1"), 64))
+        assertNull(stableNetworkPrefix(InetAddress.getByName("127.0.0.1"), 8))
+    }
 }

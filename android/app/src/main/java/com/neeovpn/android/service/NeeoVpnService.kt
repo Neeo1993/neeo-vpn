@@ -312,8 +312,14 @@ class NeeoVpnService : VpnService() {
             builder.setConfigureIntent(openIntent)
 
             val pfd = builder.establish() ?: return -1
+            val dup = try {
+                ParcelFileDescriptor.dup(pfd.fileDescriptor)
+            } catch (e: Throwable) {
+                runCatching { pfd.close() }
+                throw e
+            }
             tunPfd = pfd
-            pfd.fd
+            dup.detachFd()
         } catch (e: Throwable) {
             Log.e(TAG, "openTun failed", e)
             -1

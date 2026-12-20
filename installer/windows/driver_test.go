@@ -179,3 +179,40 @@ func TestDriverRollbackAfterDLLFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestDriverDefersBothWhenDLLLockedAfterSysReplaced(t *testing.T) {
+	dir := t.TempDir()
+	sysPath := filepath.Join(dir, driverName)
+	dllPath := filepath.Join(dir, libraryName)
+	if err := os.WriteFile(sysPath, []byte("old driver"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dllPath, []byte("old library"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack := antiDPIPackage{driver: antiDPIFile{driverName, []byte("new driver")}, library: antiDPIFile{libraryName, []byte("new library")}}
+	queued := map[string]string{}
+	u := driverUpdate{
+		active: func() bool { return false },
+		locked: func(err error) bool { return errors.Is(err, os.ErrPermission) },
+		replace: func(file antiDPIFile, dir string) (int64, error) {
+			if file.name == libraryName {
+				return 0, &os.PathError{Op: "open", Path: filepath.Join(dir, file.name), Err: os.ErrPermission}
+			}
+			return file.install(dir)
+		},
+		schedule: func(src, dst string) error {
+			queued[filepath.Base(src)] = filepath.Base(dst)
+			return nil
+		},
+	}
+	if _, err := u.install(dir, pack); err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 2 || queued[driverName+pendingSuffix] != driverName || queued[libraryName+pendingSuffix] != libraryName {
+		t.Fatalf("expected both driver and dll deferred, got %v", queued)
+	}
+	if got, err := os.ReadFile(sysPath); err != nil || string(got) != "old driver" {
+		t.Fatalf("mixed pair left on disk: sys=%q err=%v", string(got), err)
+	}
+}

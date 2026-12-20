@@ -269,6 +269,9 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 			"conf":                 mgr.inspectConf(cfg, ""),
 			"data_dir":             mgr.DataDir(),
 		}
+		if mgr.dpi != nil {
+			resp["antidpi"] = mgr.dpi.State()
+		}
 		addStatusProblem(resp, st.LastError)
 		addUpdateProblem(resp, update)
 		writeJSON(w, http.StatusOK, resp)

@@ -82,6 +82,9 @@ with zipfile.ZipFile(io.BytesIO(data)) as z:
     payload.extend(('\nACTIVE_DISCORD="' + ''.join('\\%03d' % b for b in raw) + '"\n').encode())
     files["neeo-flow.lua"] = bytes(payload)
     files["zapret-license.txt"] += b"\nhttps://github.com/Flowseal/zapret-discord-youtube/tree/2.0.0\n" + source("LICENSE.txt")
-with zipfile.ZipFile(assets/"antidpi.gz", "w") as out:
-    for name, payload in files.items():
-        out.writestr(name, gzip.compress(payload, mtime=0))
+tmp = assets / ".antidpi.gz.tmp"
+with zipfile.ZipFile(tmp, "w") as out:
+    for name in sorted(files):
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        out.writestr(info, gzip.compress(files[name], mtime=0))
+tmp.replace(assets / "antidpi.gz")

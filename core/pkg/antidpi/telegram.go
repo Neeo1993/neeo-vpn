@@ -7,6 +7,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+
+	"github.com/sagernet/sing/common"
+	N "github.com/sagernet/sing/common/network"
 )
 
 // Keep the operator-supplied list intact (including the nested /24).
@@ -90,14 +94,30 @@ func TelegramTCP(ctx context.Context, c net.Conn, observe TelegramObserver) net.
 
 type telegramConn struct {
 	net.Conn
-	once    sync.Once
-	observe TelegramObserver
+	once     sync.Once
+	observed atomic.Bool
+	observe  TelegramObserver
+}
+
+func (c *telegramConn) Upstream() any           { return c.Conn }
+func (c *telegramConn) ReaderReplaceable() bool { return c.observed.Load() || c.observe == nil }
+func (c *telegramConn) WriterReplaceable() bool { return true }
+func (c *telegramConn) CloseWrite() error {
+	if wc, ok := common.Cast[N.WriteCloser](c.Conn); ok {
+		return wc.CloseWrite()
+	}
+	return c.Conn.Close()
 }
 
 func (c *telegramConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 {
-		c.once.Do(func() { c.observe(TelegramReceived, nil) })
+		c.once.Do(func() {
+			c.observed.Store(true)
+			if c.observe != nil {
+				c.observe(TelegramReceived, nil)
+			}
+		})
 	}
 	return n, err
 }

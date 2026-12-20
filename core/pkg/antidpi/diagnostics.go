@@ -112,9 +112,9 @@ func (r *Report) measurements(targets []Service, results map[string]Result, vari
 				for k := range order {
 					order[k] = k
 				}
-				left := autoCandidates(s, order, results, now)
+				left := filterCandidates(s, order, catalog, results, now)
 				if len(left) != len(order) {
-					r.Retest = append(r.Retest, RetestPlan{Target: i + 1, Transport: transportName(quic), Deferred: len(order) - len(left), ShortQUIC: quietQUIC(s.ID, results, now)})
+					r.Retest = append(r.Retest, RetestPlan{Target: i + 1, Transport: transportName(quic), Deferred: len(order) - len(left), ShortQUIC: quietQUICFor(s.ID, results, now, catalog)})
 				}
 			}
 			scores := results[s.ID].Scores
@@ -207,9 +207,9 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 					mode = results[s.ID].Choice
 				}
 				if mode == "" {
-					mode = defaultStrategy(s.ID)
+					mode = c.initial(s.ID)
 				}
-				index := slices.Index(catalog(quic), mode)
+				index := slices.Index(c.catalog(quic), mode)
 				pinned := s.Strategy != ""
 				if !quic && index >= 0 {
 					base := Check{Target: i + 1, Transport: "tcp", Variant: index, Selected: true, Pinned: pinned}
@@ -223,7 +223,7 @@ func (c *Controller) CheckLocal(parent context.Context, report *Report) {
 						check.Thumbnail = true
 						assets = append(assets, task{YouTubeImages, check})
 					}
-					if testsHost(original, "www.youtube.com") && slices.ContainsFunc(original.Resources, func(v Resource) bool { return v.Host == "googlevideo.com" && v.Suffix }) {
+					if !c.mobile && testsHost(original, "www.youtube.com") && slices.ContainsFunc(original.Resources, func(v Resource) bool { return v.Host == "googlevideo.com" && v.Suffix }) {
 						check := base
 						check.Video = true
 						assets = append(assets, task{check: check})

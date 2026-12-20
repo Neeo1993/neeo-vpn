@@ -8,6 +8,7 @@ package antidpi
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -21,28 +22,43 @@ package antidpi
 static int stage_prefix(int sock, int rd, int wr, unsigned char *page,
                         const unsigned char *original) {
     struct iovec vec = {page, 11};
-    if (syscall(__NR_vmsplice, wr, &vec, 1, SPLICE_F_NONBLOCK) != 11) return -1;
+    if (syscall(__NR_vmsplice, wr, &vec, 1, SPLICE_F_NONBLOCK) != 11) {
+        int err = errno ? errno : EIO;
+        return -err;
+    }
     long sent = syscall(__NR_splice, rd, NULL, sock, NULL, 11, SPLICE_F_NONBLOCK);
+    if (sent < 0) {
+        int err = errno ? errno : EIO;
+        unsigned char drain[11];
+        (void)read(rd, drain, sizeof(drain));
+        return -err;
+    }
     // Restore while the private page is still referenced by TCP.
-    for (int i=0; i<11; i++) ((volatile unsigned char*)page)[i] = original[i];
+    for (int i = 0; i < 11; i++) ((volatile unsigned char*)page)[i] = original[i];
     return (int)sent;
 }
 
 // A vendor seccomp policy may signal SIGSYS instead of returning errno.
-// Only a disposable child attempts the first call. The parent verifies
-// the bytes received on a local corked TCP connection before enabling it.
-static int trial_prefix(int sock, int rd, int wr, unsigned char *page,
-                        const unsigned char *original) {
-    pid_t pid = fork();
-    if (pid < 0) return -1;
+// Use raw clone(SIGCHLD) to avoid libc/ART pthread_atfork deadlocks in a
+// multithreaded Android process, and allocate the MAP_PRIVATE page inside
+// the child so COW does not split the spliced page on restore.
+static int trial_prefix(int sock, int rd, int wr, size_t pagesz,
+                        const unsigned char *fake, const unsigned char *original) {
+    pid_t pid = (pid_t)syscall(__NR_clone, SIGCHLD, 0, NULL, NULL, 0);
+    if (pid < 0) return -(errno ? errno : EIO);
     if (pid == 0) {
         signal(SIGSYS, SIG_DFL);
-        _exit(stage_prefix(sock, rd, wr, page, original) == 11 ? 0 : 1);
+        void *page = mmap(NULL, pagesz, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED) _exit(1);
+        for (int i = 0; i < 11; i++) ((unsigned char*)page)[i] = fake[i];
+        int sent = stage_prefix(sock, rd, wr, (unsigned char*)page, original);
+        _exit(sent == 11 ? 0 : 1);
     }
     int status;
     pid_t done;
-    do {done = waitpid(pid, &status, 0);} while (done == -1 && errno == EINTR);
-    return done == pid && WIFEXITED(status) && WEXITSTATUS(status)==0 ? 11 : -1;
+    do { done = waitpid(pid, &status, 0); } while (done == -1 && errno == EINTR);
+    return done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 11 : -EOPNOTSUPP;
 }
 */
 import "C"
@@ -78,16 +94,27 @@ func attachSACK(c net.Conn) (func() bool, error) {
 		{Code: unix.BPF_ALU | unix.BPF_RSH | unix.BPF_K, K: 2},
 		{Code: unix.BPF_MISC | unix.BPF_TAX},
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_LEN},
-		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_X, Jf: 12},
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_X, Jf: 22},
 		{Code: load, K: 13},
-		{Code: eq, K: 0x10, Jf: 10},
+		{Code: eq, K: 0x10, Jf: 20},
 		{Code: load, K: 12},
-		{Code: ge, K: 8 << 4, Jf: 8},
+		{Code: ge, K: 8 << 4, Jf: 18},
+		// Require NOP,NOP padding before inspecting option kind at offset 22.
+		{Code: load, K: 20},
+		{Code: eq, K: 1, Jf: 16},
+		{Code: load, K: 21},
+		{Code: eq, K: 1, Jf: 14},
 		{Code: load, K: 22},
-		{Code: eq, K: 5, Jt: 5},
-		{Code: eq, K: 8, Jf: 5},
+		{Code: eq, K: 5, Jt: 11},
+		{Code: eq, K: 8, Jf: 11},
+		{Code: load, K: 23},
+		{Code: eq, K: 10, Jf: 9},
 		{Code: load, K: 12},
-		{Code: ge, K: 11 << 4, Jf: 3},
+		{Code: ge, K: 11 << 4, Jf: 7},
+		{Code: load, K: 32},
+		{Code: eq, K: 1, Jf: 5},
+		{Code: load, K: 33},
+		{Code: eq, K: 1, Jf: 3},
 		{Code: load, K: 34},
 		{Code: eq, K: 5, Jf: 1},
 		{Code: ret, K: 0},
@@ -126,28 +153,41 @@ func stagedWrite(c net.Conn, original []byte, trial bool) (int, error) {
 	}
 	defer unix.Close(pipe[0])
 	defer unix.Close(pipe[1])
-	page, err := unix.Mmap(-1, 0, unix.Getpagesize(), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
-	if err != nil {
-		return 0, err
-	}
-	defer unix.Munmap(page)
-	copy(page, []byte{22, 3, 1, 0, 100, 1, 0, 0, 96, 3, 3})
-	if bytes.Equal(page[:11], original) {
-		page[4]++
+	fake := [11]byte{22, 3, 1, 0, 100, 1, 0, 0, 96, 3, 3}
+	if bytes.Equal(fake[:], original) {
+		fake[4]++
 	}
 	n := 0
-	err = raw.Control(func(fd uintptr) {
-		if trial {
-			n = int(C.trial_prefix(C.int(fd), C.int(pipe[0]), C.int(pipe[1]), (*C.uchar)(&page[0]), (*C.uchar)(&original[0])))
-		} else {
-			n = int(C.stage_prefix(C.int(fd), C.int(pipe[0]), C.int(pipe[1]), (*C.uchar)(&page[0]), (*C.uchar)(&original[0])))
+	if trial {
+		err = raw.Control(func(fd uintptr) {
+			n = int(C.trial_prefix(C.int(fd), C.int(pipe[0]), C.int(pipe[1]), C.size_t(unix.Getpagesize()), (*C.uchar)(&fake[0]), (*C.uchar)(&original[0])))
+		})
+	} else {
+		page, mapErr := unix.Mmap(-1, 0, unix.Getpagesize(), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if mapErr != nil {
+			return 0, mapErr
 		}
-	})
+		defer unix.Munmap(page)
+		copy(page, fake[:])
+		err = raw.Write(func(fd uintptr) bool {
+			n = int(C.stage_prefix(C.int(fd), C.int(pipe[0]), C.int(pipe[1]), (*C.uchar)(&page[0]), (*C.uchar)(&original[0])))
+			return n != -int(unix.EAGAIN) && n != -int(unix.EWOULDBLOCK) && n != -int(unix.EINTR)
+		})
+	}
 	if err != nil {
 		return 0, err
 	}
-	if n <= 0 {
-		return 0, errors.ErrUnsupported
+	if n < 0 {
+		errno := unix.Errno(-n)
+		switch errno {
+		case unix.ENOSYS, unix.EPERM, unix.EOPNOTSUPP, unix.EINVAL:
+			return 0, errors.Join(errors.ErrUnsupported, errno)
+		default:
+			return 0, errno
+		}
+	}
+	if n == 0 {
+		return 0, io.ErrShortWrite
 	}
 	if n != len(original) {
 		return n, io.ErrShortWrite

@@ -155,13 +155,9 @@ func (p *androidPlatform) OpenInterface(options *tun.Options, platformOptions op
 		options.InterfaceMonitor.RegisterMyInterface(tunName)
 	}
 
-	dupFd, err := syscall.Dup(tunFd)
-	if err != nil {
-		return nil, fmt.Errorf("dup tun fd: %w", err)
-	}
-
+	// NeeoVpnService.openTun transfers ownership of a detached dup FD to Go.
 	options.Name = tunName
-	options.FileDescriptor = dupFd
+	options.FileDescriptor = tunFd
 
 	var myAddrs []netip.Addr
 	for _, pfx := range options.Inet4Address {
@@ -175,7 +171,12 @@ func (p *androidPlatform) OpenInterface(options *tun.Options, platformOptions op
 	p.myTunAddress = myAddrs
 	p.mu.Unlock()
 
-	return tun.New(*options)
+	t, err := tun.New(*options)
+	if err != nil {
+		_ = syscall.Close(tunFd)
+		return nil, err
+	}
+	return t, nil
 }
 
 func queryAndroidTunName(fd int) (string, error) {

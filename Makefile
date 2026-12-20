@@ -94,6 +94,7 @@ check-windows:
 		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C "$$tmp" build -mod=readonly -o /dev/null . ./uninstaller
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core vet -mod=readonly -tags "$(CORE_BUILD_TAGS)" ./...
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core build -mod=readonly -tags "$(CORE_BUILD_TAGS)" -o /dev/null ./cmd/neeo-service
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core build -mod=readonly -o /dev/null ./cmd/neeo-probe
 
 check-android: verify-gradle
 	cd android && ./gradlew --no-watch-fs testDebugUnitTest

@@ -3,11 +3,13 @@ package antidpi
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -53,21 +55,35 @@ type sourceClient struct {
 	confirmed func()
 }
 
+type closeTransportBody struct {
+	io.ReadCloser
+	once  sync.Once
+	close func()
+}
+
+func (b *closeTransportBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.close)
+	return err
+}
+
 func (s *sourceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	ep, ok := Source("", req.URL.String())
-	if !ok || s.endpoint.Addr != ep.Addr {
+	if !ok || !strings.EqualFold(s.endpoint.Addr, ep.Addr) {
 		return s.base.RoundTrip(req)
 	}
 	var resp *http.Response
 	var terminal error
 	attempt := func(mode string) error {
 		tr := s.base
+		cloned := false
 		if mode != "direct" {
 			tr = s.base.Clone()
 			tr.DisableKeepAlives = true
+			cloned = true
 			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn, e := s.base.DialContext(ctx, network, addr)
-				if e != nil || addr != ep.Addr {
+				if e != nil || !strings.EqualFold(addr, ep.Addr) {
 					return conn, e
 				}
 				return wrap(req.Context(), conn, mode), nil
@@ -81,6 +97,13 @@ func (s *sourceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		var e error
 		resp, e = tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		if cloned {
+			if e != nil || resp == nil || resp.Body == nil {
+				tr.CloseIdleConnections()
+			} else {
+				resp.Body = &closeTransportBody{ReadCloser: resp.Body, close: tr.CloseIdleConnections}
+			}
+		}
 		if e != nil && failed.Load() && !acquired.Load() && req.Context().Err() == nil {
 			return e
 		}

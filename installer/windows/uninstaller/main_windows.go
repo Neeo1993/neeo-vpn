@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,9 +23,10 @@ import (
 
 	"github.com/jchv/go-webview2"
 	"github.com/neeo-vpn/neeo-vpn/installer/windows/winutil"
+	"golang.org/x/sys/windows"
 )
 
-const appVersion = "0.8.0"
+const appVersion = "0.9.0"
 
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte
@@ -62,8 +64,9 @@ const (
 
 func main() {
 	runtime.LockOSThread()
-	_, _, _ = procCoInitializeEx.Call(0, 0x2)
-	defer procCoUninitialize.Call()
+	if hr, _, _ := procCoInitializeEx.Call(0, 0x2); hr == 0 || hr == 1 {
+		defer procCoUninitialize.Call()
+	}
 
 	silent, removeDataArg := parseArgs()
 	exePath, err := os.Executable()
@@ -133,10 +136,18 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		_, _ = w.Write([]byte(uninstallerHTML))
 	})
 	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != expectedHost {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(embeddedLogoMarkPNG)
 	})
 	mux.HandleFunc("/api/info", guard(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
@@ -147,12 +158,11 @@ func main() {
 	}))
 	mux.HandleFunc("/api/uninstall", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
 		stateMu.Lock()
+		defer stateMu.Unlock()
 		if uninstallDone {
-			stateMu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "удаление уже выполнено"})
 			return
 		}
-		stateMu.Unlock()
 
 		var req struct {
 			RemoveData bool `json:"remove_data"`
@@ -165,9 +175,7 @@ func main() {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		stateMu.Lock()
 		uninstallDone = true
-		stateMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 	mux.HandleFunc("/api/close", guard(http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
@@ -177,8 +185,14 @@ func main() {
 		}
 	}))
 
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+	}
 	go func() {
-		_ = http.Serve(ln, mux)
+		_ = srv.Serve(ln)
 	}()
 
 	enUI := isEnglishWindowsUI()
@@ -251,12 +265,42 @@ func runFallbackDialog(installDir, exePath string) {
 	showMessageBox(0, title, doneMsg, mbOK|mbIconInformation)
 }
 
+func removeWithRetry(path string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	return err
+}
+
 func performUninstall(installDir, selfExe string, removeData bool) error {
-	// 1. Stop and uninstall NeeoVPNService + terminate UI in installDir via pure Win32 APIs (zero sc/taskkill/schtasks)
+	lock, err := windows.CreateMutex(nil, false, mustUTF16Ptr(`Global\NeeoVPNInstall`))
+	if err != nil {
+		if lock != 0 {
+			_ = windows.CloseHandle(lock)
+		}
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return errors.New("уже выполняется установка или обновление Neeo VPN")
+		}
+		return fmt.Errorf("блокировка удаления Neeo: %w", err)
+	}
+	defer windows.CloseHandle(lock)
+
+	// 1. Stop and uninstall NeeoVPNService + terminate UI/AntiDPI helpers in installDir via pure Win32 APIs (zero sc/taskkill/schtasks)
 	if err := winutil.UninstallService(); err != nil {
 		return fmt.Errorf("удаление службы: %w", err)
 	}
 	winutil.TerminateProcessesByPath(filepath.Join(installDir, "neeo-vpn.exe"))
+	winutil.TerminateProcessesByPath(filepath.Join(installDir, "winws2.exe"))
+	for i := 0; i < 58; i++ {
+		winutil.TerminateProcessesByPath(filepath.Join(installDir, fmt.Sprintf("neeo-probe-%d.exe", i)))
+	}
 	time.Sleep(400 * time.Millisecond)
 
 	// 2. Remove HKCU\...\Run autostart and Apps & Features registry entries via Win32 Registry API
@@ -298,7 +342,7 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 	}
 	for _, f := range appFiles {
 		p := filepath.Join(installDir, f)
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		if err := removeWithRetry(p); err != nil {
 			if (f == "WinDivert64.sys" || f == "WinDivert.dll") && winutil.WinDivertLocked(err) {
 				// The kernel may still be unloading the driver. Do not remove a shared service.
 				if err = winutil.ScheduleDeleteOnReboot(p); err == nil {
@@ -306,6 +350,13 @@ func performUninstall(installDir, selfExe string, removeData bool) error {
 				}
 			}
 			return fmt.Errorf("не удалось удалить %s: %w", f, err)
+		}
+	}
+	if entries, err := os.ReadDir(installDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), ".neeo-install-") {
+				_ = os.RemoveAll(filepath.Join(installDir, e.Name()))
+			}
 		}
 	}
 

@@ -68,6 +68,53 @@ static void clear_exception(JNIEnv* env) {
     }
 }
 
+/* Convert standard UTF-8 (including 4-byte supplementary codepoints such as
+ * emoji flags in VPN node names) into UTF-16 for JNI NewString, avoiding
+ * Modified UTF-8 / CheckJNI crashes on NewStringUTF. */
+static jstring utf8_to_jstring(JNIEnv* env, const char* s) {
+    if (s == NULL) s = "";
+    const unsigned char* p = (const unsigned char*)s;
+    size_t cap = strlen(s);
+    jchar* buf = (jchar*)malloc((cap + 1) * sizeof(jchar));
+    if (buf == NULL) {
+        return (*env)->NewString(env, NULL, 0);
+    }
+    jsize len = 0;
+    while (*p != 0) {
+        unsigned int cp;
+        unsigned char c = *p;
+        if (c < 0x80) {
+            cp = c;
+            p += 1;
+        } else if ((c & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
+            cp = ((unsigned int)(c & 0x1F) << 6) | (unsigned int)(p[1] & 0x3F);
+            if (cp < 0x80) cp = 0xFFFD;
+            p += 2;
+        } else if ((c & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            cp = ((unsigned int)(c & 0x0F) << 12) | ((unsigned int)(p[1] & 0x3F) << 6) | (unsigned int)(p[2] & 0x3F);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+            p += 3;
+        } else if ((c & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+            cp = ((unsigned int)(c & 0x07) << 18) | ((unsigned int)(p[1] & 0x3F) << 12) | ((unsigned int)(p[2] & 0x3F) << 6) | (unsigned int)(p[3] & 0x3F);
+            if (cp < 0x10000 || cp > 0x10FFFF) cp = 0xFFFD;
+            p += 4;
+        } else {
+            cp = 0xFFFD;
+            p += 1;
+        }
+        if (cp <= 0xFFFF) {
+            buf[len++] = (jchar)cp;
+        } else {
+            cp -= 0x10000;
+            buf[len++] = (jchar)(0xD800 + (cp >> 10));
+            buf[len++] = (jchar)(0xDC00 + (cp & 0x3FF));
+        }
+    }
+    jstring jstr = (*env)->NewString(env, buf, len);
+    free(buf);
+    return jstr;
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass cls, jstring dataDir, jobject callback) {
     (void)cls;
@@ -105,7 +152,7 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass
     char* cdir = jstring_to_cstr(env, dataDir);
     char* res = goStartCore(cdir ? cdir : "");
     if (cdir) free(cdir);
-    jstring jres = (*env)->NewStringUTF(env, res ? res : "");
+    jstring jres = utf8_to_jstring(env, res ? res : "");
     if (res) free(res);
     return jres;
 }
@@ -114,7 +161,7 @@ JNIEXPORT jstring JNICALL
 Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartVpn(JNIEnv* env, jclass cls) {
     (void)cls;
     char* res = goStartVpn();
-    jstring jres = (*env)->NewStringUTF(env, res ? res : "");
+    jstring jres = utf8_to_jstring(env, res ? res : "");
     if (res) free(res);
     return jres;
 }
@@ -123,7 +170,7 @@ JNIEXPORT jstring JNICALL
 Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStopVpn(JNIEnv* env, jclass cls) {
     (void)cls;
     char* res = goStopVpn();
-    jstring jres = (*env)->NewStringUTF(env, res ? res : "");
+    jstring jres = utf8_to_jstring(env, res ? res : "");
     if (res) free(res);
     return jres;
 }
@@ -174,9 +221,12 @@ int android_open_tun(const char* tun_json) {
         detach_env(attached);
         return -1;
     }
-    jstring jjson = (*env)->NewStringUTF(env, tun_json ? tun_json : "{}");
-    jint fd = (*env)->CallIntMethod(env, g_callback, m_openTun, jjson);
-    (*env)->DeleteLocalRef(env, jjson);
+    jstring jjson = utf8_to_jstring(env, tun_json ? tun_json : "{}");
+    jint fd = -1;
+    if (jjson != NULL && !(*env)->ExceptionCheck(env)) {
+        fd = (*env)->CallIntMethod(env, g_callback, m_openTun, jjson);
+    }
+    if (jjson != NULL) (*env)->DeleteLocalRef(env, jjson);
     clear_exception(env);
     detach_env(attached);
     return (int)fd;
@@ -244,11 +294,14 @@ char* android_find_connection_owner(int proto, const char* src_ip, int src_port,
         detach_env(attached);
         return NULL;
     }
-    jstring jsrc = (*env)->NewStringUTF(env, src_ip ? src_ip : "");
-    jstring jdst = (*env)->NewStringUTF(env, dst_ip ? dst_ip : "");
-    jstring jres = (jstring)(*env)->CallObjectMethod(env, g_callback, m_findConnectionOwner, (jint)proto, jsrc, (jint)src_port, jdst, (jint)dst_port);
-    (*env)->DeleteLocalRef(env, jsrc);
-    (*env)->DeleteLocalRef(env, jdst);
+    jstring jsrc = utf8_to_jstring(env, src_ip ? src_ip : "");
+    jstring jdst = utf8_to_jstring(env, dst_ip ? dst_ip : "");
+    jstring jres = NULL;
+    if (jsrc != NULL && jdst != NULL && !(*env)->ExceptionCheck(env)) {
+        jres = (jstring)(*env)->CallObjectMethod(env, g_callback, m_findConnectionOwner, (jint)proto, jsrc, (jint)src_port, jdst, (jint)dst_port);
+    }
+    if (jsrc != NULL) (*env)->DeleteLocalRef(env, jsrc);
+    if (jdst != NULL) (*env)->DeleteLocalRef(env, jdst);
     clear_exception(env);
     char* out = jstring_to_cstr(env, jres);
     if (jres) (*env)->DeleteLocalRef(env, jres);
@@ -280,13 +333,15 @@ void android_on_status_changed(const char* state, const char* node, const char* 
     int attached = 0;
     JNIEnv* env = attach_env(&attached);
     if (env && g_callback && m_onStatusChanged) {
-        jstring jst = (*env)->NewStringUTF(env, state ? state : "");
-        jstring jnd = (*env)->NewStringUTF(env, node ? node : "");
-        jstring jmd = (*env)->NewStringUTF(env, mode ? mode : "");
-        (*env)->CallVoidMethod(env, g_callback, m_onStatusChanged, jst, jnd, jmd);
-        (*env)->DeleteLocalRef(env, jst);
-        (*env)->DeleteLocalRef(env, jnd);
-        (*env)->DeleteLocalRef(env, jmd);
+        jstring jst = utf8_to_jstring(env, state ? state : "");
+        jstring jnd = utf8_to_jstring(env, node ? node : "");
+        jstring jmd = utf8_to_jstring(env, mode ? mode : "");
+        if (jst != NULL && jnd != NULL && jmd != NULL && !(*env)->ExceptionCheck(env)) {
+            (*env)->CallVoidMethod(env, g_callback, m_onStatusChanged, jst, jnd, jmd);
+        }
+        if (jst != NULL) (*env)->DeleteLocalRef(env, jst);
+        if (jnd != NULL) (*env)->DeleteLocalRef(env, jnd);
+        if (jmd != NULL) (*env)->DeleteLocalRef(env, jmd);
         clear_exception(env);
     }
     detach_env(attached);
@@ -296,9 +351,11 @@ void android_open_external_url(const char* url) {
     int attached = 0;
     JNIEnv* env = attach_env(&attached);
     if (env && g_callback && m_openExternalUrl) {
-        jstring jurl = (*env)->NewStringUTF(env, url ? url : "");
-        (*env)->CallVoidMethod(env, g_callback, m_openExternalUrl, jurl);
-        (*env)->DeleteLocalRef(env, jurl);
+        jstring jurl = utf8_to_jstring(env, url ? url : "");
+        if (jurl != NULL && !(*env)->ExceptionCheck(env)) {
+            (*env)->CallVoidMethod(env, g_callback, m_openExternalUrl, jurl);
+        }
+        if (jurl != NULL) (*env)->DeleteLocalRef(env, jurl);
         clear_exception(env);
     }
     detach_env(attached);
@@ -349,9 +406,12 @@ char* android_install_apk(const char* apk_path) {
         detach_env(attached);
         return NULL;
     }
-    jstring jpath = (*env)->NewStringUTF(env, apk_path ? apk_path : "");
-    jstring jres = (jstring)(*env)->CallObjectMethod(env, g_callback, m_installApk, jpath);
-    (*env)->DeleteLocalRef(env, jpath);
+    jstring jpath = utf8_to_jstring(env, apk_path ? apk_path : "");
+    jstring jres = NULL;
+    if (jpath != NULL && !(*env)->ExceptionCheck(env)) {
+        jres = (jstring)(*env)->CallObjectMethod(env, g_callback, m_installApk, jpath);
+    }
+    if (jpath != NULL) (*env)->DeleteLocalRef(env, jpath);
     clear_exception(env);
     char* out = jstring_to_cstr(env, jres);
     if (jres) (*env)->DeleteLocalRef(env, jres);

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -122,10 +123,13 @@ func videoProbe(ctx context.Context, send func(*http.Request) (*http.Response, s
 	if _, err := io.ReadFull(media.Body, buf); err != nil {
 		if ctx.Err() != nil {
 			p.Failure = antidpi.FailureCategory(ctx.Err())
+		} else if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			p.Failure = antidpi.FailureCategory(err)
 		}
 		return p
 	}
 	mime, _, _ := strings.Cut(strings.ToLower(media.Header.Get("Content-Type")), ";")
+	mime = strings.TrimSpace(mime)
 	if (mime == "video/mp4" && string(buf[4:8]) == "ftyp") || (mime == "video/webm" && bytes.HasPrefix(buf, []byte{0x1a, 0x45, 0xdf, 0xa3})) {
 		p.OK = true
 		p.Failure = ""

@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -36,6 +39,47 @@ func scheduleReplacement(src, dst string) error {
 		return err
 	}
 	return windows.MoveFileEx(from, to, windows.MOVEFILE_DELAY_UNTIL_REBOOT|windows.MOVEFILE_REPLACE_EXISTING)
+}
+
+// Prune stale delete-on-reboot entries for dir (e.g. from a prior uninstall before
+// reinstalling without rebooting) so smss.exe does not delete freshly installed files.
+func clearPendingDeletes(dir string) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	vals, _, err := k.GetStringsValue("PendingFileRenameOperations")
+	if err != nil || len(vals) < 2 {
+		return
+	}
+	cleanDir := strings.ToLower(filepath.Clean(dir))
+	prefix := cleanDir + `\`
+	var kept []string
+	changed := false
+	for i := 0; i+1 < len(vals); i += 2 {
+		src, dst := vals[i], vals[i+1]
+		if dst == "" {
+			norm := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(src, `!\??\`), `\??\`))
+			norm = filepath.Clean(norm)
+			if norm == cleanDir || strings.HasPrefix(norm, prefix) {
+				changed = true
+				continue
+			}
+		}
+		kept = append(kept, src, dst)
+	}
+	if len(vals)%2 == 1 {
+		kept = append(kept, vals[len(vals)-1])
+	}
+	if !changed {
+		return
+	}
+	if len(kept) == 0 {
+		_ = k.DeleteValue("PendingFileRenameOperations")
+	} else {
+		_ = k.SetStringsValue("PendingFileRenameOperations", kept)
+	}
 }
 
 func restartNotice(dir string) string {

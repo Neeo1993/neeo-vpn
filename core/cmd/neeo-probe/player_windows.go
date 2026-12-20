@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -11,16 +12,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	webview2 "github.com/jchv/go-webview2"
+	"golang.org/x/sys/windows"
 )
 
 // The service must not launch GUI processes. Only the interactive script
 // invokes this child, using a fresh WebView2 profile for this one clip.
 func runPlayer() string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	dir := os.Getenv("WEBVIEW2_USER_DATA_FOLDER")
 	if dir == "" || !strings.HasPrefix(filepath.Base(dir), "neeo-playback-") {
 		return "unavailable"
@@ -44,18 +52,33 @@ func runPlayer() string {
 	}
 	defer w.Destroy()
 	closed := make(chan struct{})
-	defer close(closed)
+	var exited atomic.Bool
+	var outcomeMu sync.Mutex
 	outcome := "closed"
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		select {
 		case <-closed:
 			return
 		case v := <-result:
-			w.Dispatch(func() { outcome = v; w.Terminate() })
+			if exited.Load() {
+				return
+			}
+			outcomeMu.Lock()
+			outcome = v
+			outcomeMu.Unlock()
+			w.Dispatch(func() { w.Terminate() })
 		}
 	}()
 	w.Navigate("http://" + host + path)
 	w.Run()
+	exited.Store(true)
+	close(closed)
+	wg.Wait()
+	outcomeMu.Lock()
+	defer outcomeMu.Unlock()
 	return outcome
 }
 
@@ -105,15 +128,42 @@ func playbackCheck(exe string) string {
 		fmt.Println("Could not completely remove the temporary player profile.")
 	}()
 	fmt.Println("YouTube direct sample unavailable. Checking muted playback in a temporary window.")
+	job, _ := windows.CreateJobObject(nil, nil)
+	if job != 0 {
+		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+		if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+			_ = windows.CloseHandle(job)
+			job = 0
+		}
+	}
+	closeJob := sync.OnceFunc(func() {
+		if job != 0 {
+			_ = windows.CloseHandle(job)
+		}
+	})
+	defer closeJob()
 	cmd := exec.CommandContext(ctx, exe, "--youtube-player")
 	cmd.Env = append(os.Environ(), "WEBVIEW2_USER_DATA_FOLDER="+dir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.WaitDelay = time.Second
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return "unavailable"
+	}
+	if job != 0 {
+		if h, hErr := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); hErr == nil {
+			_ = windows.AssignProcessToJobObject(job, h)
+			_ = windows.CloseHandle(h)
+		}
+	}
 	output := make(chan string, 1)
 	go func() {
-		data, err := cmd.Output()
+		err := cmd.Wait()
+		closeJob()
 		if err == nil {
-			switch v := strings.TrimSpace(string(data)); v {
+			switch v := strings.TrimSpace(stdout.String()); v {
 			case "playing", "restricted", "blocked", "player_error", "closed":
 				output <- v
 				return
@@ -126,6 +176,7 @@ func playbackCheck(exe string) string {
 	for {
 		select {
 		case <-ctx.Done():
+			closeJob()
 			<-output
 			return "timeout"
 		case result := <-output:
@@ -139,6 +190,7 @@ func playbackCheck(exe string) string {
 		case <-ticker.C:
 			if !localSession(ctx).Equal(since) {
 				cancel()
+				closeJob()
 				<-output
 				return "interrupted"
 			}

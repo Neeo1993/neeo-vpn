@@ -224,3 +224,58 @@ func TestMobileTLSSplits(t *testing.T) {
 		}
 	}
 }
+
+type halfCloseConn struct {
+	mobileWrites
+	writeClosed bool
+}
+
+func (c *halfCloseConn) CloseWrite() error {
+	c.writeClosed = true
+	return nil
+}
+
+func TestSplitAndTelegramCloseWrite(t *testing.T) {
+	c1 := &halfCloseConn{}
+	s := MobileSplit(t.Context(), c1, "mobile-tls-general")
+	wc, ok := s.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("splitConn must implement CloseWrite")
+	}
+	if err := wc.CloseWrite(); err != nil || !c1.writeClosed {
+		t.Fatalf("splitConn CloseWrite failed: %v %v", err, c1.writeClosed)
+	}
+
+	c2 := &halfCloseConn{}
+	tg := TelegramTCP(t.Context(), c2, nil)
+	wc2, ok := tg.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("telegramConn must implement CloseWrite")
+	}
+	if err := wc2.CloseWrite(); err != nil || !c2.writeClosed {
+		t.Fatalf("telegramConn CloseWrite failed: %v %v", err, c2.writeClosed)
+	}
+}
+
+func TestMobilePacketsSkipsNonMatchingFirstPacket(t *testing.T) {
+	c := &capturedPackets{}
+	target := net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	other := net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 50001}
+	calls := 0
+	pc := MobilePackets(c, target, "direct", func() string { calls++; return "discord" })
+	// First packet goes to another peer; second is non-signaling; third is Discord discovery.
+	if _, err := pc.WriteTo([]byte{1, 2, 3}, &other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.WriteTo([]byte{0x80, 0x78, 0, 1}, &target); err != nil {
+		t.Fatal(err)
+	}
+	discovery := make([]byte, 74)
+	copy(discovery, []byte{0, 1, 0, 70, 0, 0, 0, 1})
+	if _, err := pc.WriteTo(discovery, &target); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(c.packets) != 3+6 {
+		t.Fatalf("expected discord voice prefix after non-matching packets: calls=%d packets=%d", calls, len(c.packets))
+	}
+}

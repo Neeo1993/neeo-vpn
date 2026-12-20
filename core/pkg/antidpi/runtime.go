@@ -54,7 +54,16 @@ func (n native) checkDriverUpdate(hashes map[string]string, boot time.Time, reco
 		if info, e := os.Lstat(dst); !os.IsNotExist(e) && (e != nil || !info.Mode().IsRegular()) {
 			return "repair"
 		}
-		if os.Rename(src, dst) != nil || !n.verify(name, hashes[name]) {
+		if err := os.Rename(src, dst); err != nil {
+			// A forward NTP clock jump can make the pending file appear older than
+			// the computed boot time while the old driver is still locked in memory.
+			if driverFileLocked(err) {
+				status = "reboot"
+				continue
+			}
+			return "repair"
+		}
+		if !n.verify(name, hashes[name]) {
 			return "repair"
 		}
 	}

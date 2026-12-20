@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
@@ -53,7 +54,7 @@ func TestVideoProbe(t *testing.T) {
 		body   []byte
 		reason string
 	}{
-		{"mp4", playerPage(link), 206, "video/mp4", good, ""},
+		{"mp4", playerPage(link), 206, "video/mp4 ; codecs=\"avc1\"", good, ""},
 		{"webm", playerPage(link), 200, "video/webm", webm, ""},
 		{"wrong type", playerPage(link), 200, "text/html", good, "video_content"},
 		{"invalid container", playerPage(link), 200, "video/mp4", webm, "video_content"},
@@ -93,6 +94,28 @@ func TestVideoProbe(t *testing.T) {
 		})
 	}
 }
+func TestVideoProbeMidStreamReset(t *testing.T) {
+	link := "https://cdn.googlevideo.com/videoplayback?example=1"
+	calls := 0
+	p := videoProbe(t.Context(), func(r *http.Request) (*http.Response, string) {
+		calls++
+		if calls == 1 {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(playerPage(link)))}, ""
+		}
+		header := make(http.Header)
+		header.Set("Content-Type", "video/mp4")
+		header.Set("Content-Range", "bytes 0-65535/999999")
+		return &http.Response{StatusCode: 206, Header: header, Body: io.NopCloser(errReader{syscall.ECONNRESET})}, ""
+	})
+	if p.OK || p.Failure != "reset" {
+		t.Fatalf("got %+v, want reset failure", p)
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
 func TestThumbnailValidation(t *testing.T) {
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 120, 90)), nil); err != nil {

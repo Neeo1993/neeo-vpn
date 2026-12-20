@@ -1,6 +1,7 @@
 """Build test APKs or produce a verified, locally signed GitHub release. Never uploads."""
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -53,6 +54,15 @@ def verify_antidpi(archive, probe):
         require(gzip.decompress(z.read("neeo-probe-0.exe")) == probe.read_bytes(),
                 "Неверная утилита проверки AntiDPI")
         require(gzip.decompress(z.read("zapret-license.txt")).strip(), "Нет лицензии AntiDPI")
+    # Ensure Windows installer, uninstaller, and core Strategies() agree on probeCount.
+    flow_rows = json.loads((ROOT / "core/pkg/antidpi/flowseal.json").read_text())
+    expected_probes = 1 + 12 + sum(1 for row in flow_rows if row.get("group") != "QUIC")
+    assets_src = (ROOT / "installer/windows/assets.go").read_text()
+    uninst_src = (ROOT / "installer/windows/uninstaller/main_windows.go").read_text()
+    m_assets = re.search(r'\bprobeCount\s*=\s*(\d+)', assets_src)
+    m_uninst = re.findall(r'for\s+i\s*:=\s*0;\s*i\s*<\s*(\d+);\s*i\+\+', uninst_src)
+    require(m_assets and int(m_assets[1]) == expected_probes and m_uninst and all(int(x) == expected_probes for x in m_uninst),
+            f"Несовпадение probeCount ({expected_probes}) между ядром, установщиком и деинсталлятором")
 
 
 def verify_gradle():

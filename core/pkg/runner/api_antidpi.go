@@ -116,8 +116,18 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || req.Action == "" {
-			writeJSON(w, 400, map[string]string{"error": "invalid"})
+		err := dec.Decode(&req)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request too large"})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid"})
+			return
+		}
+		if dec.Decode(&struct{}{}) != io.EOF || req.Action == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid"})
 			return
 		}
 	} else if r.Method != http.MethodGet {
@@ -172,7 +182,11 @@ func (m *Manager) serveAntiDPI(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("invalid")
 	}
 	if err != nil {
-		writeJSON(w, 409, map[string]string{"error": err.Error()})
+		status := http.StatusConflict
+		if err.Error() == "invalid" {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, struct {
@@ -205,24 +219,20 @@ func (m *Manager) watchAssist() {
 		}
 		m.opMu.Lock()
 		st := m.applied()
-		if m.assistWake != nil {
-			if st.State != engine.StateConnected {
-				tick = nil
-				queue = nil
-				active = ""
-				m.opMu.Unlock()
-				continue
-			}
-			tick = time.After(5 * time.Second)
-		}
 		d := m.dpi.Snapshot()
 		if st.State != engine.StateConnected || !d.Config.Auto || !d.Config.Assist || m.pending != nil {
+			if m.assistWake != nil {
+				tick = nil
+			}
 			queue = nil
 			active = ""
 			m.opMu.Unlock()
 			continue
 		}
 		if d.Testing != "" {
+			if m.assistWake != nil {
+				tick = time.After(5 * time.Second)
+			}
 			m.opMu.Unlock()
 			continue
 		}
@@ -235,6 +245,7 @@ func (m *Manager) watchAssist() {
 			generation = d.Generation
 			active = key
 		}
+		started := false
 		for len(queue) > 0 {
 			item := queue[0]
 			queue = queue[1:]
@@ -243,10 +254,18 @@ func (m *Manager) watchAssist() {
 				for _, current := range m.assistItems() {
 					if current.endpoint == item.endpoint {
 						_ = m.dpi.TestTLS(item.endpoint, false)
+						started = true
 						break
 					}
 				}
 				break
+			}
+		}
+		if m.assistWake != nil {
+			if started || len(queue) > 0 {
+				tick = time.After(5 * time.Second)
+			} else {
+				tick = time.After(max(5*time.Second, time.Until(next)))
 			}
 		}
 		m.opMu.Unlock()

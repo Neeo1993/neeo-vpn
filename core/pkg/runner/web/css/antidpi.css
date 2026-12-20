@@ -41,12 +41,12 @@
 #dpiEditError, #dpiRemove, .dpi-error { color:var(--err-ink); }
 .dpi-host { margin:0 0 12px; font-size:13px; }
 .dpi-host input[type=text] { flex:1 1 176px; min-width:0; }
-.dpi-host label[hidden], #checkDpiLog[hidden] { display:none; }
+.dpi-host label[hidden], #checkDpiLog[hidden], #dpiLogRow[hidden], #exportDpiLogsBtn[hidden] { display:none !important; }
 #view-logs .page-head .row { flex-wrap:wrap; gap:8px; }
 .dpi-host label { display:flex; gap:4px; align-items:center; }
 @media(max-width:820px) {
   [data-android] .nav, .nav:has(#dpiNav:not([hidden])) { grid-template-columns:repeat(5,minmax(0,1fr)); }
-  [data-android] .nav-item { min-width:0; font-size:clamp(10px,2.9vw,12px); }
+  [data-android] .nav-item, .nav:has(#dpiNav:not([hidden])) .nav-item { min-width:0; font-size:clamp(10px,2.9vw,12px); }
   [data-android] #dpiModes .dpi-tabs { width:100%; }
   [data-android] #dpiModes button { min-height:44px; flex:1; }
   [data-android] #view-strategies button { min-height:44px; }
@@ -68,7 +68,6 @@ button.dpi-row, .dpi-current { cursor:pointer; font:inherit; text-align:left; co
 button.dpi-row { border:0; border-top:1px solid var(--border); }
 button.dpi-row:hover { background:var(--hover); }
 button.dpi-row:focus-visible { outline-offset:-3px; }
-.dpi-service { grid-template-columns: minmax(140px,1fr) minmax(160px,1.4fr) minmax(100px,.7fr) 16px; }
 .dpi-columns { padding-block:12px; background:var(--table-head); }
 .dpi-identity, .dpi-tag { display:inline-flex; align-items:center; gap:12px; }
 .dpi-icon { display:grid; place-items:center; flex:0 0 36px; width:36px; height:36px; color:var(--accent-ink); background:var(--accent-soft); border-radius:12px; }
@@ -118,9 +117,6 @@ button.dpi-row:focus-visible { outline-offset:-3px; }
   .dpi-current b { font-size:16px; }
 }
 @media(max-width:620px) {
-  #dpiList .dpi-columns { display:none; }
-  .dpi-service { grid-template-columns:1fr auto 16px; }
-  .dpi-service > :nth-child(2) { grid-row:2; grid-column:1 / -1; }
   .dpi-variant { grid-template-columns:1fr auto; }
   .dpi-variant .dpi-link { grid-column:1 / -1; }
   #dpiTabs { width:100%; }

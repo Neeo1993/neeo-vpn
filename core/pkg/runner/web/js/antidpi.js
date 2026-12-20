@@ -1,5 +1,10 @@
-let dpiData = null, dpiPage = 0, dpiRequest = 0, dpiDraft = null, dpiSaving = false;
+let dpiData = null, dpiPage = 0, dpiRequest = 0, dpiDraft = null, dpiSaving = false, dpiLoading = false;
 function dpiEl(id) { return document.getElementById(id); }
+function dpiSyncBusy() {
+  if (appState?.status && appState?.config && typeof updateStatusUI === 'function') {
+    updateStatusUI(appState.status, appState.config, appState.nodes);
+  }
+}
 function dpiLabel(v) {
   if (!v) return t('dpi.choose');
   return ['direct','record','packet','combined'].includes(v) ? t('dpi.' + v) : v.replace(':pos=', ' · ');
@@ -9,18 +14,22 @@ function dpiError(code) {
 }
 function dpiHome(local, on, button, label) {
   dpiEl('dpiNav').hidden = dpiEl('dpiModes').hidden = false;
+  const logBtn = dpiEl('exportDpiLogsBtn'), logRow = dpiEl('dpiLogRow'), chkBtn = dpiEl('checkDpiLog');
+  if (logBtn) logBtn.hidden = false;
+  if (logRow) logRow.hidden = false;
+  if (chkBtn) chkBtn.hidden = !!appState?.antidpi?.mobile;
   dpiEl('view-home').classList.toggle('dpi-local', local);
   dpiEl('dpiSummary').hidden = !local;
   dpiEl('dpiVPN').setAttribute('aria-pressed', String(!local));
   dpiEl('dpiLocal').setAttribute('aria-pressed', String(local));
-  const locked = busyConnecting || on || dpiSaving;
+  const locked = busyConnecting || on || dpiSaving || dpiLoading;
   dpiEl('dpiVPN').disabled = dpiEl('dpiLocal').disabled = locked;
   const error = appState.antidpi.driver_update || appState.antidpi.error;
   dpiEl('dpiModeHint').textContent = error ? dpiError(error) : locked ? t('dpi.busy') : '';
   if (!local) return;
   document.querySelector('.connection-card').classList.remove('first-use');
   button.hidden = false;
-  button.disabled = busyConnecting || dpiSaving || !!appState.antidpi.driver_update;
+  button.disabled = busyConnecting || dpiSaving || dpiLoading || !!appState.antidpi.driver_update;
   if (!busyConnecting) label.textContent = on ? t('dpi.disable') : t('dpi.enable');
   dpiEl('heroNode').textContent = dpiEl('sideNode').textContent = 'AntiDPI';
   dpiEl('sideStatus').title = 'AntiDPI';
@@ -33,6 +42,7 @@ function dpiSync(next) {
   if (!dpiData || (d.telegram_version !== dpiData.telegram_version && dpiEl('view-strategies').classList.contains('active')) ||
       d.running !== dpiData.running || d.published !== dpiData.published || d.revision !== dpiData.revision || next.config || next.nodes ||
       d.quick !== dpiData.quick || d.background !== dpiData.background ||
+      d.error !== dpiData.error || d.driver_update !== dpiData.driver_update ||
       (d.testing !== dpiData.testing || (!d.testing && d.version !== dpiData.version))) dpiFetch();
   else dpiProgress(d);
 }
@@ -46,9 +56,10 @@ async function dpiFetch() {
   } catch (e) { if (seq === dpiRequest) toast(dpiError(e.message)); }
 }
 async function dpiPost(body) {
-  if (dpiSaving) return false;
+  if (dpiSaving || dpiLoading) { dpiRender(); return false; }
   ++dpiRequest;
   dpiSaving = true;
+  dpiSyncBusy();
   const toolbar = dpiEl('dpiToolbar');
   toolbar.setAttribute('aria-busy','true');
   try {
@@ -56,13 +67,25 @@ async function dpiPost(body) {
     dpiRender();
     return true;
   } catch (e) {
-    if (dpiEl('dpiEditor').open) dpiEl('dpiEditError').textContent = dpiError(e.message);
-    else toast(dpiData?.mobile && body.action === 'start-test' && !I18N[currentLang]['dpi.' + e.message] ? t('dpi.mobileStart') : dpiError(e.message));
+    if (dpiEl('dpiEditor').open) {
+      dpiEl('dpiEditError').textContent = dpiError(e.message);
+      if (e.message === 'stale' && dpiDraft) {
+        try {
+          const fresh = await api('/api/antidpi');
+          dpiData = fresh;
+          const idx = dpiDraft.i >= 0 ? fresh.config.services.findIndex(s => s.id === dpiDraft.config.services[dpiDraft.i]?.id) : -1;
+          if (dpiDraft.i < 0 || idx >= 0) {
+            dpiDraft = { ...dpiDraft, i: idx, revision: fresh.revision, config: fresh.config };
+          }
+        } catch (_) {}
+      }
+    } else toast(dpiData?.mobile && body.action === 'start-test' && !I18N[currentLang]['dpi.' + e.message] ? t('dpi.mobileStart') : dpiError(e.message));
     dpiRender();
     return false;
   } finally {
     dpiSaving = false;
     toolbar.removeAttribute('aria-busy');
+    dpiSyncBusy();
     await loadState(false).catch(() => {});
   }
 }
@@ -70,12 +93,17 @@ function dpiSave(config, revision = dpiData.revision) {
   return dpiPost({ action:'save', config, revision });
 }
 async function dpiChange(key, value) {
-  if (dpiSaving) return;
-  if (!dpiData) await dpiFetch();
+  if (dpiSaving || dpiLoading) { dpiRender(); return; }
+  if (!dpiData) {
+    dpiLoading = true;
+    dpiSyncBusy();
+    try { await dpiFetch(); }
+    finally { dpiLoading = false; dpiSyncBusy(); }
+  }
   if (dpiData) return dpiSave({...dpiData.config, [key]:value});
 }
 function dpiManage(managed) {
-  if (dpiSaving || !dpiData) return;
+  if (dpiSaving || dpiLoading || !dpiData) { dpiRender(); return; }
   return dpiSave({...dpiData.config,managed,auto:managed});
 }
 function dpiMode(local) {
@@ -234,7 +262,7 @@ function dpiWebStatus(s,score) {
   const v = dpiData.web_status?.[dpiKey(s)];
   if (!s.enabled || !v || !s.resources.some(r=>r.test)) return '';
   const connection = v.connectivity==='connected' ? t('dpi.socketUp') : v.connectivity==='unavailable' ? t('dpi.noTCP') : t('dpi.socketUnknown');
-  const label = {passed:t('dpi.verified'),failed:t('dpi.notVerified'),partial:t('dpi.partial'),untested:t('dpi.untested')}[v.validation];
+  const label = {passed:t('dpi.verified'),failed:t('dpi.notVerified'),partial:t('dpi.partial'),untested:t('dpi.untested')}[v.validation] || t('dpi.untested');
   const tone = v.validation==='passed' ? 'dpi-ok' : v.validation==='untested' ? '' : 'dpi-warn';
   return '<div class="dpi-pad"><div class="dpi-line"><span>'+(dpiQuic?'QUIC':'TCP')+'</span><b>'+connection+'</b></div>'+
     '<div class="dpi-line"><span>'+t('dpi.strategyTest')+'</span><b class="'+tone+'">'+label+'</b></div>'+
@@ -423,7 +451,7 @@ function dpiTest(id = '') {
 function dpiProgress(d) {
   if (!dpiData) return;
   const changed = !!dpiData.testing !== !!d.testing;
-  Object.assign(dpiData, {testing:d.testing,done:d.done,total:d.total});
+  Object.assign(dpiData, {testing:d.testing,done:d.done,total:d.total,error:d.error,driver_update:d.driver_update});
   if (changed) return dpiRender();
   const bar = dpiEl('dpiProgress'), action = dpiEl('dpiTest');
   const service = dpiData.config.services.find(s => s.id === d.testing || 'quic:'+s.id === d.testing);
@@ -474,7 +502,7 @@ function dpiCard(s,i) {
   const verified = dpiData.results?.['verified:' + s.id]?.choice;
   const note = !s.supported ? t('dpi.unsupported') : !enabled ? t('dpi.off') :
     [s.applied ? t('dpi.using') + ' · ' + dpiLabel(s.applied) : '',
-     verified ? t('dpi.verified') + ' · ' + dpiLabel(verified) : '',
+     verified ? t('dpi.trafficVerified') + ' · ' + dpiLabel(verified) : '',
      s.vpn ? t('dpi.next') : '', picked ? t('dpi.fixed') : cfg.auto ? t('dpi.choose') : '',
      dpiLabel(picked || 'direct')].filter(Boolean).join(' · ');
   return `<section class="card"><h2 class="card-title">${esc(s.name)}</h2>
@@ -507,6 +535,10 @@ function dpiRender() {
   list.innerHTML = tls ? (dpiData.items || []).map(dpiCard).join('') || '<div class="card-hint">'+t('dpi.none')+'</div>' :
     i >= 0 ? dpiDetail(c.services[i],i) : dpiServiceList(c.services);
   list.querySelectorAll('details').forEach(el => { el.open = open.has(el.dataset.key); });
+  const editor = dpiEl('dpiEditor');
+  if (editor?.open && dpiDraft) {
+    dpiEl('dpiEditorTitle').textContent = dpiDraft.i >= 0 ? t('dpi.edit') : t('dpi.add');
+  }
   dpiProgress(dpiData);
 }
 function dpiTestItem(i) {
@@ -526,14 +558,15 @@ function dpiPick(i, strategy) {
 function dpiResource(r = {host:'',suffix:false,test:true}) {
   const row = document.createElement('div');
   row.className = 'dpi-host';
-  row.innerHTML = '<input maxlength="253" type="text" spellcheck="false" aria-label="' + t('dpi.host') +
-    '" placeholder="example.org"><label><input type="checkbox">' + t('dpi.sub') +
-    '</label><label><input type="checkbox">' + t('dpi.probe') + '</label><button class="btn ghost">' +
+  row.innerHTML = '<input maxlength="253" type="text" spellcheck="false" data-i18n-aria-label="dpi.host" aria-label="' + t('dpi.host') +
+    '" placeholder="example.org"><label><input type="checkbox"><span data-i18n="dpi.sub">' + t('dpi.sub') +
+    '</span></label><label><input type="checkbox"><span data-i18n="dpi.probe">' + t('dpi.probe') + '</span></label><button class="btn ghost" data-i18n="common.delete">' +
     t('common.delete') + '</button>';
   const [host,sub,test] = row.querySelectorAll('input');
   host.value = r.host; sub.checked = r.suffix; test.checked = r.test;
   if (r.host.includes('/')) {
     host.readOnly = true;
+    host.setAttribute('data-i18n-aria-label', 'dpi.networkRange');
     host.setAttribute('aria-label',t('dpi.networkRange'));
     sub.disabled = test.disabled = true;
     sub.parentElement.hidden = test.parentElement.hidden = true;

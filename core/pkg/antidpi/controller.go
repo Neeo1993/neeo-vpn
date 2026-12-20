@@ -231,6 +231,20 @@ func (c *Controller) Snapshot() Snapshot {
 	defer c.mu.Unlock()
 	return c.snapshotLocked()
 }
+func cloneConfig(cfg Config) Config {
+	out := cfg
+	if cfg.Services != nil {
+		out.Services = make([]Service, len(cfg.Services))
+		for i, s := range cfg.Services {
+			s.Resources = slices.Clone(s.Resources)
+			out.Services[i] = s
+		}
+	}
+	out.VPN = maps.Clone(cfg.VPN)
+	out.Sources = maps.Clone(cfg.Sources)
+	return out
+}
+
 func (c *Controller) snapshotLocked() Snapshot {
 	var next int64
 	if c.state.Running && c.data.Config.Auto && (!c.mobile || c.net != "") {
@@ -244,7 +258,7 @@ func (c *Controller) snapshotLocked() Snapshot {
 	if c.mobile {
 		flow = mobileFlow
 		p := c.platform.(*mobilePlatform)
-		bye = p.presets
+		bye = slices.Clone(p.presets)
 		features := p.features
 		device = &features
 		copyStats := c.telegram
@@ -252,9 +266,13 @@ func (c *Controller) snapshotLocked() Snapshot {
 		native = &copyStats
 		webStatus = c.webStatusLocked()
 	}
+	var results map[string]Result
+	if raw := c.data.Networks[c.net]; raw != nil {
+		results = maps.Clone(raw)
+	}
 	return Snapshot{
-		State: c.state, Config: c.data.Config, Results: c.data.Networks[c.net],
-		Strategies: c.catalog(false), QUICStrategies: c.catalog(true), Flow: flow,
+		State: c.state, Config: cloneConfig(c.data.Config), Results: results,
+		Strategies: slices.Clone(c.catalog(false)), QUICStrategies: slices.Clone(c.catalog(true)), Flow: flow,
 		WebStatus: webStatus, Telegram: native, TelegramHistory: slices.Clone(c.telegramHistory), Device: device, Bye: bye, Next: next, Defaults: Defaults().Services,
 	}
 }
@@ -418,6 +436,7 @@ func (c *Controller) Choose(rev uint64, id, strategy string) error {
 	return nil
 }
 func (c *Controller) Save(rev uint64, cfg Config) error {
+	cfg = cloneConfig(cfg)
 	if err := cfg.validate(c.mobile); err != nil {
 		return err
 	}
@@ -486,9 +505,14 @@ func (c *Controller) Start() error { return c.start(false, "") }
 // automatic sweep. It cannot change mode or start a VPN connection.
 func (c *Controller) StartTest(id string) error { return c.start(true, id) }
 
-func (c *Controller) start(test bool, id string) error {
+// CanStartTest checks local start-test preconditions without launching the engine.
+func (c *Controller) CanStartTest(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.checkStartLocked(true, id)
+}
+
+func (c *Controller) checkStartLocked(test bool, id string) error {
 	if c.state.DriverUpdate != "" {
 		return errors.New(c.state.DriverUpdate)
 	}
@@ -508,6 +532,18 @@ func (c *Controller) start(test bool, id string) error {
 		return s.Enabled && (id == "" || id == s.ID || id == "quic:"+s.ID) && slices.ContainsFunc(s.Resources, func(r Resource) bool { return r.Test })
 	}) {
 		return errors.New("empty")
+	}
+	return nil
+}
+
+func (c *Controller) start(test bool, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkStartLocked(test, id); err != nil {
+		return err
+	}
+	if c.state.Running {
+		return nil
 	}
 	if key := c.network(); key != c.net {
 		c.net = key

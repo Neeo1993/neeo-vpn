@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -309,8 +310,8 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val uid = cm.getConnectionOwnerUid(
                 proto,
-                InetSocketAddress(srcIp, srcPort),
-                InetSocketAddress(dstIp, dstPort)
+                InetSocketAddress(InetAddresses.parseNumericAddress(srcIp), srcPort),
+                InetSocketAddress(InetAddresses.parseNumericAddress(dstIp), dstPort)
             )
             if (uid < 0) return ""
             val pkgs = uidPackagesCache.computeIfAbsent(uid) {
@@ -450,11 +451,17 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             } ?: return
             physicalSystemDns = physicalDns(lp.dnsServers).orEmpty()
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            // Use a stable ordering when LinkProperties changes only the address order.
+            // Normalize to network prefixes so RFC 4941 IPv6 privacy address
+            // rotation on the same physical link does not reset strategies.
+            val prefixes = lp.linkAddresses
+                .mapNotNull { stableNetworkPrefix(it.address, it.prefixLength) }
+                .distinct()
+                .sorted()
+                .joinToString(",")
             val link = listOf(
                 ifName,
-                lp.linkAddresses.map { it.toString() }.sorted().joinToString(","),
-                lp.dnsServers.mapNotNull { it.hostAddress }.sorted().joinToString(",")
+                prefixes,
+                lp.dnsServers.mapNotNull { it.hostAddress }.distinct().sorted().joinToString(",")
             ).joinToString("|")
             NeeoCoreBridge.nativeUpdateDefaultInterface(ifName, nif.index, metered, false, link)
         } catch (_: Throwable) {

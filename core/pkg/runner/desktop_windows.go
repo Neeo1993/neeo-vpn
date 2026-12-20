@@ -741,10 +741,16 @@ func formatTrayTooltip(st engine.StatusSnapshot, cfg UserConfig, busy bool) stri
 			if st.State == engine.StateConnected {
 				return "AntiDPI · On"
 			}
+			if st.State == engine.StateError {
+				return "AntiDPI · Error"
+			}
 			return "AntiDPI · Off"
 		}
 		if st.State == engine.StateConnected {
 			return "AntiDPI · Включён"
+		}
+		if st.State == engine.StateError {
+			return "AntiDPI · Ошибка"
 		}
 		return "AntiDPI · Выключен"
 	}

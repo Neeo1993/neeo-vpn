@@ -200,9 +200,11 @@ func runReport() error {
 	e := enc.Encode(r)
 	closeErr := f.Close()
 	if e != nil {
+		_ = os.Remove(f.Name())
 		return e
 	}
 	if closeErr != nil {
+		_ = os.Remove(f.Name())
 		return closeErr
 	}
 	abs, _ := filepath.Abs(f.Name())

@@ -92,9 +92,10 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = WebChromeClient()
 
-        // Remove any leftover debug report from previous sessions (H09)
+        // Remove any leftover debug/AntiDPI reports from previous sessions (H09)
         try {
             File(cacheDir, "neeo-vpn-debug.txt").delete()
+            File(cacheDir, "neeo-antidpi.json").delete()
         } catch (_: Throwable) {}
 
         NeeoApp.instance.runtime.registerPermissionRequester { intent ->
@@ -248,6 +249,7 @@ class MainActivity : AppCompatActivity() {
         closePort()
         try {
             File(cacheDir, "neeo-vpn-debug.txt").delete()
+            File(cacheDir, "neeo-antidpi.json").delete()
         } catch (_: Throwable) {}
         webView.destroy()
         super.onDestroy()

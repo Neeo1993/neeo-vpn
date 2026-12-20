@@ -91,7 +91,7 @@
     </button>
 
     <div class="sidebar-meta">
-      <span class="mono" id="appVerLabel">v0.8.0</span>
+      <span class="mono" id="appVerLabel">v0.9.0</span>
       <div class="sidebar-meta-links">
         <button class="meta-link" onclick="openExternalURL('https://github.com/Neeo1993/neeo-vpn')">GitHub</button>
         <span aria-hidden="true">·</span>
@@ -415,7 +415,7 @@
       </div>
     </section>
 
-    <!-- VIEW 3: LOGS (UNIFIED PROXY + CONNECTIONS + DNS + CORE) -->
+    <!-- VIEW: STRATEGIES -->
     <section class="view" id="view-strategies">
       <div class="view-inner">
         <div class="page-head" id="dpiHeading">
@@ -452,6 +452,7 @@
         <button class="btn accent" onclick="dpiApply()" data-i18n="dpi.save">Сохранить</button>
       </div>
     </dialog>
+    <!-- VIEW 3: LOGS (UNIFIED PROXY + CONNECTIONS + DNS + CORE) -->
     <section class="view" id="view-logs">
       <div class="view-inner" style="height:100%;">
         <div class="page-head">
@@ -460,7 +461,7 @@
             <div class="page-sub" data-i18n="logs.sub">Маршрутизация трафика, активные соединения и DNS-запросы</div>
           </div>
           <div class="row">
-            <button class="btn sec sm" data-i18n="logs.dpiExport" onclick="exportAntiDPI(this)">Выгрузить AntiDPI</button>
+            <button class="btn sec sm" id="exportDpiLogsBtn" hidden data-i18n="logs.dpiExport" onclick="exportAntiDPI(this)">Выгрузить AntiDPI</button>
             <button class="btn sec sm" id="pauseBtn" data-i18n="logs.pause" onclick="togglePause()">Пауза</button>
             <button class="btn danger sm" data-i18n="logs.clear" onclick="clearLogs()">Очистить</button>
           </div>
@@ -544,7 +545,7 @@
           <h2 class="card-title" data-i18n="settings.updatesCard">Обновления</h2>
           <div class="setting-row wrap-setting">
             <div>
-              <div class="setting-label">Neeo VPN <span class="tag" id="settingsVerTag">v0.8.0</span></div>
+              <div class="setting-label">Neeo VPN <span class="tag" id="settingsVerTag">v0.9.0</span></div>
               <div class="setting-desc" id="updateStatusText"></div>
             </div>
             <div class="row">
@@ -661,7 +662,7 @@
             <label class="setting-label" for="logRetentionDays"><span data-i18n="settings.logRetention">Хранить логи, дней</span><span class="setting-desc" data-i18n="settings.logRetentionHint">0 — не удалять</span></label>
             <input id="logRetentionDays" type="number" min="0" value="7" onchange="saveConfig()">
           </div>
-          <div class="setting-row wrap-setting">
+          <div class="setting-row wrap-setting" id="dpiLogRow" hidden>
             <div class="setting-label" data-i18n="logs.dpiLog">Журнал AntiDPI</div>
             <div class="row">
               <button class="btn sec" id="checkDpiLog" hidden data-i18n="logs.dpiCheck" onclick="exportAntiDPI(this,true)">Проверить и скачать</button>
@@ -822,7 +823,7 @@
       <img src="/assets/logo-mark.png" alt="Neeo VPN" />
       <div>
         <div style="font-size:16px; font-weight:600; color:var(--text);">Neeo VPN</div>
-        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.8.0</div>
+        <div class="mono" id="aboutVer" style="font-size:12px; color:var(--text-2); margin-top:2px;">v0.9.0</div>
       </div>
     </div>
     <div class="about-kv">

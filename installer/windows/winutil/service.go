@@ -132,7 +132,11 @@ func InstallAndStartService(exePath, dataDir string) (result error) {
 			return
 		}
 		if _, e := stopAndWait(s); e != nil {
-			result = errors.Join(result, ErrServiceRollback, e)
+			// If the new service hung in StartPending, terminate it so file rollback can proceed.
+			TerminateProcessesByPath(exePath)
+			if _, e2 := stopAndWait(s); e2 != nil {
+				result = errors.Join(result, ErrServiceRollback, e, e2)
+			}
 		}
 		var e error
 		if created {
@@ -200,19 +204,15 @@ func UninstallService() error {
 
 	s, err := m.OpenService(ServiceName)
 	if err != nil {
-		return nil // already removed
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil // already removed
+		}
+		return fmt.Errorf("доступ к службе %s: %w", ServiceName, err)
 	}
 	defer s.Close()
 
-	if st, qErr := s.Query(); qErr == nil && st.State != svc.Stopped {
-		_, _ = s.Control(svc.Stop)
-		deadline := time.Now().Add(8 * time.Second)
-		for time.Now().Before(deadline) {
-			if st, qErr := s.Query(); qErr != nil || st.State == svc.Stopped {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
+	if _, err := stopAndWait(s); err != nil {
+		return err
 	}
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("удаление службы %s: %w", ServiceName, err)

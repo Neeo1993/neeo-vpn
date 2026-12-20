@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	appVersion    = "0.8.0"
+	appVersion    = "0.9.0"
 	appPublisher  = "Neeo VPN"
 	appProjectURL = "https://github.com/Neeo1993/neeo-vpn"
 )
@@ -101,8 +101,9 @@ type browseInfoW struct {
 
 func main() {
 	runtime.LockOSThread()
-	_, _, _ = procCoInitializeEx.Call(0, 0x2)
-	defer procCoUninitialize.Call()
+	if hr, _, _ := procCoInitializeEx.Call(0, 0x2); hr == 0 || hr == 1 {
+		defer procCoUninitialize.Call()
+	}
 
 	targetDir, updateDir, createShortcut, installPresets, silent := parseCLIArgs()
 
@@ -111,11 +112,10 @@ func main() {
 		time.Sleep(600 * time.Millisecond)
 		validDir, err := validateInstallDir(updateDir)
 		if err != nil {
-			_ = os.WriteFile(
-				filepath.Join(os.TempDir(), "neeo-update-error.log"),
-				[]byte(fmt.Sprintf("%s invalid update dir: %v\n", time.Now().Format(time.RFC3339), err)),
-				0o600,
-			)
+			if f, ferr := os.CreateTemp("", "neeo-update-error-*.log"); ferr == nil {
+				_, _ = fmt.Fprintf(f, "%s invalid update dir: %v\n", time.Now().Format(time.RFC3339), err)
+				_ = f.Close()
+			}
 			os.Exit(1)
 		}
 		if err := performInstall(validDir, false, false, true); err != nil {
@@ -222,10 +222,18 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		_, _ = w.Write([]byte(installerHTML))
 	})
 	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != expectedHost {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(embeddedLogoMarkPNG)
 	})
 	mux.HandleFunc("/api/defaults", guard(http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
@@ -319,8 +327,14 @@ func main() {
 		}
 	}))
 
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+	}
 	go func() {
-		_ = http.Serve(ln, mux)
+		_ = srv.Serve(ln)
 	}()
 
 	enUI := isEnglishWindowsUI()
@@ -341,7 +355,14 @@ func main() {
 		},
 	})
 	if wv == nil {
-		target := defaultInstallDir()
+		target, vErr := validateInstallDir(defaultInstallDir())
+		if vErr != nil {
+			target, vErr = validateInstallDir(`C:\Program Files\NeeoVPN`)
+		}
+		if vErr != nil {
+			showMessageBox(0, "Neeo VPN", vErr.Error(), mbOK|mbIconError)
+			return
+		}
 		if err := performInstall(target, true, true, false); err != nil {
 			prefix := "Ошибка установки:\n"
 			if enUI {
@@ -404,19 +425,26 @@ func validateInstallDir(raw string) (string, error) {
 		return "", fmt.Errorf("недопустимый путь установки")
 	}
 	clean := filepath.Clean(dir)
-	if !filepath.IsAbs(clean) || len(clean) < 3 || clean[1] != ':' || (clean[2] != '\\' && clean[2] != '/') {
-		return "", fmt.Errorf("укажите локальный абсолютный путь (например, C:\\Program Files\\NeeoVPN)")
+	if !filepath.IsAbs(clean) || len(clean) < 3 || clean[1] != ':' || (clean[2] != '\\' && clean[2] != '/') || filepath.Dir(clean) == clean {
+		return "", fmt.Errorf("укажите локальную папку установки (например, C:\\Program Files\\NeeoVPN)")
 	}
-	// Reject existing symlinks / junction points along the path hierarchy.
+	// Reject existing symlinks / junction points along the path hierarchy and data paths.
+	checkNoReparse := func(p string) error {
+		p16, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			return fmt.Errorf("недопустимый путь установки")
+		}
+		if attrs, aErr := windows.GetFileAttributes(p16); aErr == nil {
+			if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				return fmt.Errorf("путь установки содержит символическую ссылку или точку повторного анализа: %s", p)
+			}
+		}
+		return nil
+	}
 	cur := clean
 	for {
-		p16, err := windows.UTF16PtrFromString(cur)
-		if err == nil {
-			if attrs, aErr := windows.GetFileAttributes(p16); aErr == nil {
-				if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-					return "", fmt.Errorf("путь установки содержит символическую ссылку или точку повторного анализа: %s", cur)
-				}
-			}
+		if err := checkNoReparse(cur); err != nil {
+			return "", err
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -424,18 +452,35 @@ func validateInstallDir(raw string) (string, error) {
 		}
 		cur = parent
 	}
+	for _, sub := range []string{filepath.Join(clean, "data"), filepath.Join(clean, "data", "user_config.json")} {
+		if err := checkNoReparse(sub); err != nil {
+			return "", err
+		}
+	}
 	return clean, nil
 }
 
-func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
+func acquireInstallLock() (windows.Handle, error) {
 	// Interactive setup and a service update can run in different sessions.
 	lock, err := windows.CreateMutex(nil, false, mustUTF16Ptr(`Global\NeeoVPNInstall`))
-	if lock != 0 {
-		defer windows.CloseHandle(lock)
-	}
 	if err != nil {
-		return fmt.Errorf("блокировка установки Neeo: %w", err)
+		if lock != 0 {
+			_ = windows.CloseHandle(lock)
+		}
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return 0, errors.New("уже выполняется другая установка или обновление Neeo VPN")
+		}
+		return 0, fmt.Errorf("блокировка установки Neeo: %w", err)
 	}
+	return lock, nil
+}
+
+func performInstall(targetDir string, createShortcut bool, installPresets bool, isUpdate bool) error {
+	lock, err := acquireInstallLock()
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(lock)
 	cfgPath := filepath.Join(targetDir, "data", "user_config.json")
 	if !isUpdate {
 		doc, _, err := readConfig(cfgPath)
@@ -503,8 +548,12 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 		},
 	})
 	if err != nil {
-		return err
+		var committed configCleanupError
+		if !errors.As(err, &committed) {
+			return err
+		}
 	}
+	clearPendingDeletes(targetDir)
 	_ = os.Remove(filepath.Join(targetDir, "Launch Neeo VPN.vbs"))
 
 	// 3. Create native COM shortcuts pointing directly to neeo-vpn.exe (unprivileged, zero UAC!)
@@ -529,6 +578,11 @@ func performInstall(targetDir string, createShortcut bool, installPresets bool, 
 }
 
 func applyPostInstallPrefs(targetDir string, preferences *installPreferences) error {
+	lock, err := acquireInstallLock()
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(lock)
 	dataDir := filepath.Join(targetDir, "data")
 	path := filepath.Join(dataDir, "user_config.json")
 	exe := filepath.Join(targetDir, "neeo-vpn.exe")
@@ -539,7 +593,7 @@ func applyPostInstallPrefs(targetDir string, preferences *installPreferences) er
 		return err
 	}
 	start := func() error { return winutil.InstallAndStartService(exe, dataDir) }
-	err := updateConfig(path, func(doc map[string]any) error {
+	err = updateConfig(path, func(doc map[string]any) error {
 		if preferences == nil {
 			existing := savedPreferences(doc)
 			preferences = &existing
@@ -550,8 +604,15 @@ func applyPostInstallPrefs(targetDir string, preferences *installPreferences) er
 		return nil
 	}, start)
 	if err != nil {
-		if restartErr := start(); restartErr != nil {
-			return fmt.Errorf("%w. Перезапуск службы: %v", err, restartErr)
+		var committed configCleanupError
+		if errors.As(err, &committed) {
+			return winutil.SetAutoStart(exe, preferences.AutoStart)
+		}
+		var failed rollbackError
+		if !errors.As(err, &failed) {
+			if restartErr := start(); restartErr != nil {
+				return fmt.Errorf("%w. Перезапуск службы: %v", err, restartErr)
+			}
 		}
 		return err
 	}
@@ -853,7 +914,7 @@ const installerHTML = `<!doctype html>
     <img src="/assets/logo-mark.png" alt="Neeo VPN" />
     <div class="title-row">
       <h1 id="titleHeading">Установка Neeo VPN</h1>
-      <span class="ver" id="verTag">v0.8.0</span>
+      <span class="ver" id="verTag">v0.9.0</span>
     </div>
   </div>
 

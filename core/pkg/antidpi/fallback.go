@@ -51,6 +51,7 @@ type policy struct {
 	network    string
 	generation uint64
 	preferred  string
+	pinned     string
 	enabled    bool
 }
 
@@ -63,8 +64,13 @@ func (s *Session) policy() policy {
 	if s.vpn {
 		pin = cfg.VPN[s.id]
 	}
-	return policy{c.net, c.state.Generation, c.data.Networks[c.net]["verified:"+s.id].Choice,
-		!c.closed && c.state.Error != "corrupt" && cfg.Assist && cfg.Auto && (cfg.Managed || pin == "")}
+	active := !c.closed && c.state.Error != "corrupt" && cfg.Assist
+	pinned := ""
+	if active && !cfg.Managed && pin != "" {
+		pinned = pin
+	}
+	return policy{c.net, c.state.Generation, c.data.Networks[c.net]["verified:"+s.id].Choice, pinned,
+		active && cfg.Auto && (cfg.Managed || pin == "")}
 }
 
 func (s *Session) Status() TransportStatus {
@@ -81,7 +87,11 @@ func (s *Session) current(p policy) TransportStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.network != p.network || s.generation != p.generation || s.state.Mode == "" {
-		s.state = TransportStatus{Mode: "direct"}
+		mode := "direct"
+		if !p.enabled && p.pinned != "" {
+			mode = p.pinned
+		}
+		s.state = TransportStatus{Mode: mode}
 		s.network = p.network
 		s.generation = p.generation
 	}
@@ -138,6 +148,9 @@ func (s *Session) Try(ctx context.Context, dial func(string) error) (func(), err
 	first := s.current(p).Mode
 	if !p.enabled {
 		first = "direct"
+		if p.pinned != "" {
+			first = p.pinned
+		}
 	}
 	order := []string{first}
 	if first != "direct" {
@@ -265,9 +278,22 @@ func (s *Session) confirm(p policy, v string) {
 func (c *Controller) copyNetwork(key string) (map[string]map[string]Result, map[string]Result) {
 	networks := maps.Clone(c.data.Networks)
 	if _, ok := networks[key]; !ok && len(networks) >= 8 {
-		for k := range networks {
-			delete(networks, k)
-			break
+		var oldestKey string
+		var oldestTime time.Time
+		for k, rs := range networks {
+			var latest time.Time
+			for _, r := range rs {
+				if r.At.After(latest) {
+					latest = r.At
+				}
+			}
+			if oldestKey == "" || latest.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = latest
+			}
+		}
+		if oldestKey != "" {
+			delete(networks, oldestKey)
 		}
 	}
 	next := maps.Clone(networks[key])

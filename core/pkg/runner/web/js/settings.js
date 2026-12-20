@@ -105,7 +105,7 @@ async function toggleVPN() {
       if (!await saveSettings()) return;
       if (appState.antidpi?.local && !appState.antidpi.mobile) {
         try { await api('/api/start', 'POST'); }
-        catch (_) { throw new Error(t('dpi.driver')); }
+        catch (e) { throw new Error(I18N[currentLang]['dpi.' + e.message] || e.message || t('dpi.driver')); }
       } else await api('/api/start', 'POST');
       toast(t('status.connected'));
     }

@@ -52,7 +52,7 @@ README описывает текущую ветку. Список изменен
 
 <a id="antidpi-ru"></a>
 
-### AntiDPI · подготовка к 0.9.0
+### AntiDPI (0.9.0)
 
 В Neeo два режима. **VPN** подключается к выбранному серверу. **AntiDPI** обрабатывает соединения выбранных сервисов на устройстве. Для него не нужны подписка и удалённый сервер. Трафик идёт через вашего провайдера.
 
@@ -199,7 +199,7 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
 
 <a id="antidpi-en"></a>
 
-### AntiDPI · preview for 0.9.0
+### AntiDPI (0.9.0)
 
 Neeo has two modes. **VPN** connects to a server you select. **AntiDPI** handles connections to selected services on your device. It needs no subscription or remote server. Traffic goes through your internet provider.
 

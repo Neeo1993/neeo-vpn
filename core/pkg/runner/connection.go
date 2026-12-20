@@ -116,6 +116,9 @@ func (m *Manager) applySelectionLocked(ctx context.Context, cfg UserConfig, acti
 	}
 	err := m.commitSelection(cfg)
 	m.notifyStatus()
+	if m.dpi != nil && m.dpi.State().Local {
+		return m.displayStatus(), err
+	}
 	return st, err
 }
 
@@ -177,8 +180,26 @@ func (m *Manager) startLocalLocked(ctx context.Context, test bool, id string) er
 		return m.dpi.Start()
 	}
 	d := m.dpi.State()
+	if test {
+		if err := m.dpi.CanStartTest(id); err != nil {
+			return err
+		}
+	} else {
+		if d.DriverUpdate != "" {
+			return errors.New(d.DriverUpdate)
+		}
+		if !d.Local {
+			return errors.New("inactive")
+		}
+		if d.Running {
+			return nil
+		}
+	}
 	if !d.Mobile || d.Running {
 		return start()
+	}
+	if m.pending != nil {
+		return errors.New("busy")
 	}
 	m.mu.Lock()
 	hooks := m.androidHooks
@@ -186,10 +207,36 @@ func (m *Manager) startLocalLocked(ctx context.Context, test bool, id string) er
 	if hooks == nil || hooks.BeforeStart == nil || hooks.AfterStop == nil {
 		return errors.New("unsupported")
 	}
-	if err := hooks.BeforeStart(ctx); err != nil {
-		return err
+	opCtx, op := m.beginConnection(ctx, m.GetConfig(), false)
+	defer m.finishConnection(op)
+	stopEpoch := m.stopEpoch
+	opID := op.id
+	rev := d.Revision
+
+	// Release opMu while Android waits for VPN consent / service binding.
+	m.opMu.Unlock()
+	beforeErr := hooks.BeforeStart(opCtx)
+	m.opMu.Lock()
+	if beforeErr != nil {
+		return beforeErr
 	}
-	if err := m.orch.StartLocal(ctx, m.dpi); err != nil {
+	if m.stopEpoch != stopEpoch || m.operationID != opID || opCtx.Err() != nil {
+		hooks.AfterStop()
+		if opCtx.Err() != nil {
+			return opCtx.Err()
+		}
+		return context.Canceled
+	}
+	d2 := m.dpi.State()
+	if !d2.Local || d2.Running || (test && d2.Revision != rev) {
+		hooks.AfterStop()
+		return errors.New("stale")
+	}
+	if st := m.applied(); st.State != engine.StateDisconnected && st.State != engine.StateError {
+		hooks.AfterStop()
+		return errors.New("busy")
+	}
+	if err := m.orch.StartLocal(opCtx, m.dpi); err != nil {
 		hooks.AfterStop()
 		return err
 	}
@@ -459,6 +506,9 @@ func (m *Manager) stopLocked() (engine.StatusSnapshot, error) {
 		hooks.AfterStop()
 	}
 	m.notifyStatus()
+	if m.dpi != nil && m.dpi.State().Local {
+		return m.displayStatus(), err
+	}
 	return st, err
 }
 

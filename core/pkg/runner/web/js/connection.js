@@ -137,7 +137,7 @@ async function changeConnection(action, nodeID = selectedNodeID()) {
     try { await loadState(false); }
     catch (e) { toast(t('status.stateFetchError', { msg: e.message })); }
     busyConnecting = false;
-    if (failure) showProblem(failure.message, failure.problem, nodeID, true);
+    if (failure) showProblem(failure.message, failure.problem, appState?.antidpi?.local ? '' : nodeID, true);
     updateStatusUI(appState.status, appState.config, appState.nodes);
   }
 }
