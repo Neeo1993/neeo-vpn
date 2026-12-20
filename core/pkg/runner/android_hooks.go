@@ -24,6 +24,8 @@ type AndroidAppInfo struct {
 
 // AndroidHooks bridges Manager to Android's VpnService, PackageManager, and OS settings.
 type AndroidHooks struct {
+	RouteNetwork                     func(int) string
+	RouteProtect                     func(int) bool
 	GetSystemDNS                     func() string
 	BeforeStart                      func(ctx context.Context) error
 	AfterStop                        func()

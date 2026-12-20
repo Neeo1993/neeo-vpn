@@ -126,3 +126,14 @@ button.dpi-row:focus-visible { outline-offset:-3px; }
   #dpiTabs { width:100%; }
   #dpiTabs button { padding:8px 4px; flex:auto; font-size:12px; }
 }
+
+#routeTest[hidden] { display:none; }
+#routeTest { flex:none; font-size:14px; line-height:1.45; }
+#routeTest summary { cursor:pointer; font-weight:500; color:var(--accent-ink); }
+#routeTestBody { display:grid; gap:12px; }
+#routeTestBody .dpi-line { gap:8px; flex-wrap:wrap; }
+#routeTestBody small { color:var(--muted); }
+#routeTestBody table { font-size:13px; width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+#routeTestBody td, #routeTestBody th { padding:8px 0; border-bottom:1px solid var(--border); text-align:right; font-weight:400; overflow-wrap:anywhere; }
+#routeTestBody th { text-align:left; width:46%; }
+#routeTestBody .btn { min-height:44px; }

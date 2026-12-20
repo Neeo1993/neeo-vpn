@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
@@ -65,10 +66,21 @@ type localDialer struct {
 	mode     string
 	owner    func() string
 	telegram antidpi.TelegramObserver
+	route    func(netip.AddrPort, antidpi.RouteDial) func(error)
 }
 
 func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
+	var complete func(error)
+	if d.telegram != nil && d.route != nil && addr.IsIP() {
+		direct := d.Dialer
+		complete = d.route(netip.AddrPortFrom(addr.Addr.Unmap(), addr.Port), func(check context.Context, target netip.AddrPort) (net.Conn, error) {
+			return direct.DialContext(check, "tcp", M.SocksaddrFromNetIP(target))
+		})
+	}
 	conn, err := d.Dialer.DialContext(ctx, network, addr)
+	if complete != nil {
+		complete(err)
+	}
 	if d.telegram != nil {
 		if err != nil {
 			d.telegram(antidpi.TelegramFailed, err)
@@ -115,7 +127,7 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 	}
 	if observe := o.telegramFlow(m, false); observe != nil {
 		// This narrow app+address rule does not infer a login from a dial.
-		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: observe}
+		dialer = localDialer{Dialer: o.Outbound, mode: "direct", telegram: observe, route: o.policy.route}
 	}
 	o.manager.NewConnection(ctx, dialer, conn, m, close)
 }

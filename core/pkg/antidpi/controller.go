@@ -56,22 +56,23 @@ type Result struct {
 	Scores         []Score   `json:"scores"`
 }
 type State struct {
-	TelegramVersion uint64    `json:"telegram_version,omitempty"`
-	Mobile          bool      `json:"mobile,omitempty"`
-	Background      bool      `json:"background,omitempty"`
-	Quick           bool      `json:"quick,omitempty"`
-	Published       uint64    `json:"published"`
-	DriverUpdate    string    `json:"driver_update,omitempty"`
-	Generation      uint64    `json:"-"`
-	Local           bool      `json:"local"`
-	Running         bool      `json:"running"`
-	Since           time.Time `json:"since"`
-	Revision        uint64    `json:"revision"`
-	Version         uint64    `json:"version"`
-	Testing         string    `json:"testing"`
-	Done            int       `json:"done"`
-	Total           int       `json:"total"`
-	Error           string    `json:"error"`
+	Route           *RouteReport `json:"telegram_route,omitempty"`
+	TelegramVersion uint64       `json:"telegram_version,omitempty"`
+	Mobile          bool         `json:"mobile,omitempty"`
+	Background      bool         `json:"background,omitempty"`
+	Quick           bool         `json:"quick,omitempty"`
+	Published       uint64       `json:"published"`
+	DriverUpdate    string       `json:"driver_update,omitempty"`
+	Generation      uint64       `json:"-"`
+	Local           bool         `json:"local"`
+	Running         bool         `json:"running"`
+	Since           time.Time    `json:"since"`
+	Revision        uint64       `json:"revision"`
+	Version         uint64       `json:"version"`
+	Testing         string       `json:"testing"`
+	Done            int          `json:"done"`
+	Total           int          `json:"total"`
+	Error           string       `json:"error"`
 }
 type stored struct {
 	Config   Config
@@ -104,8 +105,10 @@ type platform interface {
 }
 
 type Controller struct {
-	mu     sync.Mutex
-	mobile bool
+	route   *routeRun
+	routeID uint64
+	mu      sync.Mutex
+	mobile  bool
 	platform
 	path            string
 	data            stored
@@ -376,6 +379,9 @@ func (c *Controller) commit(d stored, network string) error {
 	if network != c.net {
 		c.event("network_changed", "", "", 0, 0)
 	}
+	if c.route != nil && (!d.Config.Local || !reflect.DeepEqual(d.Config, c.data.Config) || network != c.net) {
+		c.endRouteLocked("interrupted")
+	}
 	c.data = d
 	c.net = network
 	c.state.Local = d.Config.Local
@@ -520,6 +526,7 @@ func (c *Controller) start(test bool, id string) error {
 	}
 	c.state.Version++
 	if c.mobile {
+		c.endRouteLocked("interrupted")
 		c.rotateTelegram("restarted")
 		c.state.Running = true
 		c.state.Since = time.Now()
@@ -548,6 +555,9 @@ func (c *Controller) Stop(close bool) {
 	defer c.mu.Unlock()
 	if c.state.Running {
 		c.event("stopped", "", "", 0, 0)
+	}
+	if c.route != nil && (close || c.state.Route.Phase != "stopping") {
+		c.endRouteLocked("interrupted")
 	}
 	c.closed = c.closed || close
 	c.cancelTest()

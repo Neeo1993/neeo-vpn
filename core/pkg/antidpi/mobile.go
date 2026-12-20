@@ -55,6 +55,7 @@ func (c *Controller) MobileNetwork(link string) {
 		return
 	}
 	p.key.Store(&key)
+	c.endRouteLocked("changed")
 	c.rotateTelegram("network_changed")
 	c.cancelTest()
 	c.net = key

@@ -107,3 +107,46 @@ func TestAndroidLocalWithoutServers(t *testing.T) {
 		t.Fatal(started, err)
 	}
 }
+
+func TestTelegramRouteAPI(t *testing.T) {
+	m, b := selectionManager(t, t.TempDir())
+	m.dpi = antidpi.NewMobile(m.lifeCtx, m.DataDir())
+	m.androidMode = true
+	m.androidHooks = &AndroidHooks{BeforeStart: func(context.Context) error { return nil }, AfterStop: func() {},
+		RouteNetwork: func(int) string { return "wifi:do-not-export" }, RouteProtect: func(int) bool { return false }}
+	m.AndroidNetworkChanged("link")
+	cfg := m.dpi.Snapshot().Config
+	cfg.Local, cfg.Auto, cfg.Managed = true, false, false
+	if err := m.dpi.Save(m.dpi.State().Revision, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mux := uiMux(m, true)
+	post := func(raw string, code int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/antidpi", strings.NewReader(raw)))
+		if rec.Code != code || strings.Contains(rec.Body.String(), "do-not-export") {
+			t.Fatal("route response", rec.Code)
+		}
+	}
+	post(`{"action":"route-start"}`, 409)
+	if _, err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	post(`{"action":"route-start","address":"127.0.0.1"}`, 400)
+	post(`{"action":"route-start"}`, 200)
+	post(`{"action":"route-start"}`, 409)
+	post(`{"action":"route-off","run":1}`, 409)
+	post(`{"action":"route-cancel","run":1}`, 200)
+	post(`{"action":"route-start"}`, 200)
+	post(`{"action":"route-off","run":1}`, 409)
+	post(`{"action":"route-cancel","run":1}`, 409)
+	if b.stops != 0 || !m.dpi.State().Running || m.dpi.State().Route.Phase != "waiting" {
+		t.Fatal("stale action stopped session")
+	}
+	m.ClearLogs()
+	post(`{"action":"route-off","run":2}`, 409)
+	if _, err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -73,6 +73,7 @@ type NativeTelegram struct {
 }
 
 type LogReport struct {
+	Route           *RouteReport      `json:"telegram_route,omitempty"`
 	TelegramHistory []TelegramSession `json:"telegram_history,omitempty"`
 	Schema          int               `json:"schema"`
 	Version         string            `json:"version"`
@@ -134,6 +135,10 @@ func (c *Controller) PruneLog(cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = slices.DeleteFunc(c.events, func(e LogEvent) bool { return e.At < cutoff.UnixMilli() })
+	if c.state.Route != nil && c.state.Route.At < cutoff.UnixMilli() {
+		c.endRouteLocked("expired")
+		c.state.Route = nil
+	}
 	before := len(c.telegramHistory)
 	c.telegramHistory = pruneTelegram(c.telegramHistory, cutoff.UnixMilli())
 	if before != len(c.telegramHistory) {
@@ -150,6 +155,8 @@ func (c *Controller) ClearLog() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.endRouteLocked("cancelled")
+	c.state.Route = nil
 	c.events = nil
 	c.telegramHistory = nil
 	c.resetTelegram()
@@ -279,6 +286,9 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	if days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
 		events = slices.DeleteFunc(events, func(e LogEvent) bool { return e.At < cutoff })
+		if s.Route != nil && s.Route.At < cutoff {
+			s.Route = nil
+		}
 		s.TelegramHistory = pruneTelegram(s.TelegramHistory, cutoff)
 		if s.Telegram != nil && s.Telegram.Last < cutoff {
 			s.Telegram = &NativeTelegram{Enabled: s.Telegram.Enabled}
@@ -290,6 +300,7 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	}
 	if s.Mobile {
 		out.Platform = "android"
+		out.Route = s.Route
 		out.Telegram = s.Telegram
 		out.TelegramHistory = s.TelegramHistory
 	}

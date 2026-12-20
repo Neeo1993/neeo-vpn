@@ -148,6 +148,7 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 
 type localKey struct{}
 type localPolicy struct {
+	route     func(netip.AddrPort, antidpi.RouteDial) func(error)
 	tls, quic func(string) string
 	voice     func(string) bool
 	telegram  func(netip.Addr, bool) (bool, antidpi.TelegramObserver)
@@ -168,7 +169,7 @@ func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller) er
 	if err != nil {
 		return err
 	}
-	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramScope})
+	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramScope, route: c.ObserveRoute})
 	if err = o.backend.StartSingBox(session, raw); err != nil {
 		return err
 	}

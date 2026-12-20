@@ -111,6 +111,13 @@ GOFLAGS="-mod=readonly -run=^$ -bench=^BenchmarkTrafficLogs$ -benchmem -count=3"
 4. На Android открыть «Стратегии» → Telegram. Сопоставить результаты разделов приложения и веб-версии с telegram_android.ipv4, telegram_android.ipv6 и matrix[].ip. Сменить сеть, выключить и включить AntiDPI. Проверить перенос непустых интервалов в «Прошлые сеансы» и telegram_history, отсутствие повторного учёта старых ответов и очистку журнала вместе с историей. Сверить WebA и WebK с matrix[].telegram_web. При нуле успешных проверок сохранённый выбор не должен отображаться как прошедший проверку. TestMobileTelegramSessionHistory, TestAndroidLocalTelegramObservation, TestMobileTelegramWebRoutes и TestMobileWebStatusExcludesOldScores проверяют это на локальных данных.
 5. Без подключения к реальным сервисам TestMobileAddressFallback и TestMobileIPv6RescueAndTLSFailure проверяют переход на второй адрес, успех IPv6 при отказе IPv4 и запрет смешанных публичных и локальных ответов DNS. TestMobileStopBeforeTLSOnly проверяет остановку после 6 замеров вместо 106 и сохранение ручного прохода. TestMobileAutomaticBudget проверяет ограничение в 4 минуты и следующий запуск через час на виртуальных часах.
 
+## Сравнение подключений Telegram на Android
+
+1. Включить AntiDPI и открыть «Логи» → «Диагностика Telegram». Начать проверку и запустить Telegram заново. Отправить сообщение. После возврата проверить, что есть отдельная колонка для каждого замеченного семейства IP и что AntiDPI продолжает работать.
+2. Отменить подтверждение отключения. Убедиться, что режим остался активным. Повторить «Отключить и сравнить» с подтверждением. После окончания проверить отключённое состояние и выгрузить JSON. Для каждой цели проверить app, direct, bound, engine, off и verdict. В telegram_route должны отсутствовать адреса, номера портов, дескрипторы и идентификаторы физической сети.
+3. Повторить на другой сети и сохранить отдельный JSON. Сменить сеть во время незавершённого опыта. Проверить отмену без сравнения разных сетей. При очистке журнала блок диагностики должен очиститься.
+4. TestTelegramRouteComparison, TestTelegramRouteLifetime, TestTelegramRouteBinding, TestTelegramRouteVerdicts и TestTelegramRouteAPI проверяют сценарии на тестовых данных и локальных сокетах без обращений к Telegram.
+
 ## AntiDPI на Android arm64
 
 Базовая версия Windows перед переносом сохранена в коммите `e0d9692a41524370a87a23101ff2f7021ed485f5`. Для неё используйте установщик и диагностический скрипт из одного комплекта.

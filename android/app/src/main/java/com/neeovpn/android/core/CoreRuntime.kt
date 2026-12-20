@@ -13,6 +13,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -158,6 +159,30 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             return "Служба NeeoVpnService не успела запуститься"
         }
         return ""
+    }
+
+    // Neeo is excluded from its own local TUN. Check its actual default
+    // network, without changing the process binding or taking ownership of fd.
+    override fun diagnosticNetwork(fd: Int): String {
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return ""
+            val caps = cm.getNetworkCapabilities(network) ?: return ""
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return ""
+            val type = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+            if (fd >= 0) {
+                ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
+            }
+            "$type:${network.networkHandle}"
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     override fun protectFd(fd: Int): Boolean {
