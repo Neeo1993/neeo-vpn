@@ -282,6 +282,11 @@ func uiMux(mgr *Manager, android bool) *http.ServeMux {
 	registerSubscriptionsAPI(mux, mgr)
 	registerDiagnosticsAPI(mux, mgr)
 	registerSettingsAPI(mux, mgr)
+	if android {
+		registerPairingAPI(mux, mgr)
+	} else {
+		mux.HandleFunc("/api/android/pair", http.NotFound)
+	}
 	registerUpdatesAPI(mux, mgr)
 
 	return mux

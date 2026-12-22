@@ -67,11 +67,11 @@ func (m *Manager) serveState(w http.ResponseWriter, q url.Values) {
 	if m.IsAndroid() {
 		platform = "android"
 	}
-	st := m.displayStatus()
+	st, dpi := m.displaySnapshot()
 	update := m.GetUpdateInfo()
 	result := map[string]any{"version": AppVersion, "platform": platform, "battery_unrestricted": m.IsAndroidBatteryUnrestricted(), "update": update, "status": st}
 	if m.dpi != nil {
-		result["antidpi"] = m.dpi.State()
+		result["antidpi"] = dpi
 	}
 	addUpdateProblem(result, update)
 	m.mu.Lock()

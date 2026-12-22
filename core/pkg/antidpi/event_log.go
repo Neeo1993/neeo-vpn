@@ -67,6 +67,7 @@ type NativeTelegram struct {
 }
 
 type LogReport struct {
+	Video           *VideoLog         `json:"youtube_video,omitempty"`
 	TelegramHistory []TelegramSession `json:"telegram_history,omitempty"`
 	Schema          int               `json:"schema"`
 	Version         string            `json:"version"`
@@ -128,6 +129,9 @@ func (c *Controller) PruneLog(cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = slices.DeleteFunc(c.events, func(e LogEvent) bool { return e.At < cutoff.UnixMilli() })
+	if c.videoSession != nil && c.videoSession.last.Before(cutoff) {
+		c.videoSession.clear()
+	}
 	before := len(c.telegramHistory)
 	c.telegramHistory = pruneTelegram(c.telegramHistory, cutoff.UnixMilli())
 	if before != len(c.telegramHistory) {
@@ -145,6 +149,9 @@ func (c *Controller) ClearLog() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = nil
+	if c.videoSession != nil {
+		c.videoSession.clear()
+	}
 	c.telegramHistory = nil
 	c.resetTelegram()
 }
@@ -253,6 +260,16 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	s := c.snapshotLocked()
 	networkKnown := c.net != ""
 	events := slices.Clone(c.events)
+	var video *VideoLog
+	if v := c.videoSession; v != nil && s.Mobile {
+		snapshot := v.stats
+		snapshot.TCPSelection = v.tlsPath.snapshot()
+		snapshot.QUICSelection = v.quicPath.snapshot()
+		if days > 0 && v.last.Before(time.Now().AddDate(0, 0, -days)) {
+			snapshot = VideoLog{Mode: snapshot.Mode, TCPOnly: snapshot.TCPOnly}
+		}
+		video = &snapshot
+	}
 	c.mu.Unlock()
 	if days > 0 {
 		cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
@@ -268,6 +285,7 @@ func (c *Controller) LogReport(version string, days int) LogReport {
 	}
 	if s.Mobile {
 		out.Platform = "android"
+		out.Video = video
 		out.Telegram = s.Telegram
 		out.TelegramHistory = s.TelegramHistory
 	}

@@ -32,7 +32,7 @@ var (
 )
 
 //export goStartCore
-func goStartCore(cDataDir *C.char) *C.char {
+func goStartCore(cDataDir *C.char, tv C.int) *C.char {
 	dataDir := C.GoString(cDataDir)
 
 	coreMu.Lock()
@@ -46,7 +46,7 @@ func goStartCore(cDataDir *C.char) *C.char {
 	_ = os.MkdirAll(dataDir, 0o755)
 	_ = os.Chdir(dataDir)
 
-	mgr, err := runner.NewManager(dataDir, nil)
+	mgr, err := runner.NewAndroidManager(dataDir, tv != 0)
 	if err != nil {
 		return C.CString("ERROR:init manager: " + err.Error())
 	}
@@ -58,6 +58,7 @@ func goStartCore(cDataDir *C.char) *C.char {
 	})
 
 	mgr.SetAndroidHooks(&runner.AndroidHooks{
+		TV: tv != 0,
 		GetSystemDNS: func() string {
 			cRes := C.android_get_system_dns()
 			if cRes == nil {
@@ -142,7 +143,9 @@ func goStartCore(cDataDir *C.char) *C.char {
 		cSt := C.CString(string(st.State))
 		cNd := C.CString(nodeName)
 		cMd := C.CString(routeLbl)
-		C.android_on_status_changed(cSt, cNd, cMd)
+		cRoute := C.CString(runner.WidgetRoute(st, cfg))
+		C.android_on_status_changed(cSt, cNd, cMd, cRoute)
+		C.free(unsafe.Pointer(cRoute))
 		C.free(unsafe.Pointer(cSt))
 		C.free(unsafe.Pointer(cNd))
 		C.free(unsafe.Pointer(cMd))

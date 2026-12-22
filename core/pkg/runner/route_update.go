@@ -91,6 +91,7 @@ func (m *Manager) previousFinal(p ConfigProfile, mods []ModuleEntry) confparser.
 type geoSources struct{ Country, ASN string }
 type routeEdit struct {
 	background        bool
+	retryPreset       bool
 	addresses         *geoSources
 	id                string
 	add, refresh, geo bool
@@ -297,7 +298,7 @@ func (m *Manager) applyRoutes(ctx context.Context, op routeEdit, before UserConf
 		b.pinned = true
 	}
 	if op.refresh && p.Source != "" {
-		p.RawCache, err = a.fetchTextSource(p.Source)
+		p.RawCache, err = a.fetchProfile(p.Source, op.retryPreset)
 		if err != nil {
 			return insp, fmt.Errorf("загрузка .conf: %w", err)
 		}

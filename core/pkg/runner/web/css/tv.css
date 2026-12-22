@@ -1,0 +1,42 @@
+/* Only the Android TV host enables this layout. Keep controls inside the safe area. */
+html[data-tv] .app { grid-template-columns: 252px minmax(0, 1fr); }
+[data-tv] .sidebar { min-height: 0; overflow-y: auto; padding: 5vh 12px 5vh 4vw; }
+[data-tv] .sidebar-meta { flex-wrap: wrap; }
+[data-tv] .sidebar-meta-links { width: 100%; justify-content: space-between; }
+[data-tv] .sidebar > * { flex-shrink: 0; }
+[data-tv] .view { padding: 5vh 4vw 5vh 24px; }
+[data-tv] .view-inner { gap: 16px; }
+[data-tv] #view-home .page-head { display: none; }
+[data-tv] .modal-backdrop { padding: 5vh 5vw; }
+[data-tv] .modal { width: 640px; max-width: 100%; }
+[data-tv] .conn-title { font-size: 23px; }
+[data-tv] .conn-action, [data-tv] .nav-item, [data-tv] .card-title,
+[data-tv] .brand-name, [data-tv] .node-name { font-size: 18px; }
+[data-tv] .nav-item, [data-tv] .conn-action { min-height: 48px; }
+[data-tv] .sidebar-support { height: auto; min-height: 40px; }
+[data-tv] .btn, [data-tv] .node-ping-btn, [data-tv] .select-node,
+[data-tv] .node-group-title, [data-tv] select, [data-tv] .back-btn,
+[data-tv] .tab-btn, [data-tv] .f-chip { min-height: 40px; }
+[data-tv] .btn.icon-only, [data-tv] .node-ping-btn { min-width: 40px; }
+[data-tv] body, [data-tv] .btn, [data-tv] .sidebar-support, [data-tv] .node-group-title,
+[data-tv] .setting-label, [data-tv] .list-title, [data-tv] .tab-btn,
+[data-tv] .app-pick-name, [data-tv] select, [data-tv] textarea,
+[data-tv] input:not([type=checkbox]) { font-size: 16px; }
+[data-tv] .meta-link, [data-tv] .card-hint, [data-tv] .setting-desc,
+[data-tv] .conn-sub, [data-tv] label, [data-tv] .list-meta,
+[data-tv] .tbl, [data-tv] #homeEditConfLink { font-size: 15px; }
+[data-tv] .tabs { flex-wrap: wrap; }
+[data-tv] :focus {
+  outline: 3px solid var(--accent) !important;
+  outline-offset: 2px;
+  scroll-margin: 6vh 12px;
+}
+[data-tv] .list :focus, [data-tv] .node-group :focus, [data-tv] .apps-list :focus {
+  outline-offset: -3px;
+}
+[data-tv] .server-row:focus-within, [data-tv] .setting-row:focus-within,
+[data-tv] .app-pick-row:focus-within { background: var(--accent-soft); }
+[data-tv] .select-node:focus .node-name { white-space: normal; overflow-wrap: anywhere; }
+#pairOpen[hidden] { display: none; }
+[data-tv] #pairModal .modal { display: grid; width: 860px; max-width: 100%; grid-template-columns: min(60vh, 40vw) 1fr; align-items: center; gap: 24px; }
+[data-tv] #pairImage { width: 100%; aspect-ratio: 1; image-rendering: pixelated; }

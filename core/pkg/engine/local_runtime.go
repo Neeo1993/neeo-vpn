@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"syscall"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/antidpi"
 	"github.com/sagernet/sing-box/adapter"
@@ -15,6 +16,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
+	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
@@ -62,13 +64,17 @@ type voiceOwnerFinder interface {
 // Use this narrow dialer only when a connection needs first-write handling.
 type localDialer struct {
 	N.Dialer
-	mode     string
-	owner    func() string
-	telegram antidpi.TelegramObserver
+	videoDial func(error)
+	mode      string
+	owner     func() string
+	telegram  antidpi.TelegramObserver
 }
 
 func (d localDialer) DialContext(ctx context.Context, network string, addr M.Socksaddr) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, addr)
+	if d.videoDial != nil {
+		d.videoDial(err)
+	}
 	if d.telegram != nil {
 		if err != nil {
 			d.telegram(antidpi.TelegramFailed, err)
@@ -93,12 +99,27 @@ func (d localDialer) ListenPacket(ctx context.Context, addr M.Socksaddr) (net.Pa
 	return antidpi.MobilePackets(pc, *addr.UDPAddr(), d.mode, d.owner), nil
 }
 
+func videoDestination(m adapter.InboundContext) bool {
+	if m.Destination.Port != 443 {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(m.Domain), ".")
+	return host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com")
+}
+
 func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adapter.InboundContext, close N.CloseHandlerFunc) {
 	var dialer N.Dialer = o.Outbound
 	if m.Protocol == C.ProtocolTLS && m.Domain != "" {
+		var videoDial func(error)
 		mode := "direct"
 		if m.Destination.Port == 443 {
 			mode = o.policy.tls(m.Domain)
+			if o.policy.video != nil && videoDestination(m) {
+				var count func(int64)
+				mode, count, _ = o.policy.video.OpenFlow(false, mode)
+				videoDial = o.policy.video.DialObserver()
+				conn = bufio.NewCounterConn(conn, nil, []N.CountFunc{count})
+			}
 		}
 		host := strings.ToLower(strings.TrimSuffix(m.Domain, "."))
 		if (host == "discord.media" || strings.HasSuffix(host, ".discord.media")) && o.policy.voice("discord") {
@@ -109,8 +130,8 @@ func (o *localOutbound) NewConnection(ctx context.Context, conn net.Conn, m adap
 		}
 		m.TLSFragment = mode == "packet" || mode == "combined"
 		m.TLSRecordFragment = mode == "record" || mode == "combined"
-		if antidpi.IsMobileSplit(mode) {
-			dialer = localDialer{Dialer: o.Outbound, mode: mode}
+		if videoDial != nil || antidpi.IsMobileSplit(mode) {
+			dialer = localDialer{Dialer: o.Outbound, mode: mode, videoDial: videoDial}
 		}
 	}
 	if observe := o.telegramFlow(m); observe != nil {
@@ -173,6 +194,16 @@ func (o *localOutbound) NewPacketConnection(ctx context.Context, conn N.PacketCo
 		if m.Protocol == C.ProtocolQUIC {
 			if dst.Port == 443 && m.Domain != "" {
 				mode = o.policy.quic(m.Domain)
+				if o.policy.video != nil && videoDestination(m) {
+					var count func(int64)
+					var reject bool
+					mode, count, reject = o.policy.video.OpenFlow(true, mode)
+					if reject {
+						N.CloseOnHandshakeFailure(conn, close, syscall.ECONNREFUSED)
+						return
+					}
+					conn = bufio.NewCounterPacketConn(conn, nil, []N.CountFunc{count})
+				}
 			}
 		} else if o.finder != nil && src.IsIP() && (dst.Port >= 1024 || dst.Port == 443 || dst.Port == 80) && (o.policy.voice("discord") || o.policy.voice("telegram")) {
 			owner = func() string { return o.voiceOwner(src, dst) }

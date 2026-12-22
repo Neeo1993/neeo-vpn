@@ -64,7 +64,7 @@ const ctx = vm.createContext({
         setAttribute(name, val) {this[name] = val;}, removeAttribute(name) {delete this[name];}});
       return elements.get(id);
     },
-    querySelector: () => ({focus() {}}),
+    querySelector: selector => selector === '.modal-backdrop.open' && elements.get('sourceActionsModal')?.classList.open ? {id:'sourceActionsModal'} : ({focus() {}}),
     querySelectorAll: selector => translated.get(selector) || [],
     addEventListener() {}
   },
@@ -85,6 +85,109 @@ script.runInContext(ctx);
 vm.runInContext(`
 (async () => {
   assert.equal(uiStarted, false, 'Android must wait for the private message port');
+  assert.equal(tvBack, null, 'mobile Android must not install TV controls');
+  {
+    const original = {api, loadState, changeConnection, saveSettings};
+    const writes = [];
+    api = () => new Promise(() => {});
+    await assert.rejects(fetchState('', 5), /ядром/);
+    let attempts = 0;
+    api = () => { attempts++; return new Promise(() => {}); };
+    await assert.rejects(timedCoreRequest('/api/start', 'POST', 5), /ядром/);
+    assert.equal(attempts, 1, 'never retry a timed-out command');
+    api = async () => ({status:{state:'connected'}, config:{}});
+    assert.equal((await fetchState('')).status.state, 'connected');
+    changeConnection = action => action();
+    saveSettings = async () => {writes.push('save'); return true;};
+    api = async path => writes.push(path);
+    appState = {status:{state:'disconnected'}, antidpi:{local:true, mobile:true}};
+    loadState = async () => { appState.status.state = 'connected'; };
+    await toggleVPN();
+    assert.deepEqual(writes, [], 'stale enable must neither start nor stop AntiDPI');
+    loadState = async () => { appState.status.state = 'disconnected'; };
+    await toggleVPN();
+    assert.deepEqual(writes, [], 'stale disable must not start AntiDPI');
+    ({api, loadState, changeConnection, saveSettings} = original);
+    appState = null;
+  }
+  const previousHasAttribute = document.documentElement.hasAttribute;
+  {
+    const messages = [];
+    const query = document.querySelector;
+    androidPort = {postMessage: value => messages.push(value)};
+    uiStarted = true;
+    document.hasFocus = () => true;
+    document.querySelector = () => null;
+    for (const state of ['connecting','error','disconnected']) {
+      appState = {status:{state}};
+      maybeOfferAlwaysOn();
+    }
+    appState = {status:{state:'connected', routing_mode:'antidpi'}};
+    maybeOfferAlwaysOn();
+    appState = {status:{state:'connected', routing_mode:'proxy'},antidpi:{local:true}};
+    maybeOfferAlwaysOn();
+    appState.antidpi.local = false;
+    hostVisible = false;
+    maybeOfferAlwaysOn();
+    hostVisible = true;
+    document.querySelector = () => ({});
+    maybeOfferAlwaysOn();
+    assert.equal(messages.length,0);
+    document.querySelector = () => null;
+    maybeOfferAlwaysOn();
+    alwaysOnChecked = true;
+    maybeOfferAlwaysOn();
+    openAlwaysOnSettings();
+    assert.equal(messages.join(','),'always-on-check,always-on-settings');
+    document.querySelector = query;
+    alwaysOnChecked = uiStarted = false;
+    androidPort = appState = null;
+  }
+  applyPlatformUI('android',false);
+  assert.equal(document.getElementById('rowAlwaysOn').hidden,true);
+  assert.equal(document.getElementById('rowVideoTransport').hidden,false);
+  assert.equal(document.getElementById('batteryStatusTag').textContent,t('settings.tvUnknown'));
+  assert.equal(document.getElementById('tvBackgroundHint').textContent,t('settings.tvManaged'));
+  updateTVBackground('tv-status:false:false');
+  applyPlatformUI('android',false);
+  assert.equal(document.getElementById('batteryStatusTag').textContent,t('settings.tvAllowed'));
+  assert(document.getElementById('tvBackgroundHint').textContent.includes(t('settings.tvNoVpnPanel')));
+  updateTVBackground('tv-status:true:true');
+  assert.equal(document.getElementById('batteryOptBtn').textContent,t('settings.batteryConfigure'));
+  applyPlatformUI('android',true);
+  assert.equal(document.getElementById('batteryStatusTag').textContent,t('settings.batteryRestricted'));
+  assert.equal(document.getElementById('tvBackgroundHint').textContent,t('settings.tvExempt'));
+  tvBackgroundStatus = null;
+  const subscription = {source_id:'example',key:'selected-subscription'};
+  assert(!sourceActions(subscription,'example').includes('data-more='), 'TV cannot open a camera');
+  document.documentElement.hasAttribute = attr => attr === 'data-android';
+  applyPlatformUI('android',false);
+  assert.equal(document.getElementById('rowAlwaysOn').hidden,false);
+  assert.equal(document.getElementById('rowVideoTransport').hidden,false);
+  assert.equal(document.getElementById('batteryStatusTag').textContent,t('settings.batteryRestricted'));
+  const localSource = {source_id:'manual',key:'manual-key',name:'Local'};
+  const localNaive = {id:'naive-id',source_id:'example',protocol:'naive',name:'Proxy'};
+  appState = {sources:[subscription,localSource],nodes:[localNaive],config:{}};
+  assert(sourceActions(localSource,'example').includes('data-more="manual-key"'));
+  const actions=sourceActions(subscription,'example');
+  assert(actions.includes('data-more="selected-subscription"') && !actions.includes('data-rename') && !actions.includes('data-remove'));
+  for (const [more,renameHidden,removeHidden] of [['selected-subscription',false,false],['manual-key',true,false],[localTVKey(localNaive),true,true]]) {
+    openSourceActions({dataset:{more},focus() {}});
+    assert.equal(elements.get('actionsRename').hidden,renameHidden);
+    assert.equal(elements.get('actionsRemove').hidden,removeHidden);
+    assert(closeTopModal());
+  }
+  appState = null;
+  document.documentElement.hasAttribute = previousHasAttribute;
+  const box = (left, top, width = 40) => ({left, top, right:left + width, bottom:top + 40});
+  const icon = box(400, 60);
+  assert.equal(tvDistance(icon, box(400, 0), 'ArrowDown'), Infinity);
+  assert.equal(tvDistance(icon, box(340, 120), 'ArrowLeft'), Infinity);
+  assert(tvDistance(icon, box(0, 110, 460), 'ArrowDown') < tvDistance(icon, box(400, 170), 'ArrowDown'));
+  assert(tvDistance(icon, box(340, 60), 'ArrowLeft') < tvDistance(icon, box(260, 60), 'ArrowLeft'));
+  const pause = box(870, 30);
+  assert(tvDistance(pause, box(680, 90, 80), 'ArrowDown') < tvDistance(pause, box(800, 148, 240), 'ArrowDown'),
+    'the TV remote must reach log tabs before search');
   const example = {name:'<test>',id:'safe',enabled:true,strategy:'direct',
     resources:[{host:'example.org',suffix:true,test:true}]};
   dpiData = {config:{assist:true,services:[example]},strategies:['direct','multisplit:pos=2'],running:true};

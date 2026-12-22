@@ -31,6 +31,7 @@ type settingsStore struct {
 
 func defaultConfig() UserConfig {
 	return UserConfig{
+		VideoTransport:      "auto",
 		SourcePolicyVersion: 1,
 		ClashAPIAddr:        "127.0.0.1:9090",
 		Theme:               "light",
@@ -123,6 +124,7 @@ type UserConfig struct {
 	DefaultPingMode      string            `json:"default_ping_mode,omitempty"` // "connect" (default), "tcp", "icmp"
 	ProxyDNSServers      []string          `json:"proxy_dns_servers,omitempty"` // DNS servers used in global PROXY mode
 	AllowInsecureTLS     bool              `json:"allow_insecure_tls"`          // optional user opt-in to skip TLS cert verification globally (default false)
+	VideoTransport       string            `json:"video_transport"`
 	AutoStart            bool              `json:"auto_start"`
 	AutoConnect          bool              `json:"auto_connect"`
 	AutoRecover          bool              `json:"auto_recover"`
@@ -158,7 +160,7 @@ func (m *settingsStore) loadConfig() error {
 	if err != nil {
 		return err
 	}
-	var cfg UserConfig
+	cfg := UserConfig{AutoStart: m.cfg.AutoStart}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		// M12: Preserve corrupted config file with restricted permissions and refuse silent reset.
 		corruptPath := cfgPath + ".corrupt"
@@ -168,6 +170,12 @@ func (m *settingsStore) loadConfig() error {
 	// Preserve sensible defaults when upgrading older user_config.json without newer keys.
 	var rawFields map[string]json.RawMessage
 	if json.Unmarshal(data, &rawFields) == nil {
+		if cfg.VideoTransport != "auto" && cfg.VideoTransport != "tcp" && cfg.VideoTransport != "free" {
+			cfg.VideoTransport = "auto"
+			if string(rawFields["tv_video_tcp"]) == "true" {
+				cfg.VideoTransport = "tcp"
+			}
+		}
 		if _, ok := rawFields["minimize_to_tray"]; !ok {
 			cfg.MinimizeToTray = true
 		}

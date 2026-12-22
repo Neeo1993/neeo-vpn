@@ -36,12 +36,26 @@ android {
         applicationId = "com.neeovpn.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 900
+        // Reserve the last slot of each thousand for the stable APK.
+        versionCode = 900999
         versionName = "0.9.0"
+        providers.gradleProperty("neeoTestNumber").orNull?.let { value ->
+            val number = value.toInt()
+            require(number in 1..998)
+            versionCode = versionCode!! - 999 + number
+            versionName = "$versionName.$number"
+        }
 
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+
+    buildFeatures { buildConfig = true }
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") { dimension = "device" }
+        create("tv") { dimension = "device" }
     }
 
     signingConfigs {
@@ -90,11 +104,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.webkit:webkit:1.13.0")
+    implementation("com.google.zxing:core:3.5.3")
+    add("phoneImplementation", "com.journeyapps:zxing-android-embedded:4.3.0")
     testImplementation("junit:junit:4.13.2")
 }
 
 // Allow debug builds without release credentials. Never silently sign a release with a debug key.
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+tasks.matching { it.name in setOf("prePhoneReleaseBuild", "preTvReleaseBuild") }.configureEach {
     doFirst {
         check(hasReleaseSigning) { "Для release и make build-test требуется ключ подписи Neeo VPN. Для локальной отладки доступен assembleDebug." }
     }

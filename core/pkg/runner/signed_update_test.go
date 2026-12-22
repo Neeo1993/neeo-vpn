@@ -95,6 +95,35 @@ func TestSignedUpdate(t *testing.T) {
 		}
 		code = 200
 	}
+	t.Run("mobile variants", func(t *testing.T) {
+		entries := append([]map[string]string{}, assets...)
+		for _, name := range []string{release.MobileManifest, release.MobileSignature, release.TVName} {
+			entries = append(entries, map[string]string{"name": name, "browser_download_url": base + name})
+		}
+		api(entries)
+		defer api(assets)
+		mobile := release.Manifest{Schema: release.MobileSchema, Version: version, Files: release.MobileTargets()}
+		for i := range mobile.Files {
+			mobile.Files[i].SHA256 = manifest.Files[1].SHA256
+			mobile.Files[i].Size = manifest.Files[1].Size
+		}
+		raw, _ := json.MarshalIndent(mobile, "", "  ")
+		raw = append(raw, '\n')
+		files[base+release.MobileManifest] = raw
+		files[base+release.MobileSignature] = ed25519.Sign(key, raw)
+		for _, target := range mobile.Files {
+			got := check(target.Platform, target.Arch, "1.0.0", pub)
+			if !got.Available || got.file != target || got.DownloadURL != base+target.Name {
+				t.Fatal(got)
+			}
+		}
+		files[base+release.MobileSignature][0]++
+		if check("android-tv", release.UniversalARM, "1.0.0", pub).Available ||
+			check("android", release.UniversalARM, "1.0.0", pub).Available ||
+			!check("android", "arm64", "1.0.0", pub).Available {
+			t.Fatal("mixed legacy and mobile manifests")
+		}
+	})
 	if check("windows", "amd64", version, pub).Available || check("windows", "amd64", "2.0.0", pub).Available ||
 		check("windows", "arm64", "1.0.0", pub).Available || check("windows", "amd64", "1.0.0", other).Available {
 		t.Fatal("version, target or trust check failed")
@@ -189,7 +218,7 @@ func TestLocalUpdateBundle(t *testing.T) {
 	base := ReleasesPageURL + "/download/" + tag + "/"
 	var assets []map[string]string
 	urls := map[string]string{}
-	for _, name := range []string{release.ManifestName, release.SignatureName, release.WindowsName, release.AndroidName} {
+	for _, name := range []string{release.ManifestName, release.SignatureName, release.WindowsName, release.AndroidName, release.TVName, release.MobileManifest, release.MobileSignature} {
 		urls[base+name] = filepath.Join(dir, name)
 		assets = append(assets, map[string]string{"name": name, "browser_download_url": base + name})
 	}
@@ -207,7 +236,7 @@ func TestLocalUpdateBundle(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: body, ContentLength: -1}, nil
 	})}
-	for _, target := range release.Targets() {
+	for _, target := range append(release.Targets(), release.MobileTargets()...) {
 		info := checkRelease(t.Context(), client, ReleasesLatestAPIURL, "0.7.4", target.Platform, target.Arch, release.TrustedKeys())
 		if !info.Available || info.file.Name != target.Name {
 			t.Fatalf("missing update: %s", info.Error)

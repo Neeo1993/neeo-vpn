@@ -61,7 +61,8 @@ function updateStatusUI(st, cfg, nodes) {
   btn.hidden = empty;
   const firstUse = empty && !appState.sources?.length;
   const add = document.getElementById('addSourceBtn');
-  const target = document.querySelector(firstUse ? '#view-home .conn-panel' : '#view-home .page-head');
+  const actions = document.documentElement.hasAttribute('data-tv') ? '.server-head .row' : '.page-head';
+  const target = document.querySelector('#view-home ' + (firstUse ? '.conn-panel' : actions));
   if (target?.appendChild && add.parentElement !== target) target.appendChild(add);
   add.classList.toggle('accent', firstUse);
   add.classList.toggle('sec', !firstUse);
@@ -89,6 +90,7 @@ function updateStatusUI(st, cfg, nodes) {
   const edit = document.getElementById('homeEditConfLink');
   edit.hidden = mode !== 'config' || empty;
   if (appState?.antidpi) dpiHome(local, isOn, btn, lbl);
+  if (stateUnavailable) showStateUnavailable();
   edit.textContent = profileName ? t('status.rulesPrefix', { name: profileName }) : t('status.chooseRuleSet');
 }
 

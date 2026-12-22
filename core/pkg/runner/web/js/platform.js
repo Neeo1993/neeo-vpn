@@ -78,17 +78,52 @@ async function toggleSidebar() {
   }
 }
 
+let alwaysOnChecked = false;
+function maybeOfferAlwaysOn() {
+  if (!androidPort || alwaysOnChecked || !foreground() || !document.hasFocus()) return;
+  const status = appState?.status;
+  if (status?.state !== 'connected' || status.routing_mode === 'antidpi' || appState.antidpi?.local) return;
+  if (document.querySelector('.modal-backdrop.open, dialog[open]')) return;
+  androidPort.postMessage('always-on-check');
+}
+
+function openAlwaysOnSettings() {
+  androidPort?.postMessage('always-on-settings');
+}
+
+let tvBackgroundStatus = null;
+function updateTVBackground(message) {
+  const match = /^tv-status:(true|false|null):(true|false)$/.exec(message);
+  if (!match || !document.documentElement.hasAttribute('data-tv')) return;
+  tvBackgroundStatus = {restricted:match[1], settings:match[2] === 'true'};
+  if (appState) applyPlatformUI(appState.platform, !!appState.battery_unrestricted);
+}
+
 function applyPlatformUI(platform, batteryUnrestricted) {
   const isAndroid = platform === 'android';
   document.getElementById('checkDpiLog').hidden = isAndroid || !appState?.antidpi;
   document.getElementById('exportDpiLog').textContent = isAndroid ? t('common.share') : t('common.download');
   document.getElementById('exportReport').textContent = isAndroid ? t('common.share') : t('common.download');
   document.getElementById('rowMinimizeToTray').style.display = isAndroid ? 'none' : '';
+  document.getElementById('rowVideoTransport').hidden = !isAndroid;
+  document.getElementById('videoHint').hidden = !isAndroid;
+  document.getElementById('rowAlwaysOn').hidden = !isAndroid || document.documentElement.hasAttribute('data-tv');
   document.getElementById('rowAndroidBattery').style.display = isAndroid ? '' : 'none';
   if (isAndroid) {
     const tag = document.getElementById('batteryStatusTag');
     const btn = document.getElementById('batteryOptBtn');
-    if (batteryUnrestricted) {
+    if (document.documentElement.hasAttribute('data-tv')) {
+      const restricted = tvBackgroundStatus?.restricted;
+      const hint = document.getElementById('tvBackgroundHint');
+      tag.textContent = t(restricted === 'true' ? 'settings.batteryRestricted' :
+        restricted === 'false' ? 'settings.tvAllowed' : 'settings.tvUnknown');
+      tag.className = restricted === 'true' ? 'tag warn' : restricted === 'false' ? 'tag direct' : 'tag';
+      const lines = [t(batteryUnrestricted ? 'settings.tvExempt' : 'settings.tvManaged')];
+      if (tvBackgroundStatus?.settings === false) lines.push(t('settings.tvNoVpnPanel'));
+      hint.textContent = lines.join(' ');
+      hint.hidden = false;
+      btn.textContent = t('settings.batteryConfigure');
+    } else if (batteryUnrestricted) {
       tag.textContent = t('settings.batteryUnrestricted');
       tag.className = 'tag direct';
       btn.textContent = t('settings.batteryConfigure');
@@ -118,6 +153,10 @@ function applyPlatformUI(platform, batteryUnrestricted) {
 
 async function requestBatteryUnrestricted() {
   try {
+    if (document.documentElement.hasAttribute('data-tv') && androidPort) {
+      androidPort.postMessage('tv-background:' + document.getElementById('autoStart').checked);
+      return;
+    }
     await api('/api/android/battery-optimization', 'POST');
   } catch (e) {
     toast(t('common.errorPrefix', { msg: e.message }));

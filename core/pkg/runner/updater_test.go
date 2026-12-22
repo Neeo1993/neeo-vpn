@@ -16,6 +16,11 @@ func TestIsNewerVersion(t *testing.T) {
 		cur  string
 		want bool
 	}{
+		{"v0.9.0", "0.9.0.1", true},
+		{"0.9.0.1", "0.9.0", false},
+		{"0.9.0.10", "0.9.0.9", true},
+		{"0.8.9", "0.9.0.1", false},
+		{"0.9.1", "0.9.0.998", true},
 		{"v0.5", "0.5.0", false},
 		{"0.5.0", "0.5", false},
 		{"v0.5.1", "0.5.0", true},

@@ -1,5 +1,7 @@
 package runner
 
+import "errors"
+
 // Only editable fields can cross the general settings boundary. Pointers
 // distinguish omitted keys from false, zero and explicit empty lists.
 type settingsPatch struct {
@@ -14,6 +16,7 @@ type settingsPatch struct {
 	DefaultPingMode      *string     `json:"default_ping_mode,omitempty"`
 	ProxyDNSServers      *[]string   `json:"proxy_dns_servers,omitempty"`
 	AllowInsecureTLS     *bool       `json:"allow_insecure_tls"`
+	VideoTransport       *string     `json:"video_transport"`
 	AutoStart            *bool       `json:"auto_start"`
 	AutoConnect          *bool       `json:"auto_connect"`
 	AutoRecover          *bool       `json:"auto_recover"`
@@ -64,6 +67,14 @@ func (p settingsPatch) apply(cfg *UserConfig) error {
 	}
 	if p.AllowInsecureTLS != nil {
 		cfg.AllowInsecureTLS = *p.AllowInsecureTLS
+	}
+	if p.VideoTransport != nil {
+		switch *p.VideoTransport {
+		case "auto", "tcp", "free":
+			cfg.VideoTransport = *p.VideoTransport
+		default:
+			return errors.New("invalid video transport")
+		}
 	}
 	if p.AutoStart != nil {
 		cfg.AutoStart = *p.AutoStart

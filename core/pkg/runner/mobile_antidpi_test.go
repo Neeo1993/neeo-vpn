@@ -107,3 +107,19 @@ func TestAndroidLocalWithoutServers(t *testing.T) {
 		t.Fatal(started, err)
 	}
 }
+
+func TestWidgetRouteUsesAppliedMode(t *testing.T) {
+	cfg := UserConfig{RoutingMode: "direct"}
+	st := engine.StatusSnapshot{State: engine.StateConnected, RoutingMode: "config", ActiveConfName: "PROXY"}
+	if WidgetRoute(st, cfg) != "config" || ActiveRouteLabel(st, cfg) != "PROXY" {
+		t.Fatal("profile name confused with routing mode")
+	}
+	st.State = engine.StateDisconnected
+	if WidgetRoute(st, cfg) != "direct" {
+		t.Fatal("missing selected mode")
+	}
+	st.RoutingMode = "antidpi"
+	if WidgetRoute(st, cfg) != "antidpi" {
+		t.Fatal("local mode")
+	}
+}

@@ -16,14 +16,19 @@ import (
 )
 
 const (
-	ManifestName  = "update-manifest.json"
-	SignatureName = "update-manifest.sig"
-	WindowsName   = "neeo-vpn-setup.exe"
-	AndroidName   = "neeo-vpn-android-arm64.apk"
-	Schema        = "neeo-vpn/update/v1"
-	MaxManifest   = 16 << 10
-	MaxSignature  = 4 * ed25519.SignatureSize
-	MaxPackage    = 250 << 20
+	ManifestName    = "update-manifest.json"
+	SignatureName   = "update-manifest.sig"
+	WindowsName     = "neeo-vpn-setup.exe"
+	AndroidName     = "neeo-vpn-android-arm64.apk"
+	TVName          = "neeo-vpn-android-tv.apk"
+	MobileManifest  = "android-manifest.json"
+	MobileSignature = "android-manifest.sig"
+	MobileSchema    = "neeo-vpn/android/v1"
+	UniversalARM    = "armeabi-v7a+arm64-v8a"
+	Schema          = "neeo-vpn/update/v1"
+	MaxManifest     = 16 << 10
+	MaxSignature    = 4 * ed25519.SignatureSize
+	MaxPackage      = 250 << 20
 )
 
 //go:embed keys.txt
@@ -58,6 +63,12 @@ func Targets() []File {
 	return []File{{Platform: "windows", Arch: "amd64", Name: WindowsName}, {Platform: "android", Arch: "arm64", Name: AndroidName}}
 }
 
+// Older clients require exactly two entries in the original manifest.
+// Keep that manifest byte-compatible and sign both Android variants separately.
+func MobileTargets() []File {
+	return []File{{Platform: "android", Arch: UniversalARM, Name: AndroidName}, {Platform: "android-tv", Arch: UniversalARM, Name: TVName}}
+}
+
 var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 
 func ValidVersion(version string) bool { return versionPattern.MatchString(version) }
@@ -65,6 +76,14 @@ func ValidVersion(version string) bool { return versionPattern.MatchString(versi
 // Verify authenticates the exact bytes before parsing. Multiple detached
 // signatures allow overlapping releases during a planned key rotation.
 func Verify(raw, sigs []byte, version string, trusted []ed25519.PublicKey) (Manifest, error) {
+	return verify(raw, sigs, version, trusted, Schema, Targets())
+}
+
+func VerifyMobile(raw, sigs []byte, version string, trusted []ed25519.PublicKey) (Manifest, error) {
+	return verify(raw, sigs, version, trusted, MobileSchema, MobileTargets())
+}
+
+func verify(raw, sigs []byte, version string, trusted []ed25519.PublicKey, schema string, targets []File) (Manifest, error) {
 	var empty Manifest
 	if len(raw) > MaxManifest || len(sigs) > MaxSignature || len(sigs)%ed25519.SignatureSize != 0 {
 		return empty, errors.New("неверный размер манифеста или подписи")
@@ -83,7 +102,7 @@ func Verify(raw, sigs []byte, version string, trusted []ed25519.PublicKey) (Mani
 		return empty, errors.New("подлинность обновления не подтверждена")
 	}
 	var m Manifest
-	if json.Unmarshal(raw, &m) != nil || m.Schema != Schema || !ValidVersion(version) || m.Version != version || len(m.Files) != len(Targets()) {
+	if json.Unmarshal(raw, &m) != nil || m.Schema != schema || !ValidVersion(version) || m.Version != version || len(m.Files) != len(targets) {
 		return empty, errors.New("неверный манифест или версия обновления")
 	}
 	// The publisher emits a single canonical encoding (no duplicate/unknown fields).
@@ -91,7 +110,7 @@ func Verify(raw, sigs []byte, version string, trusted []ed25519.PublicKey) (Mani
 	if !bytes.Equal(raw, append(canonical, '\n')) {
 		return empty, errors.New("неверный формат манифеста")
 	}
-	for i, t := range Targets() {
+	for i, t := range targets {
 		f := m.Files[i]
 		hash, err := hex.DecodeString(f.SHA256)
 		if t.Platform != f.Platform || t.Arch != f.Arch || t.Name != f.Name || f.Size < 1<<20 || f.Size > MaxPackage || err != nil || len(hash) != sha256.Size || f.SHA256 != hex.EncodeToString(hash) {
@@ -108,7 +127,7 @@ func (f File) Inspect(src io.Reader, dst io.Writer) (File, error) {
 		limit = MaxPackage
 	}
 	var magic [2]byte
-	if _, err := io.ReadFull(src, magic[:]); err != nil || (f.Name == WindowsName && string(magic[:]) != "MZ") || (f.Name == AndroidName && string(magic[:]) != "PK") {
+	if _, err := io.ReadFull(src, magic[:]); err != nil || (f.Name == WindowsName && string(magic[:]) != "MZ") || ((f.Name == AndroidName || f.Name == TVName) && string(magic[:]) != "PK") {
 		return f, errors.New("неверный формат пакета обновления")
 	}
 	h := sha256.New()

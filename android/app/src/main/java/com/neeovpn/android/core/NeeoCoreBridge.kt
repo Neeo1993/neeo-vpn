@@ -10,7 +10,7 @@ interface CoreCallback {
     fun findConnectionOwner(proto: Int, srcIp: String, srcPort: Int, dstIp: String, dstPort: Int): String
     fun startDefaultInterfaceMonitor()
     fun stopDefaultInterfaceMonitor()
-    fun onStatusChanged(state: String, node: String, mode: String)
+    fun onStatusChanged(state: String, node: String, mode: String, route: String)
     fun openExternalUrl(url: String)
     fun listAppsJson(): String
     fun isIgnoringBatteryOptimizations(): Boolean
@@ -24,7 +24,7 @@ object NeeoCoreBridge {
     }
 
     @JvmStatic
-    external fun nativeStartCore(dataDir: String, callback: CoreCallback): String
+    external fun nativeStartCore(dataDir: String, callback: CoreCallback, tv: Boolean): String
 
     @JvmStatic
     external fun nativeStartVpn(): String

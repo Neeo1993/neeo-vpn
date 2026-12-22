@@ -52,8 +52,14 @@ func run(args []string) error {
 		return fmt.Errorf("usage: release sign VERSION DIR KEY [SECOND_KEY] | release verify VERSION DIR")
 	}
 	op, version, dir := args[0], args[1], args[2]
-	m := release.Manifest{Schema: release.Schema, Version: version}
-	for _, target := range release.Targets() {
+	if err := process(op, version, dir, args[3:], release.Schema, release.Targets(), release.ManifestName, release.SignatureName, release.Verify); err != nil {
+		return err
+	}
+	return process(op, version, dir, args[3:], release.MobileSchema, release.MobileTargets(), release.MobileManifest, release.MobileSignature, release.VerifyMobile)
+}
+func process(op, version, dir string, keys []string, schema string, targets []release.File, manifestName, signatureName string, verify func([]byte, []byte, string, []ed25519.PublicKey) (release.Manifest, error)) error {
+	m := release.Manifest{Schema: schema, Version: version}
+	for _, target := range targets {
 		f, err := os.Open(filepath.Join(dir, target.Name))
 		if err != nil {
 			return err
@@ -70,11 +76,11 @@ func run(args []string) error {
 		return err
 	}
 	encoded = append(encoded, '\n')
-	path, sigPath := filepath.Join(dir, release.ManifestName), filepath.Join(dir, release.SignatureName)
+	path, sigPath := filepath.Join(dir, manifestName), filepath.Join(dir, signatureName)
 	if op == "sign" {
 		var sigs []byte
-		seen := make(map[string]struct{}, len(args[3:]))
-		for _, keyPath := range args[3:] {
+		seen := make(map[string]struct{}, len(keys))
+		for _, keyPath := range keys {
 			key, err := readKey(keyPath)
 			if err != nil {
 				return err
@@ -86,7 +92,7 @@ func run(args []string) error {
 			seen[pubKey] = struct{}{}
 			sigs = append(sigs, ed25519.Sign(key, encoded)...)
 		}
-		if _, err = release.Verify(encoded, sigs, version, release.TrustedKeys()); err != nil {
+		if _, err = verify(encoded, sigs, version, release.TrustedKeys()); err != nil {
 			return err
 		}
 		if err = os.WriteFile(path, encoded, 0644); err != nil {
@@ -104,7 +110,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = release.Verify(raw, sig, version, release.TrustedKeys()); err != nil {
+	if _, err = verify(raw, sig, version, release.TrustedKeys()); err != nil {
 		return err
 	}
 	if !bytes.Equal(raw, encoded) {

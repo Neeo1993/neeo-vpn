@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import androidx.core.content.ContextCompat
+import com.neeovpn.android.BuildConfig
 import org.json.JSONObject
 import java.io.File
 
@@ -22,7 +23,7 @@ class BootReceiver : BroadcastReceiver() {
             if (act == Intent.ACTION_MY_PACKAGE_REPLACED) {
                 json.optBoolean("auto_connect", true)
             } else {
-                json.optBoolean("auto_start", false)
+                json.optBoolean("auto_start", BuildConfig.FLAVOR == "tv")
             }
         } catch (_: Throwable) {
             false

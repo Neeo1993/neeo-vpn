@@ -236,7 +236,7 @@ func (m *Manager) startLocalLocked(ctx context.Context, test bool, id string) er
 		hooks.AfterStop()
 		return errors.New("busy")
 	}
-	if err := m.orch.StartLocal(opCtx, m.dpi); err != nil {
+	if err := m.orch.StartLocal(opCtx, m.dpi, m.GetConfig().VideoTransport); err != nil {
 		hooks.AfterStop()
 		return err
 	}

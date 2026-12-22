@@ -125,6 +125,48 @@ function removeButton(source, name) {
     + '" data-remove="' + esc(source.key) + '">' + deleteIcon + '</button>';
 }
 
+function sourceActions(source, name) {
+  if (!source) return '';
+  if (!phoneUI()) return renameButton(source, name) + removeButton(source, name);
+  return moreButton(source.key, name);
+}
+
+function moreButton(key, name) {
+  const label = esc(t('group.more', {name}));
+  return '<button type="button" class="node-ping-btn" data-more="' + esc(key)
+    + '" aria-haspopup="dialog" aria-label="' + label + '" title="' + label + '">'
+    + '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">'
+    + '<circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>';
+}
+
+let sourceOpener = null;
+function openSourceActions(button) {
+  const selected = sourceSelection(button.dataset.more);
+  if (!phoneUI() || !selected || sourceBusy || busyConnecting) return;
+  sourceOpener = button;
+  document.getElementById('actionsTitle').textContent = selected.name;
+  document.getElementById('actionsRename').hidden = selected.manual;
+  document.getElementById('actionsRemove').hidden = !selected.removable;
+  document.getElementById('sourceActionsModal').classList.add('open');
+  document.getElementById('actionsSend').focus();
+}
+
+function closeSourceActions() {
+  document.getElementById('sourceActionsModal').classList.remove('open');
+  sourceOpener?.focus({preventScroll:true});
+  sourceOpener = null;
+}
+
+function runSourceAction(action) {
+  const opener = sourceOpener;
+  closeSourceActions();
+  if (!opener || sourceBusy || busyConnecting) return;
+  const key = opener.dataset.more;
+  if (action === 'send') scanTV(key);
+  if (action === 'rename') openRenameModal(key);
+  if (action === 'remove') removeSource(opener);
+}
+
 function renderNodes(nodes, refresh = null) {
   pingTags.clear();
   const activeId = selectedNodeID();
@@ -177,7 +219,8 @@ function renderNodes(nodes, refresh = null) {
         + '<span data-ping="' + id + '">' + renderPingTag(n.id) + '</span>'
         + '<button type="button" class="node-ping-btn" title="' + esc(t('group.pingServer')) + '" aria-label="' + esc(t('group.pingServerAria', { name: n.name })) + '" '
         + (pingPending[n.id] ? 'disabled ' : '') + 'data-test-node="' + id + '">' + pingIcon + '</button>'
-        + (item ? removeButton(item, n.name) : '') + '</div>';
+        + (item ? sourceActions(item, n.name) :
+          phoneUI() && n.protocol === 'naive' && n.source_id !== 'manual' ? moreButton(localTVKey(n), n.name) : '') + '</div>';
     }).join('');
     const displayName = grp.key === LOCAL_CONNECTIONS_GROUP ? t('group.local')
       : (grp.name === 'Подписка' ? t('group.subscription') : grp.name);
@@ -187,8 +230,7 @@ function renderNodes(nodes, refresh = null) {
       + '<div class="group-actions"><button type="button" class="node-ping-btn group-ping" data-test-group="' + gIdx + '" aria-label="' + esc(t('group.pingGroupAria', { name: displayName })) + '" '
       + (groupBusy ? 'disabled ' : '') + 'title="' + esc(t('group.pingGroup')) + '">' + pingIcon + '</button>'
       + (src ? refreshSubButton(src, displayName) : '')
-      + renameButton(src, displayName)
-      + (src ? removeButton(src, displayName) : '') + '</div></div><div class="list">' + rows + '</div></div>';
+      + sourceActions(src, displayName) + '</div></div><div class="list">' + rows + '</div></div>';
   });
 
   // A collapsed group, a failed download or a Naive-only subscription must not
@@ -203,7 +245,7 @@ function renderNodes(nodes, refresh = null) {
     const name = src.source_id === 'manual' ? src.name :
       (appState.config?.subscription_names?.[src.source_id] || src.name) + ' · #' + (index + 1);
     return '<div class="list-row server-row"><div class="list-main"><div class="node-name">' + esc(name)
-      + '</div><div class="list-meta">' + esc(desc) + '</div></div>' + refreshSubButton(src, name) + renameButton(src, name) + removeButton(src, name) + '</div>';
+      + '</div><div class="list-meta">' + esc(desc) + '</div></div>' + refreshSubButton(src, name) + sourceActions(src, name) + '</div>';
   }).join('');
   const extras = extra ? '<div class="list">' + extra + '</div>' : '';
   if (patchGroups) {
@@ -343,7 +385,7 @@ function updateSourceButtons() {
   document.querySelectorAll('[data-refresh-sub]').forEach(btn => showRefreshProgress(btn, btn.dataset.refreshSub));
   refresh.disabled = sourceBusy || busyConnecting;
   document.getElementById('addSourceBtn').disabled = sourceBusy || busyConnecting || !appState;
-  document.querySelectorAll('[data-remove], [data-refresh-sub], [data-rename]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
+  document.querySelectorAll('[data-remove], [data-refresh-sub], [data-rename], [data-more]').forEach(btn => btn.disabled = sourceBusy || busyConnecting);
 }
 
 let renameKey = '';
@@ -365,7 +407,7 @@ function openRenameModal(key) {
 function closeRenameModal() {
   if (sourceBusy) return;
   document.getElementById('renameModal').classList.remove('open');
-  const button = Array.from(document.querySelectorAll('[data-rename]')).find(b => b.dataset.rename === renameKey);
+  const button = Array.from(document.querySelectorAll('[data-rename], [data-more]')).find(b => (b.dataset.rename || b.dataset.more) === renameKey);
   renameKey = '';
   (button || document.getElementById('addSourceBtn')).focus({preventScroll:true});
 }
@@ -493,7 +535,7 @@ async function refreshSubscriptions(sourceId = '', added = false) {
 
 async function removeSource(button) {
   if (sourceBusy || busyConnecting) return;
-  const source = appState.sources.find(s => s.key === button.dataset.remove);
+  const source = appState.sources.find(s => s.key === (button.dataset.remove || button.dataset.more));
   if (!source) return;
   const manual = source.source_id === 'manual';
   const name = button.closest('.node-group-head, .server-row')?.querySelector('.node-group-name, .node-name')?.textContent || source.name;
@@ -525,7 +567,8 @@ document.getElementById('homeNodes').addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.disabled) return;
   const action = button.dataset;
-  if (action.rename) openRenameModal(action.rename);
+  if (action.more) openSourceActions(button);
+  else if (action.rename) openRenameModal(action.rename);
   else if (action.remove) removeSource(button);
   else if (action.refreshSub) return refreshSubscriptions(action.refreshSub);
   else if (action.select) selectNode(action.select);
@@ -541,7 +584,7 @@ function closeTopModal() {
   }
   const modal = document.querySelector('.modal-backdrop.open');
   if (!modal) return false;
-  const close = {renameModal:closeRenameModal, sourceModal:closeSourceModal, addConfModal:closeAddConfigModal,
+  const close = {sourceActionsModal:closeSourceActions, pairModal:closePairModal, renameModal:closeRenameModal, sourceModal:closeSourceModal, addConfModal:closeAddConfigModal,
     appsPickerModal:closeAppsPickerModal, aboutModal:closeAboutModal, supportAuthorModal:closeSupportAuthorModal}[modal.id];
   if (close) close();
   return !!close;
@@ -556,12 +599,12 @@ document.getElementById('sourceModal').addEventListener('keydown', e => {
     addSource();
   }
 });
-for (const modal of ['sourceModal', 'renameModal']) {
+for (const modal of ['sourceModal', 'renameModal', 'sourceActionsModal']) {
   document.getElementById(modal).addEventListener('keydown', trapModalTab);
 }
 function trapModalTab(e) {
   if (e.key === 'Tab') {
-    const items = Array.from(e.currentTarget.querySelectorAll('button:enabled,textarea,input:enabled'));
+    const items = Array.from(e.currentTarget.querySelectorAll('button:enabled:not([hidden]),textarea,input:enabled'));
     if (!items.length) { e.preventDefault(); return; }
     const i = items.indexOf(document.activeElement);
     e.preventDefault();

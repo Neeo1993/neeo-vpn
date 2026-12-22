@@ -31,8 +31,8 @@
 | `make check-windows` | Встроенные страницы установщика и деинсталлятора через Node.js, тесты установщика, `go vet` и кросс-компиляция для Windows amd64 |
 | `make check-android` | Проверка обёртки Gradle и модульные тесты Android с JDK 17 |
 | `make build-test-windows` | Тестовый установщик Windows и соответствующий ему `Test-Neeo.cmd` без сборки APK |
-| `make build-test` | Локальные `neeo-vpn-setup-test.exe` и `neeo-vpn-android-arm64-test.apk` без публикации |
-| `make build-release`, затем `make verify-release` | Полный подписанный комплект из четырёх файлов и его проверка до тегирования |
+| `make build-test` | Локальные `neeo-vpn-setup-test.exe`, `neeo-vpn-android-phone-test.apk` и `neeo-vpn-android-tv-test.apk` без публикации |
+| `make build-release`, затем `make verify-release` | Полный подписанный комплект из семи файлов и его проверка до тегирования |
 
 - [CI](.github/workflows/checks.yml) выполняет все три цели `check-*` на `ubuntu-latest` без ключей подписи (`with_purego` не требует линковки с `libcronet.so`, что исключает очереди на `macos-15`). В `tools/release.py` запускать `go vet ./...` для `installer/windows` после `make build-installer-windows`, когда сформированы `assets/*.gz`. Готовые тестовые сборки хранить в `dist/test/<целевая версия>/`, релизные в `dist/release/<версия>/`. Переменная `NEEO_RELEASE_DIR` задаёт точный путь к новому каталогу. При проверке релиза указывать тот же путь.
 - Тестовый APK для основного устройства собирать в варианте `release` с действующим ключом Android и отключённой отладкой. Сверять сертификат, версию, пакет и архитектуру. Если ключ недоступен, остановить сборку. `assembleDebug` использует другой ключ.

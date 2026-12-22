@@ -23,8 +23,8 @@ const (
 	manualSourceID  = "manual"
 )
 
-// AppVersion is the current semantic release version of Neeo VPN.
-const AppVersion = "0.9.0"
+// Android test APKs override AppVersion at link time with X.Y.Z.N.
+var AppVersion = "0.9.0"
 
 // LocalConnectionsGroup is the display group name for NaiveProxy and manually added local servers.
 const LocalConnectionsGroup = "Локальные подключения"
@@ -65,6 +65,15 @@ func (m *Manager) ClashAPISecret() string {
 
 // NewManager creates a Manager storing caches and user_config.json under dataDir.
 func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
+	return newManager(dataDir, orch, false)
+}
+
+// NewAndroidManager applies TV defaults before any migration or preset write.
+func NewAndroidManager(dataDir string, tv bool) (*Manager, error) {
+	return newManager(dataDir, nil, tv)
+}
+
+func newManager(dataDir string, orch *engine.Orchestrator, tv bool) (*Manager, error) {
 	if dataDir == "" {
 		return nil, errors.New("dataDir is required")
 	}
@@ -86,8 +95,10 @@ func NewManager(dataDir string, orch *engine.Orchestrator) (*Manager, error) {
 		uiSession:            GenerateSessionToken()[:16],
 		updateManager:        updateManager{updateInfo: UpdateInfo{CurrentVersion: AppVersion}},
 	}
+	m.cfg.AutoStart = tv
 	if err := m.loadConfig(); err != nil && !os.IsNotExist(err) {
 		m.configCorrupt = true
+		m.cfg.AutoStart = false
 		m.cfg.AutoConnect = false
 		corruptMsg := fmt.Sprintf("user_config.json повреждён (%v); автоподключение приостановлено", err)
 		m.lastWarnings = append(m.lastWarnings, corruptMsg)

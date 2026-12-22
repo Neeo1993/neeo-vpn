@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.neeovpn.android.BuildConfig
 import com.neeovpn.android.service.NeeoTileService
 import com.neeovpn.android.service.NeeoVpnService
 import org.json.JSONArray
@@ -98,7 +99,7 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
             uiSession?.let { return it }
             val dataDir = File(appContext.filesDir, "data")
             dataDir.mkdirs()
-            val res = NeeoCoreBridge.nativeStartCore(dataDir.absolutePath, this)
+            val res = NeeoCoreBridge.nativeStartCore(dataDir.absolutePath, this, BuildConfig.FLAVOR == "tv")
             if (res.startsWith("ERROR:")) {
                 throw IllegalStateException(res.removePrefix("ERROR:"))
             }
@@ -486,10 +487,11 @@ class CoreRuntime(private val appContext: Context) : CoreCallback {
         netMonitorThread = null
     }
 
-    override fun onStatusChanged(state: String, node: String, mode: String) {
+    override fun onStatusChanged(state: String, node: String, mode: String, route: String) {
         lastState = state
         lastNode = node
         lastMode = mode
+        com.neeovpn.android.widget.WidgetSync.status(appContext, state, node, route)
         val svc = NeeoVpnService.activeInstance
         if (svc != null) {
             svc.updateNotification(state, node, mode)

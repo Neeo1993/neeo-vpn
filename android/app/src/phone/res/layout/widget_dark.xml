@@ -1,0 +1,54 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widgetBody" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:paddingLeft="8dp" android:paddingRight="8dp" android:paddingTop="6dp"
+    android:background="@drawable/widget_dark">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:layout_width="24dp" android:layout_height="24dp"
+            android:src="@mipmap/ic_launcher" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/widgetBrand" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content"
+            android:layout_marginStart="6dp" android:text="@string/app_name"
+            android:textSize="13sp" android:fontFamily="sans-serif-medium"
+            android:textColor="#FAFAFA" android:includeFontPadding="false"
+            android:ellipsize="end" android:maxLines="1" />
+    </LinearLayout>
+
+    <TextView android:id="@+id/widgetNode" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="3" android:gravity="center_vertical"
+        android:text="@string/widget_empty" android:textColor="#FAFAFA" android:textSize="18sp"
+        android:fontFamily="sans-serif-medium" android:letterSpacing="-0.02"
+        android:ellipsize="end" android:maxLines="1" android:includeFontPadding="false"
+        android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp"
+        android:autoSizeMaxTextSize="20sp" android:autoSizeStepGranularity="1sp" />
+
+    <TextView android:id="@+id/widgetMode" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:gravity="center_vertical"
+        android:background="@drawable/widget_chip_dark" android:drawableStart="@drawable/widget_route_dark"
+        android:drawablePadding="4dp" android:paddingLeft="5dp" android:paddingRight="5dp"
+        android:paddingTop="2dp" android:paddingBottom="2dp"
+        android:text="@string/widget_rules" android:textColor="#93BAFF"
+        android:textSize="11sp" android:fontFamily="sans-serif-medium"
+        android:includeFontPadding="false" android:maxLines="1" android:ellipsize="end" />
+
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="1dp" android:background="#333437" />
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:id="@+id/widgetDot" android:layout_width="7dp" android:layout_height="7dp"
+            android:src="@drawable/widget_dot_idle" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/widgetStatus" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content"
+            android:layout_marginStart="4dp" android:text="@string/widget_idle"
+            android:textSize="11sp" android:fontFamily="sans-serif-medium"
+            android:textColor="#C0C2CB" android:maxLines="1" android:ellipsize="end"
+            android:includeFontPadding="false" />
+        <ImageView android:id="@+id/widgetToggle" android:layout_width="48dp"
+            android:layout_height="wrap_content" android:paddingTop="6dp" android:paddingBottom="6dp"
+            android:scaleType="fitEnd" android:src="@drawable/widget_off_dark"
+            android:contentDescription="@string/widget_start" />
+    </LinearLayout>
+</LinearLayout>

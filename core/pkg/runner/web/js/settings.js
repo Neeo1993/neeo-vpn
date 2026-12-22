@@ -71,6 +71,7 @@ function collectConfig() {
   cfg.default_ping_mode = document.getElementById('pingMode').value || 'connect';
   cfg.proxy_dns_servers = document.getElementById('proxyDnsServers').value.split(/[\n,]+/).map(s=>s.trim()).filter(Boolean);
   cfg.allow_insecure_tls = document.getElementById('allowInsecureTls').checked;
+  if (androidUI) cfg.video_transport = document.getElementById('videoTransport').value || 'auto';
   cfg.auto_start = document.getElementById('autoStart').checked;
   cfg.auto_connect = document.getElementById('autoConnect').checked;
   cfg.auto_recover = document.getElementById('autoRecover').checked;
@@ -97,15 +98,28 @@ async function saveConfig(section='general') {
 }
 
 async function toggleVPN() {
+  if (stateUnavailable) return;
+  const wasConnected = appState?.status?.state === 'connected';
+  const wasLocal = !!appState?.antidpi?.local;
   await changeConnection(async () => {
+    if (androidUI) {
+      await loadState(false);
+      // A stale button must never invert the user's intended action.
+      if (wasConnected !== (appState.status.state === 'connected') ||
+          wasLocal !== !!appState.antidpi?.local) return;
+    }
     if (appState.status.state === 'connected') {
-      await api('/api/stop', 'POST');
+      if (androidUI && wasLocal) await timedCoreRequest('/api/stop', 'POST', 15000);
+      else await api('/api/stop', 'POST');
       toast(t('status.disconnected'));
     } else {
       if (!await saveSettings()) return;
       if (appState.antidpi?.local && !appState.antidpi.mobile) {
         try { await api('/api/start', 'POST'); }
         catch (e) { throw new Error(I18N[currentLang]['dpi.' + e.message] || e.message || t('dpi.driver')); }
+      } else if (androidUI && wasLocal) {
+        // Allow 60s for VPN permission and 5s for service binding.
+        await timedCoreRequest('/api/start', 'POST', 75000);
       } else await api('/api/start', 'POST');
       toast(t('status.connected'));
     }

@@ -119,6 +119,7 @@ type Controller struct {
 	diagnosticDone  chan struct{}
 	firstService    int
 	events          []LogEvent
+	videoSession    *VideoSession
 	telegram        NativeTelegram
 	telegramEpoch   uint64
 	telegramHistory []TelegramSession
@@ -269,6 +270,8 @@ func (c *Controller) snapshotLocked() Snapshot {
 	var results map[string]Result
 	if raw := c.data.Networks[c.net]; raw != nil {
 		results = maps.Clone(raw)
+		delete(results, videoTLSKey)
+		delete(results, videoQUICKey)
 	}
 	return Snapshot{
 		State: c.state, Config: cloneConfig(c.data.Config), Results: results,
@@ -468,6 +471,13 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 		for _, s := range cfg.Services {
 			for _, old := range c.data.Config.Services {
 				if old.ID == s.ID && reflect.DeepEqual(old.Resources, s.Resources) {
+					if s.ID == "youtube" {
+						for _, key := range []string{videoTLSKey, videoQUICKey} {
+							if r, ok := rs[key]; ok {
+								next[key] = r
+							}
+						}
+					}
 					for _, key := range []string{s.ID, "quic:" + s.ID} {
 						if r, ok := rs[key]; ok {
 							next[key] = r
@@ -487,8 +497,12 @@ func (c *Controller) Save(rev uint64, cfg Config) error {
 			break
 		}
 	}
+	resetVideo := c.videoSession != nil && (cfg.Managed != c.data.Config.Managed || !reflect.DeepEqual(cfg.Services, c.data.Config.Services))
 	if e := c.commit(stored{cfg, networks}, c.net); e != nil {
 		return e
+	}
+	if resetVideo {
+		c.videoSession.clear()
 	}
 	c.state.Revision++
 	c.state.Generation++

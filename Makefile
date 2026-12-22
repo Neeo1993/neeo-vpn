@@ -61,18 +61,25 @@ build-installer-windows: verify-dlls build-app-windows build-uninstaller-windows
 # Android build (requires Android SDK + NDK r29+ with LLVM 21 for static cronet-go linking)
 ANDROID_NDK_HOME ?= $(HOME)/Library/Android/sdk/ndk/29.0.14206865
 ANDROID_HOST_TAG ?= darwin-x86_64
+ANDROID_CC_ARM ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/armv7a-linux-androideabi24-clang
 ANDROID_CC_ARM64 ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/$(ANDROID_HOST_TAG)/bin/aarch64-linux-android24-clang
 ANDROID_BUILD_TAGS ?= with_core_runtime,with_gvisor,with_quic,with_utls,with_clash_api,with_naive_outbound
 
+ANDROID_VERSION_FLAG = $(if $(ANDROID_APP_VERSION),-X github.com/neeo-vpn/neeo-vpn/core/pkg/runner.AppVersion=$(ANDROID_APP_VERSION))
+
 build-android-core:
 	mkdir -p android/app/src/main/jniLibs/arm64-v8a
-	cd core && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$(ANDROID_CC_ARM64)" CGO_LDFLAGS="-Wl,-z,max-page-size=16384" $(GO) build -trimpath -buildmode=c-shared -ldflags "-s -w" -tags "$(ANDROID_BUILD_TAGS)" -o ../android/app/src/main/jniLibs/arm64-v8a/libneeocore.so ./cmd/neeo-android
+	cd core && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$(ANDROID_CC_ARM64)" CGO_LDFLAGS="-Wl,-z,max-page-size=16384" $(GO) build -trimpath -buildmode=c-shared -ldflags "-s -w $(ANDROID_VERSION_FLAG)" -tags "$(ANDROID_BUILD_TAGS)" -o ../android/app/src/main/jniLibs/arm64-v8a/libneeocore.so ./cmd/neeo-android
 	rm -f android/app/src/main/jniLibs/arm64-v8a/libneeocore.h
+	mkdir -p android/app/src/main/jniLibs/armeabi-v7a
+	cd core && CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$(ANDROID_CC_ARM)" CGO_LDFLAGS="-Wl,-z,max-page-size=16384" $(GO) build -trimpath -buildmode=c-shared -ldflags "-s -w $(ANDROID_VERSION_FLAG)" -tags "$(ANDROID_BUILD_TAGS)" -o ../android/app/src/main/jniLibs/armeabi-v7a/libneeocore.so ./cmd/neeo-android
+	rm -f android/app/src/main/jniLibs/armeabi-v7a/libneeocore.h
 
 build-android-apk: verify-gradle build-android-core
 	mkdir -p "$(DIST_DIR)"
-	cd android && ./gradlew assembleRelease
-	cp android/app/build/outputs/apk/release/app-release.apk "$(DIST_DIR)/neeo-vpn-android-arm64.apk"
+	cd android && ./gradlew assemblePhoneRelease assembleTvRelease
+	cp android/app/build/outputs/apk/phone/release/app-phone-release.apk "$(DIST_DIR)/neeo-vpn-android-arm64.apk"
+	cp android/app/build/outputs/apk/tv/release/app-tv-release.apk "$(DIST_DIR)/neeo-vpn-android-tv.apk"
 
 # Checks usable on a clean checkout without the private signing keys or Windows DLLs.
 .PHONY: check-core check-windows check-android
@@ -97,4 +104,4 @@ check-windows:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) -C core build -mod=readonly -o /dev/null ./cmd/neeo-probe
 
 check-android: verify-gradle
-	cd android && ./gradlew --no-watch-fs testDebugUnitTest
+	cd android && ./gradlew --no-watch-fs testPhoneDebugUnitTest testTvDebugUnitTest

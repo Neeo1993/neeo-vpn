@@ -535,8 +535,14 @@
             <span class="setting-label" data-i18n="settings.minimizeToTray">Сворачивать в трей при закрытии</span>
             <input type="checkbox" class="switch" id="minimizeToTray" onchange="saveConfig()">
           </label>
+          <div class="setting-row" id="rowAlwaysOn" hidden>
+            <span class="setting-label" data-i18n="settings.alwaysOn">Постоянный VPN в Android</span>
+            <button type="button" class="btn sec" data-i18n="settings.batteryConfigure" onclick="openAlwaysOnSettings()">Настроить</button>
+          </div>
           <div class="setting-row" id="rowAndroidBattery" style="display:none;">
-            <div class="setting-label"><span data-i18n="settings.bgWork">Работа в фоне</span> <span class="tag" id="batteryStatusTag" data-i18n="settings.batteryRestricted">Ограничено</span></div>
+            <div class="setting-label"><span data-i18n="settings.bgWork">Работа в фоне</span> <span class="tag" id="batteryStatusTag" data-i18n="settings.batteryRestricted">Ограничено</span>
+              <span class="setting-desc" id="tvBackgroundHint" hidden></span>
+            </div>
             <button class="btn sec" id="batteryOptBtn" data-i18n="settings.batteryAllow" onclick="requestBatteryUnrestricted()">Разрешить</button>
           </div>
         </section>
@@ -591,6 +597,15 @@
         <details class="card preferences" id="dpiSettings" hidden>
           <summary data-i18n="settings.dpiSummary">AntiDPI</summary>
           <label class="setting-row"><span class="setting-label" data-i18n="dpi.manage"></span><input class="switch" type="checkbox" id="dpiManaged" onchange="dpiManage(this.checked)"></label>
+          <div class="setting-row wrap-setting" id="rowVideoTransport" hidden>
+            <label for="videoTransport" class="setting-label" data-i18n="settings.video">Видео YouTube</label>
+            <select id="videoTransport" onchange="saveConfig()">
+              <option value="auto" data-i18n="settings.videoAuto">Автоматически</option>
+              <option value="tcp" data-i18n="settings.videoTCP">Только TCP</option>
+              <option value="free" data-i18n="settings.videoFree">Без ограничений</option>
+            </select>
+          </div>
+          <p id="videoHint" class="setting-desc" hidden data-i18n="settings.videoHint"></p>
           <div id="dpiAdvanced">
             <label class="setting-row"><span class="setting-label" data-i18n="dpi.auto"></span><input class="switch" type="checkbox" id="dpiAuto" onchange="dpiChange('auto',this.checked)"></label>
             <div class="card-hint" data-i18n="dpi.autoHint"></div>
@@ -702,6 +717,7 @@
       <h2 class="modal-title" id="sourceTitle" data-i18n="modal.addSource.title">Добавить подключение</h2>
       <button type="button" class="btn ghost square" aria-label="Закрыть" data-i18n-aria-label="common.close" onclick="closeSourceModal()"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
+    <button hidden id="pairOpen" type="button" class="btn sec" onclick="receiveFromPhone()" data-i18n="pair.receive">Получить с телефона по QR-коду</button>
     <div class="field">
       <label for="newSource" data-i18n="modal.addSource.label">Ссылка на подписку или сервер</label>
       <textarea id="newSource" rows="3" placeholder="Вставьте ссылку" data-i18n-placeholder="modal.addSource.placeholder" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="sourceError" oninput="validateSource()"></textarea>
@@ -712,6 +728,36 @@
       <button type="submit" class="btn accent" id="sourceSubmit" data-i18n="common.add" disabled>Добавить</button>
     </div>
   </form>
+</div>
+
+<div class="modal-backdrop" id="sourceActionsModal" onclick="if(event.target===this)closeSourceActions()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="actionsTitle">
+    <h2 class="modal-title" id="actionsTitle"></h2>
+    <button class="btn ghost" id="actionsSend" onclick="runSourceAction('send')">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M8 22h8M8 12h8m-3-3 3 3-3 3"/></svg>
+      <span data-i18n="pair.send">Передать на ТВ</span>
+    </button>
+    <button class="btn ghost" id="actionsRename" onclick="runSourceAction('rename')">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z"/></svg>
+      <span data-i18n="modal.rename.title">Переименовать группу</span>
+    </button>
+    <button class="btn ghost" id="actionsRemove" onclick="runSourceAction('remove')">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg>
+      <span data-i18n="common.delete">Удалить</span>
+    </button>
+    <button class="btn sec" onclick="closeSourceActions()" data-i18n="common.cancel">Отмена</button>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="pairModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pairTitle">
+    <img id="pairImage" alt="QR" />
+    <div>
+      <h2 class="modal-title" id="pairTitle" data-i18n="pair.receive">Получить с телефона по QR-коду</h2>
+      <p data-i18n="pair.help"></p>
+      <button type="button" class="btn sec" onclick="closePairModal()" data-i18n="common.cancel">Отмена</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="renameModal" onclick="if(event.target===this)closeRenameModal()">

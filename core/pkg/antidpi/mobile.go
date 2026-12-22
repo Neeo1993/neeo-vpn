@@ -55,6 +55,9 @@ func (c *Controller) MobileNetwork(link string) {
 		return
 	}
 	p.key.Store(&key)
+	if c.videoSession != nil {
+		c.videoSession.clear()
+	}
 	c.rotateTelegram("network_changed")
 	c.cancelTest()
 	c.net = key

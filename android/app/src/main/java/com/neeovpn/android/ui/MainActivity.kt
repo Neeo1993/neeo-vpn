@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
+import com.neeovpn.android.BuildConfig
 import com.neeovpn.android.NeeoApp
 import com.neeovpn.android.core.AppStrings
 import com.neeovpn.android.core.UiSession
@@ -42,6 +43,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private val pairing = PairingBridge(this)
+    private val alwaysOnVpn by lazy { AlwaysOnVpn(this) }
+    private val tvBackground by lazy { TvBackground(this, alwaysOnVpn) }
+    private var pageRecoveryUsed = false
     private var uiPort: WebMessagePort? = null
 
     private val vpnConsentLauncher = registerForActivityResult(
@@ -108,6 +113,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 webView.evaluateJavascript(
                     """(function() {
+                        if (typeof tvBack === 'function' && tvBack()) return 'handled';
                         if (typeof closeTopModal === 'function' && closeTopModal()) return 'handled';
                         if (typeof currentView === 'undefined' || currentView === 'home') return 'exit';
                         if (currentView === 'config-detail') closeConfigDetail();
@@ -168,6 +174,10 @@ class MainActivity : AppCompatActivity() {
                 if (isDestroyed || isFinishing || uiPort != null || !session.isPage(url) ||
                     !session.isPage(view.url) || session !== NeeoApp.instance.runtime.uiSession
                 ) return
+                if (BuildConfig.FLAVOR == "tv") {
+                    view.requestFocus()
+                    view.evaluateJavascript("enableTV()", null)
+                }
                 connectPage(session)
             }
         }
@@ -184,11 +194,13 @@ class MainActivity : AppCompatActivity() {
         // receives the port. No Java object is exposed to JavaScript.
         val (local, page) = webView.createWebMessageChannel()
         uiPort = local
+        var acknowledged = false
         local.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
             override fun onMessage(port: WebMessagePort, message: WebMessage) {
                 if (local !== uiPort || session !== NeeoApp.instance.runtime.uiSession ||
                     !session.isPage(webView.url)
                 ) return
+                acknowledged = true
                 when (message.data) {
                     "theme:dark" -> applySystemBarsTheme(true)
                     "theme:light" -> applySystemBarsTheme(false)
@@ -197,14 +209,44 @@ class MainActivity : AppCompatActivity() {
                         val rt = NeeoApp.instance.runtime
                         NeeoVpnService.postStatusNotification(applicationContext, rt.lastState, rt.lastNode, rt.lastMode)
                         NeeoTileService.requestSync(applicationContext)
+                        com.neeovpn.android.widget.WidgetSync.refresh(applicationContext)
+                    }
+                    "always-on-check" -> if (alwaysOnVpn.offerIfReady()) {
+                        local.postMessage(WebMessage("always-on-checked"))
+                    }
+                    "always-on-settings" -> alwaysOnVpn.openSettings()
+                    "tv-intro:true", "tv-intro:false" -> if (BuildConfig.FLAVOR == "tv") {
+                        tvBackground.sendStatus(local)
+                        tvBackground.requestIntro(message.data.endsWith(":true"))
+                        tvBackground.showIfReady(local)
+                    }
+                    "tv-background:true", "tv-background:false" -> if (BuildConfig.FLAVOR == "tv") {
+                        tvBackground.showOptions(message.data.endsWith(":true"), local)
                     }
                     "share-report" -> shareDebugReport(session)
                     "share-antidpi" -> shareDebugReport(session, antiDpi = true)
+                    else -> pairing.handle(message.data.orEmpty()) { response ->
+                        if (uiPort === local && session === NeeoApp.instance.runtime.uiSession &&
+                            session.isPage(webView.url)
+                        ) local.postMessage(WebMessage(response))
+                    }
                 }
             }
         })
         webView.postWebMessage(WebMessage("neeo-ui", arrayOf(page)), session.origin.toUri())
         local.postMessage(WebMessage(session.token))
+        // The page sends its language immediately after accepting the port.
+        // Recover a lost initial handshake once, without restarting the VPN.
+        webView.postDelayed({
+            if (!acknowledged && !pageRecoveryUsed && !isDestroyed && !isFinishing &&
+                uiPort === local && session === NeeoApp.instance.runtime.uiSession &&
+                session.isPage(webView.url)
+            ) {
+                pageRecoveryUsed = true
+                closePort()
+                webView.reload()
+            }
+        }, 5000L)
     }
 
     @Suppress("DEPRECATION")
@@ -218,7 +260,13 @@ class MainActivity : AppCompatActivity() {
         controller.isAppearanceLightNavigationBars = !isDark
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && BuildConfig.FLAVOR == "tv") tvBackground.showIfReady(uiPort)
+    }
+
     private fun maybePromptBatteryOptimizationOnce() {
+        if (BuildConfig.FLAVOR == "tv") return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_BATTERY_OPT_PROMPTED, false)) {
             return
@@ -237,6 +285,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (BuildConfig.FLAVOR == "tv") tvBackground.sendStatus(uiPort)
         val rt = NeeoApp.instance.runtime
         if (rt.uiSession != null) {
             webView.evaluateJavascript("if (typeof setHostVisible === 'function') setHostVisible(true);", null)

@@ -125,7 +125,7 @@ func (m *Manager) CheckForUpdates(ctx context.Context) UpdateInfo {
 	if !ok {
 		return info
 	}
-	info = fetchLatestRelease(ctx, nil, ReleasesLatestAPIURL, AppVersion)
+	info = m.fetchUpdate(ctx, nil, ReleasesLatestAPIURL, AppVersion)
 	info.CheckedAt = time.Now().Format("02.01.2006 15:04")
 	m.finishUpdate(info)
 	if info.Error != "" {
@@ -155,7 +155,7 @@ func (m *Manager) applyUpdate(ctx context.Context, client *http.Client) (err err
 		m.finishUpdate(info)
 	}()
 	if !info.Available || info.Error != "" {
-		info = fetchLatestRelease(ctx, client, ReleasesLatestAPIURL, AppVersion)
+		info = m.fetchUpdate(ctx, client, ReleasesLatestAPIURL, AppVersion)
 	}
 	if info.Error != "" {
 		return errors.New(info.Error)
@@ -163,7 +163,14 @@ func (m *Manager) applyUpdate(ctx context.Context, client *http.Client) (err err
 	if !info.Available || !isNewerVersion(info.LatestVersion, AppVersion) {
 		return errors.New("нет более новой версии")
 	}
-	if (hooks == nil && info.file.Name != release.WindowsName) || (hooks != nil && info.file.Name != release.AndroidName) {
+	expected := release.WindowsName
+	if hooks != nil {
+		expected = release.AndroidName
+		if hooks.TV {
+			expected = release.TVName
+		}
+	}
+	if info.file.Name != expected {
 		return errors.New("пакет не соответствует платформе")
 	}
 
@@ -299,15 +306,19 @@ func signedAsset(ctx context.Context, client *http.Client, rel githubReleaseResp
 		defer resp.Body.Close()
 		return io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	}
-	raw, err := read(release.ManifestName, release.MaxManifest)
+	manifestName, signatureName, verify := release.ManifestName, release.SignatureName, release.Verify
+	if platform == "android-tv" || platform == "android" && arch == release.UniversalARM {
+		manifestName, signatureName, verify = release.MobileManifest, release.MobileSignature, release.VerifyMobile
+	}
+	raw, err := read(manifestName, release.MaxManifest)
 	if err != nil {
 		return empty, "", err
 	}
-	sig, err := read(release.SignatureName, release.MaxSignature)
+	sig, err := read(signatureName, release.MaxSignature)
 	if err != nil {
 		return empty, "", err
 	}
-	manifest, err := release.Verify(raw, sig, version, keys)
+	manifest, err := verify(raw, sig, version, keys)
 	if err != nil {
 		return empty, "", err
 	}
@@ -318,6 +329,20 @@ func signedAsset(ctx context.Context, client *http.Client, rel githubReleaseResp
 		}
 	}
 	return empty, "", errors.New("нет пакета для этой платформы")
+}
+
+func (m *Manager) fetchUpdate(ctx context.Context, client *http.Client, apiURL, currentVer string) UpdateInfo {
+	m.mu.Lock()
+	hooks := m.androidHooks
+	m.mu.Unlock()
+	if hooks == nil {
+		return fetchLatestRelease(ctx, client, apiURL, currentVer)
+	}
+	platform := "android"
+	if hooks.TV {
+		platform = "android-tv"
+	}
+	return checkRelease(ctx, client, apiURL, currentVer, platform, release.UniversalARM, release.TrustedKeys())
 }
 
 func fetchLatestRelease(ctx context.Context, client *http.Client, apiURL, currentVer string) UpdateInfo {
@@ -453,6 +478,11 @@ func splitVersion(v string) ([]int, string) {
 			return nil, ""
 		}
 		nums = append(nums, n)
+	}
+	// Local Android X.Y.Z.N builds precede the matching stable X.Y.Z.
+	// Compare their sequence numerically without accepting four-part release tags.
+	if len(nums) == 4 && pre == "" && nums[3] > 0 && nums[3] < 999 {
+		return nums[:3], fmt.Sprintf("test.%03d", nums[3])
 	}
 	return nums, pre
 }

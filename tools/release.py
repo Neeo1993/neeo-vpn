@@ -16,6 +16,8 @@ ASSETS = ROOT / "installer/windows/assets"
 ANDROID = ROOT / "android"
 DIST = ROOT / "dist"
 APK = "neeo-vpn-android-arm64.apk"
+TV_APK = "neeo-vpn-android-tv.apk"
+ABIS = ("arm64-v8a", "armeabi-v7a")
 SETUP = "neeo-vpn-setup.exe"
 # Wintun 0.14.1 bin/amd64, cronet-go/lib/windows_amd64 @2767273ce7ab (core/go.sum).
 DLLS = {
@@ -81,10 +83,11 @@ def version_info():
     version = re.search(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', gradle)[1]
     code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle)[1])
     major, minor, patch = map(int, version.split("."))
-    require(minor < 100 and patch < 100 and code == major*10000 + minor*100 + patch,
+    require(minor < 100 and patch < 100 and code <= 2100000000
+            and code == (major*10000 + minor*100 + patch)*1000 + 999,
             "versionCode не соответствует versionName")
     for path, pattern in [
-        ("core/pkg/runner/runner.go", r'const AppVersion\s*=\s*"([^"]+)"'),
+        ("core/pkg/runner/runner.go", r'var AppVersion\s*=\s*"([^"]+)"'),
         ("core/pkg/runner/web/index.html", r'>(?:v)(\d+\.\d+\.\d+)<'),
         ("installer/windows/main_windows.go", r'(?:appVersion\s*=\s*"|>v)(\d+\.\d+\.\d+)'),
         ("installer/windows/uninstaller/main_windows.go", r'appVersion\s*=\s*"([^"]+)"'),
@@ -94,50 +97,77 @@ def version_info():
     return version, code
 
 
-def check_apk(path, version, code):
+def next_android_test(version, root=ROOT/".cache"/"android-tests"):
+    # Claim the number atomically, even when two shells start builds together.
+    # Keep the counter outside dist so cleaning old APKs cannot roll it back.
+    series = root/version
+    series.mkdir(parents=True, exist_ok=True)
+    last = max((int(p.name) for p in series.iterdir() if p.name.isdecimal()), default=0)
+    for number in range(last + 1, 999):
+        try:
+            (series/str(number)).mkdir()
+            return number
+        except FileExistsError:
+            continue
+    raise SystemExit("Исчерпаны тестовые номера для " + version)
+
+
+def android_version(version, code, number):
+    if number == 0:
+        return version, code
+    require(1 <= number <= 998, "Неверный номер тестовой сборки")
+    return f"{version}.{number}", code - 999 + number
+
+
+def check_apk(path, version, code, tv=False):
     home = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT") or Path.home()/"Library/Android/sdk"
     tools = Path(home)/"build-tools"/"35.0.0"
     certs = subprocess.check_output([tools/"apksigner","verify","--print-certs",path], text=True)
     metadata = subprocess.check_output([tools/"aapt","dump","badging",path], text=True)
     require(f"package: name='com.neeovpn.android' versionCode='{code}' versionName='{version}'" in metadata
-            and "native-code: 'arm64-v8a'" in metadata, "Неверная версия, архитектура или пакет APK")
+            and set(re.findall(r"'([^']+)'", next((line for line in metadata.splitlines() if line.startswith("native-code:")), ""))) == set(ABIS), "Неверная версия, архитектура или пакет APK")
+    require(("leanback-launchable-activity:" in metadata) == tv, "Неверная версия интерфейса Android")
+    require(("android.permission.CAMERA" in metadata) != tv, "Проверьте разрешение камеры")
     require("application-debuggable" not in metadata, "В APK включена отладка")
     require(re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)",certs) == [CERT],
             "APK не подписан эталонным релизным сертификатом")
 
 
 def check_bundle(folder, version, code):
-    names = {APK, SETUP, "update-manifest.json", "update-manifest.sig"}
+    names = {APK, TV_APK, SETUP, "android-manifest.json", "android-manifest.sig", "update-manifest.json", "update-manifest.sig"}
     require({f.name for f in folder.iterdir()} == names and
             all(f.is_file() and not f.is_symlink() for f in folder.iterdir()), "Неверный комплект релиза")
     subprocess.run(["go","run","./cmd/release","verify",version,folder],cwd=ROOT/"core",check=True)
     check_apk(folder/APK, version, code)
+    check_apk(folder/TV_APK, version, code, True)
 
 
-def build_android(work, release):
+def build_android(work, release, number):
     # Isolate all Gradle outputs from previous builds and cloud-backed app/build.
     init = work/"build.gradle"
     init.write_text("""gradle.beforeProject { p ->
         p.layout.buildDirectory.set(new File(System.getenv('NEEO_BUILD_ROOT'), p.name))
     }""")
     # Both bundles must update the installed app without enabling debugging.
-    tasks = ["assembleRelease", "testReleaseUnitTest"]
+    tasks = ["assemblePhoneRelease", "assembleTvRelease", "testPhoneReleaseUnitTest", "testTvReleaseUnitTest"]
     if release:
-        tasks.append("lintRelease")
+        tasks.extend(["lintPhoneRelease", "lintTvRelease"])
+    else:
+        tasks.append(f"-PneeoTestNumber={number}")
     subprocess.run(["./gradlew","--no-watch-fs","--project-cache-dir",work/"cache","-I",init,*tasks],
                    cwd=ANDROID, env=dict(os.environ, NEEO_BUILD_ROOT=str(work)), check=True)
-    apk = work/"app/outputs/apk/release/app-release.apk"
-    with zipfile.ZipFile(apk) as z:
-        lib = "arm64-v8a/libneeocore.so"
-        require(z.read("lib/"+lib) == (ANDROID/"app/src/main/jniLibs"/lib).read_bytes(),
-                "В APK попала другая версия ядра")
-    return apk
+    return [work/f"app/outputs/apk/{flavor}/release/app-{flavor}-release.apk" for flavor in ("phone", "tv")]
 
 
 def build(release, folder, version, code, windows_only=False):
     verify_dlls()
     if not windows_only:
         verify_gradle()
+    number = 0
+    if not release and not windows_only:
+        number = next_android_test(version)
+        if not os.getenv("NEEO_RELEASE_DIR"):
+            folder = folder/f"{version}.{number}"
     require(not folder.exists(), f"{folder} уже существует. Сохраните комплект или выберите другой NEEO_RELEASE_DIR.")
     keys = [Path(os.environ.get("NEEO_UPDATE_KEY", Path.home()/".config/neeo-vpn/keys/updates.pem")).resolve()]
     if os.getenv("NEEO_SECOND_UPDATE_KEY"):
@@ -180,19 +210,30 @@ def build(release, folder, version, code, windows_only=False):
             bundle.rename(folder)
             print(folder)
             return
-        run("make","build-android-core")
-        apk = build_android(work, release)
-        check_apk(apk, version, code)
-        with zipfile.ZipFile(apk) as z:
-            require(keys_blob in z.read("lib/arm64-v8a/libneeocore.so"), "Неверные ключи обновления Android")
+        apk_version, apk_code = android_version(version, code, number)
+        print(f"Android {apk_version} (versionCode {apk_code})", flush=True)
+        run("make","build-android-core",f"ANDROID_APP_VERSION={apk_version}")
+        apk, tv_apk = build_android(work, release, number)
+        for package in (apk, tv_apk):
+            check_apk(package, apk_version, apk_code, package == tv_apk)
+            with zipfile.ZipFile(package) as z:
+                for abi in ABIS:
+                    lib = abi + "/libneeocore.so"
+                    embedded = z.read("lib/"+lib)
+                    require(embedded == (ANDROID/"app/src/main/jniLibs"/lib).read_bytes(),
+                            "В APK попала другая версия ядра " + abi)
+                    require(apk_version.encode() in embedded, "Неверная версия ядра " + abi)
+                    require(keys_blob in embedded, "Неверные ключи обновления Android")
         if release:
             shutil.copyfile(work/SETUP, bundle/SETUP)
             shutil.copyfile(apk, bundle/APK)
+            shutil.copyfile(tv_apk, bundle/TV_APK)
             run("go","-C","core","run","./cmd/release","sign",version,bundle,*keys)
             check_bundle(bundle,version,code)
         else:
             shutil.copyfile(work/SETUP,bundle/"neeo-vpn-setup-test.exe")
-            shutil.copyfile(apk,bundle/"neeo-vpn-android-arm64-test.apk")
+            shutil.copyfile(apk,bundle/"neeo-vpn-android-phone-test.apk")
+            shutil.copyfile(tv_apk,bundle/"neeo-vpn-android-tv-test.apk")
         bundle.rename(folder)
     print("Готово:", folder)
 

@@ -19,6 +19,7 @@ import com.neeovpn.android.core.AppStrings
 import com.neeovpn.android.core.NeeoCoreBridge
 import com.neeovpn.android.ui.MainActivity
 import org.json.JSONObject
+import java.io.File
 
 class NeeoVpnService : VpnService() {
     companion object {
@@ -129,7 +130,10 @@ class NeeoVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
         val rt = NeeoApp.instance.runtime
-        when (intent?.action) {
+        // Android can restart a sticky service with a null intent or start
+        // an always-on VPN without our action. PREPARE is owned by Go.
+        val systemStart = isSystemVpnStart(intent?.action)
+        when (if (systemStart) ACTION_START_VPN else intent?.action) {
             ACTION_STOP_VPN -> {
                 startForegroundCompat("disconnected", rt.lastNode, rt.lastMode)
                 if (rt.uiSession == null) {
@@ -152,6 +156,7 @@ class NeeoVpnService : VpnService() {
                     // User needs to confirm Android VPN permission in the Activity first
                     startForegroundCompat(rt.lastState, rt.lastNode, rt.lastMode)
                     closeTunAndStop()
+                    if (systemStart) return START_NOT_STICKY
                     try {
                         startActivity(Intent(this, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -163,6 +168,18 @@ class NeeoVpnService : VpnService() {
                 startForegroundCompat(if (rt.lastState == "connected") "connected" else "connecting", rt.lastNode, rt.lastMode)
                 Thread {
                     try {
+                        if (systemStart) {
+                            val cfg = runCatching { JSONObject(File(filesDir, "data/user_config.json").readText()) }
+                                .getOrNull()
+                            // A sticky process restart is distinct from an explicit
+                            // always-on request by Android or a boot receiver start.
+                            if (cfg == null || cfg.optBoolean("node_selection_required", false) ||
+                                (intent == null && !cfg.optBoolean("auto_recover", true))
+                            ) {
+                                closeTunAndStop()
+                                return@Thread
+                            }
+                        }
                         rt.ensureStarted()
                         val err = NeeoCoreBridge.nativeStartVpn()
                         if (err.isNotBlank()) {
@@ -366,3 +383,6 @@ class NeeoVpnService : VpnService() {
         }
     }
 }
+
+internal fun isSystemVpnStart(action: String?): Boolean =
+    action == null || action == VpnService.SERVICE_INTERFACE

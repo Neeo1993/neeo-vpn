@@ -2,9 +2,37 @@ let inputsLoaded = false;
 let formBaseline = {};
 let stateQueue = Promise.resolve();
 let stateBusy = 0;
+let stateUnavailable = false;
+
+// Keep the serialized queue moving even if a WebView request never settles
+// after suspend. Only reads are retried, never a connection command.
+async function fetchState(query, timeout = 8000) {
+  const path = '/api/state?compact=1' + query;
+  if (!androidUI) return api(path);
+  const data = await timedCoreRequest(path, 'GET', timeout);
+  if (!data?.status?.state || (!query && !data.config)) throw new Error(t('common.noCoreLink'));
+  return data;
+}
+
+function showStateUnavailable() {
+  stateUnavailable = true;
+  document.getElementById('powerBtn').disabled = true;
+  for (const id of ['mobState', 'sideState', 'powerLabel']) {
+    document.getElementById(id).textContent = t('common.noCoreLink');
+  }
+  for (const id of ['mobLed', 'sideLed']) document.getElementById(id).className = 'status-dot err';
+}
+
 function loadState(fillInputs=true, force=false) {
   ++stateBusy;
-  const next = stateQueue.then(() => readState(fillInputs, force));
+  const next = stateQueue.then(async () => {
+    try {
+      await readState(fillInputs, force || stateUnavailable);
+    } catch (e) {
+      if (androidUI) showStateUnavailable();
+      throw e;
+    }
+  });
   stateQueue = next.catch(() => {}).finally(() => { --stateBusy; });
   return next;
 }
@@ -12,13 +40,15 @@ function loadState(fillInputs=true, force=false) {
 async function readState(fillInputs, force) {
   const prior = appState;
   const query = prior && !force ? '&config=' + prior.config_rev + '&nodes=' + prior.nodes_rev : '';
-  const next = await api('/api/state?compact=1' + query);
+  const next = await fetchState(query);
+  stateUnavailable = false;
   const oldNode = selectedNodeID(), oldProfile = selectedProfileID();
   const preserveGroups = !pingJob && !fillInputs && !next.sources && !!refreshingSource;
   if (prior && prior.nodes_rev !== next.nodes_rev) {
     reconcilePing(prior.nodes || [], next.nodes || []);
   }
   appState = Object.assign({}, prior, next, {problem: next.problem, update_problem: next.update_problem});
+  if (inputsLoaded) maybeOfferAlwaysOn();
   if (!fillInputs && inputsLoaded && !next.config && !('nodes' in next) &&
       JSON.stringify(prior.antidpi) === JSON.stringify(next.antidpi) &&
       JSON.stringify(prior.status) === JSON.stringify(next.status) &&
@@ -51,6 +81,9 @@ async function readState(fillInputs, force) {
   updateGeoPills(conf);
 
   if (fillInputs || !inputsLoaded) {
+    if (!inputsLoaded && androidPort && document.documentElement.hasAttribute('data-tv')) {
+      androidPort.postMessage('tv-intro:' + !!cfg.auto_start);
+    }
     inputsLoaded = true;
     if (!collapsedGroupsDirty && Array.isArray(cfg.collapsed_groups)) {
       collapsedGroups = new Set(cfg.collapsed_groups.filter(g => typeof g === 'string' && g.trim()));
@@ -67,6 +100,7 @@ async function readState(fillInputs, force) {
       : ['https://dns.adguard-dns.com/dns-query', 'https://9.9.9.9/dns-query'];
     document.getElementById('proxyDnsServers').value = proxyDns.join('\n');
     document.getElementById('allowInsecureTls').checked = !!cfg.allow_insecure_tls;
+    document.getElementById('videoTransport').value = cfg.video_transport || 'auto';
     document.getElementById('autoStart').checked = !!cfg.auto_start;
     document.getElementById('autoConnect').checked = cfg.auto_connect !== false;
     document.getElementById('autoRecover').checked = cfg.auto_recover !== false;

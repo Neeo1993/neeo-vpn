@@ -18,8 +18,18 @@ import (
 
 // The tunnel orchestrator must never treat the standalone service as a VPN.
 func (m *Manager) displayStatus() engine.StatusSnapshot {
+	st, _ := m.displaySnapshot()
+	return st
+}
+
+// Use one controller snapshot for both the power button and strategy controls.
+func (m *Manager) displaySnapshot() (engine.StatusSnapshot, antidpi.State) {
 	st := m.applied()
 	s := m.dpi.State()
+	return projectStatus(st, s), s
+}
+
+func projectStatus(st engine.StatusSnapshot, s antidpi.State) engine.StatusSnapshot {
 	if !s.Local {
 		return st
 	}

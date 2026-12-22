@@ -24,6 +24,7 @@ type AndroidAppInfo struct {
 
 // AndroidHooks bridges Manager to Android's VpnService, PackageManager, and OS settings.
 type AndroidHooks struct {
+	TV                               bool
 	GetSystemDNS                     func() string
 	BeforeStart                      func(ctx context.Context) error
 	AfterStop                        func()
@@ -113,6 +114,14 @@ func effectiveRoutingMode(st engine.StatusSnapshot, cfg UserConfig) string {
 		return st.RoutingMode
 	}
 	return strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+}
+
+// WidgetRoute returns the applied route without user-defined profile names.
+func WidgetRoute(st engine.StatusSnapshot, cfg UserConfig) string {
+	if st.RoutingMode == "antidpi" {
+		return "antidpi"
+	}
+	return effectiveRoutingMode(st, cfg)
 }
 
 // ActiveRouteLabel returns the human-readable routing label for tray/notification widgets:

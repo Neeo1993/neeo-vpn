@@ -37,7 +37,7 @@ func (f localFixture) NewConnection(ctx context.Context, d N.Dialer, conn net.Co
 }
 
 func TestAndroidLocalRouting(t *testing.T) {
-	plan := compiler.AndroidLocalPlan()
+	plan := compiler.AndroidLocalPlan(false)
 	if err := ValidateOptions(plan); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,32 @@ func TestAndroidLocalRouting(t *testing.T) {
 			t.Fatalf("unexpected handling of port %d, protocol=%s domain=%s", port, m.Protocol, m.Domain)
 		}
 	}
+	// Pass already sniffed metadata to the local outbound. The real TLS
+	// connection still verifies the loopback fixture's own certificate.
+	videoController := antidpi.NewMobile(ctx, t.TempDir())
+	defer videoController.Stop(true)
+	local.policy.video = videoController.BeginVideoSession("tcp")
+	client, server := net.Pipe()
+	metadata := adapter.InboundContext{Destination: M.ParseSocksaddrHostPort("127.0.0.1", 443), Network: "tcp", Protocol: "tls", Domain: "media.googlevideo.com"}
+	go local.NewConnection(ctx, server, metadata, nil)
+	tlsConn := tls.Client(client, &tls.Config{ServerName: "example.com", RootCAs: pool})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		client.Close()
+		t.Fatal(err)
+	}
+	client.Close()
+	<-seen
+	// The copy loop may still be returning from its final write.
+	for {
+		stats := videoController.LogReport("test", 0).Video
+		if stats != nil && stats.TCP.Started == 1 && stats.Connected == 1 && stats.TCP.Replies == 1 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("missing video TCP counters: %+v", stats)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	other := &coreRuntimeBackend{}
 	if err = other.StartSingBox(ctx, raw); err != nil {
 		t.Fatal(err)
@@ -117,7 +143,23 @@ func (p *packetRouteFixture) NewPacketConnection(_ context.Context, d N.Dialer, 
 }
 
 func TestAndroidLocalQUICRouting(t *testing.T) {
-	plan := compiler.AndroidLocalPlan()
+	for _, tc := range []struct {
+		host             string
+		videoTCP, reject bool
+	}{
+		{"example.com", false, false},
+		{"media.googlevideo.com", false, false},
+		{"media.googlevideo.com", true, true},
+		{"othergooglevideo.com", true, false},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			checkLocalQUIC(t, tc.host, tc.videoTCP, tc.reject)
+		})
+	}
+}
+
+func checkLocalQUIC(t *testing.T, domain string, videoTCP, reject bool) {
+	plan := compiler.AndroidLocalPlan(videoTCP)
 	delete(plan, "inbounds")
 	delete(plan["route"].(map[string]any), "auto_detect_interface")
 	raw, err := json.Marshal(plan)
@@ -126,8 +168,14 @@ func TestAndroidLocalQUICRouting(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	policy := localPolicy{quic: func(host string) string {
-		if host == "example.com" {
+	controller := antidpi.NewMobile(ctx, t.TempDir())
+	defer controller.Stop(true)
+	mode := "free"
+	if videoTCP {
+		mode = "tcp"
+	}
+	policy := localPolicy{video: controller.BeginVideoSession(mode), quic: func(host string) string {
+		if host == domain {
 			return "flow-quic-alt"
 		}
 		return "direct"
@@ -149,7 +197,7 @@ func TestAndroidLocalQUICRouting(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		c, _ := quic.DialAddr(ctx, pc.LocalAddr().String(), &tls.Config{ServerName: "example.com", NextProtos: []string{"h3"}}, nil)
+		c, _ := quic.DialAddr(ctx, pc.LocalAddr().String(), &tls.Config{ServerName: domain, NextProtos: []string{"h3"}}, nil)
 		if c != nil {
 			c.CloseWithError(0, "")
 		}
@@ -158,7 +206,17 @@ func TestAndroidLocalQUICRouting(t *testing.T) {
 	backend.sbBox.Router().RoutePacketConnectionEx(ctx, bufio.NewPacketConn(pc), metadata, nil)
 	cancel()
 	<-done
-	if fixture.metadata.Domain != "example.com" || fixture.mode != "flow-quic-alt" {
+	stats := controller.LogReport("test", 0).Video
+	if stats == nil || stats.TCPOnly != videoTCP || (stats.QUIC.Started == 1) != (domain == "media.googlevideo.com" && !reject) {
+		t.Fatalf("video counters: %+v", stats)
+	}
+	if reject {
+		if fixture.metadata.Network != "" || ctx.Err() == context.DeadlineExceeded {
+			t.Fatal("video QUIC was forwarded or timed out")
+		}
+		return
+	}
+	if fixture.metadata.Domain != domain || fixture.mode != "flow-quic-alt" {
 		t.Fatalf("QUIC sniff: %s %s %s %v", fixture.metadata.Protocol, fixture.metadata.Domain, fixture.mode, fixture.metadata.SniffError)
 	}
 }

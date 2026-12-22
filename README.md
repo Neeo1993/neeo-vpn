@@ -8,7 +8,7 @@
 
 ## Русский
 
-**Neeo VPN** — VPN-клиент для **Windows (x64)** и **Android (7.0+, arm64-v8a)** с общим ядром на Go, встроенным интерфейсом и маршрутизацией по правилам.
+**Neeo VPN** — VPN-клиент для **Windows (x64)** и **Android (7.0+, ARMv7/ARM64)** с общим ядром на Go, встроенным интерфейсом и маршрутизацией по правилам.
 
 README описывает текущую ветку. Список изменений опубликованных сборок доступен в [Releases](https://github.com/Neeo1993/neeo-vpn/releases).
 
@@ -49,6 +49,12 @@ README описывает текущую ветку. Список изменен
 - **Особенности платформ**:
   - **Windows**: установщик `neeo-vpn-setup.exe` с регистрацией в системе и деинсталлятором, системный трей с цветовой индикацией статуса (зелёная / красная рамка) и быстрым подключением, автозапуск с Windows, сворачивание в трей, опциональные пресеты маршрутизации для РФ (`RU-NET`, `RU-NET allVPN`).
   - **Android**: нативное приложение `neeo-vpn-android-arm64.apk`, плитка быстрых настроек (Quick Settings Tile), постоянное уведомление в шторке с отображением режима, сервера и кнопкой подключения, автозапуск после перезагрузки и управление оптимизацией батареи.
+  - **Android TV и Google TV**. Установите `neeo-vpn-android-tv.apk`. Обе версии Android поддерживают 32-битные и 64-битные ARM-устройства. Стрелки пульта перемещают фокус, OK выбирает действие, «Назад» закрывает диалог или возвращает на главный экран.
+  - **Постоянный VPN в Android**. После первого успешного подключения на телефоне или ТВ Neeo один раз предложит открыть системные настройки VPN, если они доступны. Выберите Neeo VPN и включите «Постоянный VPN». После «Позже» повторно открыть системный раздел можно в настройках Neeo, на ТВ — через «Работа в фоне» → «Настроить». Блокировку соединений без VPN приложение не включает.
+  - **Видео YouTube на Android и Android TV**. В «Настройки» → «AntiDPI» выберите «Автоматически», «Только TCP» или «Без ограничений». После смены режима перезапустите AntiDPI и YouTube. Если включено автоматическое управление, в авторежиме Neeo подбирает стратегии QUIC и TCP для видеосерверов отдельно от сайта и миниатюр. Подбор идёт во время загрузки. Устойчивый вариант для этой сети проверяется первым при следующем запуске. Стратегия меняется при новом соединении плеера. При повторных сбоях QUIC плеер может временно попробовать TCP. «Только TCP» отклоняет распознанные подключения QUIC к видеосерверам, «Без ограничений» оставляет выбор протокола плееру. Режим VPN эта настройка не меняет.
+  - **Виджет телефона 2×2**. Добавьте на рабочий стол светлый или тёмный виджет Neeo VPN. Под логотипом показаны имя сервера и режим маршрутизации. Внизу расположены индикатор состояния и переключатель. На узкой сетке виджет сокращает текст статуса. Переключатель управляет выбранным подключением, нажатие на остальную область открывает приложение. При первом подключении подтвердите запрос Android. Имя сервера будет видно на рабочем столе.
+  - **Автозапуск на ТВ** включён по умолчанию. При первом подключении подтвердите запрос Android на VPN. Для ранее сохранённой настройки приложение сохраняет ваш выбор. В разделе «Настройки» → «Работа в фоне» → «Настроить» доступны параметры энергосбережения, карточка приложения и, если прошивка позволяет, системные настройки VPN. Статус фоновой работы и режим энергосбережения показаны отдельно. Автозапуск Neeo не гарантирует постоянного подключения.
+  - **Передача подписки или локального сервера на ТВ**. Подключите устройства к одной локальной сети. На ТВ откройте «Добавить» → «Получить с телефона по QR-коду». На телефоне нажмите ⋮ рядом с подпиской или локальным сервером → «Передать на ТВ», разрешите доступ к камере и отсканируйте код со своего ТВ. Сверьте домен подписки или тип сервера и подтвердите добавление. Отдельно переданный сервер NaiveProxy из подписки сохраняется на ТВ как локальная копия без автообновления из исходной подписки. Код действует две минуты. Ссылка с данными доступа передаётся по TLS напрямую между устройствами. Нужна доступность по локальному IPv4 без изоляции клиентов.
 
 <a id="antidpi-ru"></a>
 
@@ -74,7 +80,7 @@ README описывает текущую ветку. Список изменен
 
 Перед остановкой службы установщик распаковывает новый комплект. Если замена файлов или запуск службы завершаются ошибкой, он пытается восстановить прежние файлы и вернуть работавшую службу. При обновлении установщик сохраняет совпадающие файлы WinDivert. Если Windows использует драйвер и требуется его замена, установщик подготовит обновление к следующей перезагрузке. VPN можно использовать сразу. Если появится подсказка, перезагрузите Windows перед включением AntiDPI. Установщик не перезагружает компьютер и не останавливает общую службу WinDivert.
 
-#### Android arm64
+#### Android ARMv7 / ARM64
 
 Режим работает без root. Neeo использует локальный Android VpnService, поэтому система показывает значок VPN. Одновременно запустить другой VPN в этом профиле нельзя. Для выбранных доменов обработка применяется к новым соединениям TCP и UDP на порту 443, когда доступно имя сайта.
 
@@ -116,7 +122,8 @@ neeo-vpn/
 
 Скачайте актуальный релиз из раздела [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
 - **Windows (x64)**: `neeo-vpn-setup.exe`
-- **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
+- **Android (ARMv7 / ARM64)**: `neeo-vpn-android-arm64.apk`
+- **Android TV (ARMv7 / ARM64)**: `neeo-vpn-android-tv.apk`
 
 ### Сторонние компоненты и благодарности
 
@@ -155,7 +162,7 @@ Neeo VPN — бесплатный проект с открытым исходн�
 
 ## English
 
-**Neeo VPN** is a VPN client for **Windows (x64)** and **Android (7.0+, arm64-v8a)** with a shared Go core, an embedded interface, and rule-based routing.
+**Neeo VPN** is a VPN client for **Windows (x64)** and **Android (7.0+, ARMv7/ARM64)** with a shared Go core, an embedded interface, and rule-based routing.
 
 This README describes the current branch. See [Releases](https://github.com/Neeo1993/neeo-vpn/releases) for changes in published builds.
 
@@ -196,6 +203,12 @@ This README describes the current branch. See [Releases](https://github.com/Neeo
 - **Platform-Specific Features**:
   - **Windows**: `neeo-vpn-setup.exe` installer with system registration and uninstaller, system tray icon with connection status indicator (green / red border) and quick connect menu, launch on Windows startup, minimize to tray, and optional RF routing presets (`RU-NET`, `RU-NET allVPN`).
   - **Android**: native `neeo-vpn-android-arm64.apk` app, Quick Settings Tile, persistent notification showing status, mode, active server, and a connect/disconnect button, auto-start on boot, and battery optimization management.
+  - **Android TV and Google TV**. Install `neeo-vpn-android-tv.apk`. Both Android versions support 32-bit and 64-bit ARM devices. Use the D-pad to move focus, OK to select an action, and Back to close a dialog or return to Home.
+  - **Android always-on VPN**. After the first successful VPN connection on a phone or TV, Neeo offers to open Android VPN settings once if available. Select Neeo VPN and enable Always-on VPN. If you choose Later, you can reopen the panel from Neeo settings. On TV, use Background activity → Configure. Neeo does not enable blocking connections without VPN.
+  - **YouTube video on Android and Android TV**. Open Settings → AntiDPI and select Automatic, TCP only or Unrestricted. Restart AntiDPI and YouTube after changing modes. With automatic management enabled, Automatic mode selects QUIC and TCP strategies for video servers independently of the website and thumbnails. Neeo learns from ongoing downloads and tries the last sustained option for that network first on the next launch. Strategy changes apply to new player connections. Repeated QUIC stalls let the player try TCP temporarily. TCP only rejects detected QUIC connections to video servers. Unrestricted leaves the transport choice to the player. These settings do not affect VPN mode.
+  - **2×2 phone widget**. Add the light or dark Neeo VPN widget to your home screen. The server name and routing mode appear below the logo. The status indicator and switch share the bottom row. Narrow grids use a shorter status label. Tap the switch to start or stop the selected connection. Tap anywhere else to open the app. Approve the Android prompt on first use. Your server name will be visible on the home screen.
+  - **Start on device boot** defaults to on for TV. Approve the Android VPN request when you first connect. Existing preferences are preserved. Open Settings → Background activity → Configure to access battery optimization, app details and Android VPN settings if supported by the firmware. Background restrictions and power management are shown separately. Starting Neeo on boot does not guarantee a continuous VPN connection.
+  - **Send a subscription or a local server to TV**. Connect both devices to the same local network. On your TV choose Add → Receive from phone via QR code. On your phone tap ⋮ next to a subscription or local server → Send to TV, allow camera access and scan the code on your own TV. Check the subscription domain or server protocol on the TV and confirm the import. Sending a single NaiveProxy server from a subscription creates a local copy on the TV without automatic updates from that subscription. The single-use code expires after two minutes. The link and credentials travel directly between devices over TLS. Local IPv4 connectivity without client isolation is required.
 
 <a id="antidpi-en"></a>
 
@@ -221,7 +234,7 @@ If the network drops during automatic selection, Neeo retries after two stable n
 
 Setup unpacks the new files before stopping the service. If file replacement or service startup fails, setup attempts to restore the previous files and restart a previously running service. Setup keeps identical WinDivert files. If Windows is using the driver and it needs replacing, setup stages the update for the next restart. VPN is available immediately. If prompted, restart Windows before enabling AntiDPI. Setup does not restart the computer or stop the shared WinDivert service.
 
-#### Android arm64
+#### Android ARMv7 / ARM64
 
 No root access is required. Neeo uses a local Android VpnService, so the system shows a VPN icon. You cannot run a second VPN in the same profile at the same time. For selected domains, processing applies to new TCP and UDP connections on port 443 when the server name is visible.
 
@@ -263,7 +276,8 @@ Developer resources include [architecture](docs/requirements_and_architecture.md
 
 Download the latest release from [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
 - **Windows (x64)**: `neeo-vpn-setup.exe`
-- **Android (arm64-v8a)**: `neeo-vpn-android-arm64.apk`
+- **Android (ARMv7 / ARM64)**: `neeo-vpn-android-arm64.apk`
+- **Android TV (ARMv7 / ARM64)**: `neeo-vpn-android-tv.apk`
 
 ### Third-Party Components & Acknowledgments
 

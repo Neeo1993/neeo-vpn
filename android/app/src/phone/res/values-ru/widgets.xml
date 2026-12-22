@@ -1,0 +1,8 @@
+<resources>
+    <string name="widget_light">Neeo VPN · Светлый</string>
+    <string name="widget_dark">Neeo VPN · Тёмный</string>
+    <string name="widget_idle">Отключено</string>
+    <string name="widget_empty">Выберите сервер</string>
+    <string name="widget_rules">По правилам</string>
+    <string name="widget_start">Подключить</string>
+</resources>

@@ -29,8 +29,8 @@ func buildWebDocument() string {
 		return strings.Join(parts, "\n\n")
 	}
 	// CSS cascade order and classic script initialization order are significant.
-	css := join("css", "tokens", "layout", "components", "mobile", "antidpi")
-	js := join("js", "i18n", "api", "navigation", "state", "platform", "updates", "connection", "servers", "configs", "modules", "settings", "logs", "antidpi", "app")
+	css := join("css", "tokens", "layout", "components", "mobile", "antidpi", "tv")
+	js := join("js", "i18n", "api", "navigation", "state", "platform", "updates", "connection", "pair", "servers", "configs", "modules", "settings", "logs", "antidpi", "tv", "app")
 	return strings.NewReplacer(
 		"{{STYLES}}", css,
 		"{{SCRIPTS}}", js,

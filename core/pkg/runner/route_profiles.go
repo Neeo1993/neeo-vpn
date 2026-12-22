@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/confparser"
@@ -101,7 +103,7 @@ func (m *Manager) prefetchUnloadedPresets() {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := m.changeRoutes(ctx, routeEdit{refresh: true, id: id, background: true}); err != nil {
+		if _, err := m.changeRoutes(ctx, routeEdit{refresh: true, id: id, background: true, retryPreset: m.IsAndroid()}); err != nil {
 			m.orch.Logs().Ingest("WARN", "preset", fmt.Sprintf("prefetch config %s: %v", id, err))
 		}
 	}
@@ -274,6 +276,20 @@ func (m *Manager) saveRawConf(ctx context.Context, raw string) (ConfInspection, 
 }
 
 func (a *downloadAccess) fetchTextSource(src string) (string, error) {
+	return a.fetchProfile(src, false)
+}
+
+// Only retry a cold preset GET on transport failure. Keep the same consent,
+// redirect policy and prefetch deadline. Never replay a subscription request.
+func transientPresetError(err error) bool {
+	var dns *net.DNSError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &dns)
+}
+
+func (a *downloadAccess) fetchProfile(src string, retry bool) (string, error) {
 	if err := a.check("", src); err != nil {
 		return "", err
 	}
@@ -284,6 +300,14 @@ func (a *downloadAccess) fetchTextSource(src string) (string, error) {
 	}
 	req.Header.Set("User-Agent", "NeeoVPN/0.2 (Windows)")
 	resp, err := client.Do(req)
+	if retry && err != nil && transientPresetError(err) && a.ctx.Err() == nil {
+		select {
+		case <-a.ctx.Done():
+			return "", safeDownloadError(a.ctx.Err())
+		case <-time.After(time.Second):
+		}
+		resp, err = client.Do(req.Clone(a.ctx))
+	}
 	if err != nil {
 		return "", safeDownloadError(err)
 	}

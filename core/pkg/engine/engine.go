@@ -148,6 +148,7 @@ func (o *Orchestrator) Start(ctx context.Context, in compiler.CompileInput, enab
 
 type localKey struct{}
 type localPolicy struct {
+	video     *antidpi.VideoSession
 	tls, quic func(string) string
 	voice     func(string) bool
 	telegram  func(netip.Addr) antidpi.TelegramObserver
@@ -155,7 +156,7 @@ type localPolicy struct {
 
 // StartLocal reserves the backend without publishing a VPN server or plan.
 // The runner owns local-mode status and stops this instance through Stop.
-func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller) error {
+func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller, videoTransport string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if c == nil || o.local || (o.status.State != StateDisconnected && o.status.State != StateError) {
@@ -164,11 +165,11 @@ func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(compiler.AndroidLocalPlan())
+	raw, err := json.Marshal(compiler.AndroidLocalPlan(videoTransport == "tcp"))
 	if err != nil {
 		return err
 	}
-	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramObserver})
+	session := context.WithValue(context.WithoutCancel(ctx), localKey{}, localPolicy{video: c.BeginVideoSession(videoTransport), tls: c.LocalStrategy, quic: c.LocalQUIC, voice: c.VoiceEnabled, telegram: c.TelegramObserver})
 	if err = o.backend.StartSingBox(session, raw); err != nil {
 		return err
 	}

@@ -128,3 +128,15 @@
     .refreshing .ic { animation:none; }
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
+
+  html[data-android]:not([data-tv]) .subscription-head { flex-wrap:nowrap; }
+  html[data-android]:not([data-tv]) .subscription-head .node-group-title { flex:1 1 0; min-width:0; }
+  html[data-android]:not([data-tv]) .subscription-head .group-actions { flex:none; gap:0; }
+  html[data-android]:not([data-tv]) .subscription-head .node-ping-btn { width:48px; height:48px; }
+  #sourceActionsModal { align-items:flex-end; padding:12px 12px calc(12px + env(safe-area-inset-bottom)); }
+  #sourceActionsModal .modal { max-width:440px; padding:16px; gap:4px; }
+  #sourceActionsModal .modal-title { padding:4px 12px 12px; overflow-wrap:anywhere; border-bottom:1px solid var(--border); }
+  #sourceActionsModal .btn { min-height:48px; flex-shrink:0; }
+  #sourceActionsModal .ghost { justify-content:flex-start; gap:12px; }
+  #sourceActionsModal .btn[hidden] { display:none; }
+  #sourceActionsModal #actionsRemove { color:var(--err-ink); }

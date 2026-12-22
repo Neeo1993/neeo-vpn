@@ -60,9 +60,9 @@ function problemMessage(problem, detail) {
   return [stage, translated || technical, hint].filter(Boolean).join(' · ');
 }
 
-async function api(path, method='GET', body=null, extraHeaders={}) {
+async function api(path, method='GET', body=null, extraHeaders={}, signal) {
   const res = await apiFetch(path, {
-    method,
+    method, signal,
     headers: Object.assign(body ? {'Content-Type':'application/json'} : {}, extraHeaders),
     body: body ? JSON.stringify(body) : null
   });
@@ -97,4 +97,20 @@ async function api(path, method='GET', body=null, extraHeaders={}) {
     throw err;
   }
   return data;
+}
+
+async function timedCoreRequest(path, method, timeout) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(t('common.noCoreLink')));
+        controller?.abort();
+      }, timeout);
+    });
+    return await Promise.race([api(path, method, null, {}, controller?.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

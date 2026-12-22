@@ -207,3 +207,56 @@ func TestRefreshDuplicateLabelsAfterRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestTVBootDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		tv, want     bool
+	}{
+		{"fresh TV", "", true, true},
+		{"fresh phone", "", false, false},
+		{"legacy TV", "{}", true, true},
+		{"disabled TV", `{"auto_start":false}`, true, false},
+		{"enabled phone", `{"auto_start":true}`, false, true},
+		{"corrupt TV", "{", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.config != "" {
+				if err := os.WriteFile(filepath.Join(dir, "user_config.json"), []byte(tc.config), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mgr, err := NewAndroidManager(dir, tc.tv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Close()
+			if got := mgr.GetConfig().AutoStart; got != tc.want {
+				t.Fatalf("auto_start=%v", got)
+			}
+		})
+	}
+}
+
+func TestVideoTransportMigration(t *testing.T) {
+	for input, want := range map[string]string{`{"tv_video_tcp":true}`: "tcp", `{"tv_video_tcp":false}`: "auto", `{"video_transport":"free","tv_video_tcp":true}`: "free"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "user_config.json"), []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := NewAndroidManager(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := mgr.GetConfig()
+		mgr.Close()
+		if cfg.VideoTransport != want {
+			t.Fatal(cfg.VideoTransport)
+		}
+		bad := "invalid"
+		if (settingsPatch{VideoTransport: &bad}).apply(&cfg) == nil || cfg.VideoTransport != want {
+			t.Fatal("invalid option")
+		}
+	}
+}

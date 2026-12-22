@@ -5,7 +5,7 @@
 #include <string.h>
 #include "jni_bridge.h"
 
-extern char* goStartCore(char* data_dir);
+extern char* goStartCore(char* data_dir, int tv);
 extern char* goStartVpn(void);
 extern char* goStopVpn(void);
 extern void  goUpdateDefaultInterface(char* if_name, int if_index, int is_expensive, int is_constrained, char* link);
@@ -116,7 +116,7 @@ static jstring utf8_to_jstring(JNIEnv* env, const char* s) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass cls, jstring dataDir, jobject callback) {
+Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass cls, jstring dataDir, jobject callback, jboolean tv) {
     (void)cls;
     if (g_jvm == NULL) {
         (*env)->GetJavaVM(env, &g_jvm);
@@ -138,7 +138,7 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass
             m_findConnectionOwner = (*env)->GetMethodID(env, cbCls, "findConnectionOwner", "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
             m_startDefaultInterfaceMonitor = (*env)->GetMethodID(env, cbCls, "startDefaultInterfaceMonitor", "()V");
             m_stopDefaultInterfaceMonitor = (*env)->GetMethodID(env, cbCls, "stopDefaultInterfaceMonitor", "()V");
-            m_onStatusChanged = (*env)->GetMethodID(env, cbCls, "onStatusChanged", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+            m_onStatusChanged = (*env)->GetMethodID(env, cbCls, "onStatusChanged", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
             m_openExternalUrl = (*env)->GetMethodID(env, cbCls, "openExternalUrl", "(Ljava/lang/String;)V");
             m_listAppsJson = (*env)->GetMethodID(env, cbCls, "listAppsJson", "()Ljava/lang/String;");
             m_isIgnoringBattery = (*env)->GetMethodID(env, cbCls, "isIgnoringBatteryOptimizations", "()Z");
@@ -150,7 +150,7 @@ Java_com_neeovpn_android_core_NeeoCoreBridge_nativeStartCore(JNIEnv* env, jclass
     }
 
     char* cdir = jstring_to_cstr(env, dataDir);
-    char* res = goStartCore(cdir ? cdir : "");
+    char* res = goStartCore(cdir ? cdir : "", tv == JNI_TRUE);
     if (cdir) free(cdir);
     jstring jres = utf8_to_jstring(env, res ? res : "");
     if (res) free(res);
@@ -329,16 +329,18 @@ void android_stop_default_interface_monitor(void) {
     detach_env(attached);
 }
 
-void android_on_status_changed(const char* state, const char* node, const char* mode) {
+void android_on_status_changed(const char* state, const char* node, const char* mode, const char* route) {
     int attached = 0;
     JNIEnv* env = attach_env(&attached);
     if (env && g_callback && m_onStatusChanged) {
         jstring jst = utf8_to_jstring(env, state ? state : "");
         jstring jnd = utf8_to_jstring(env, node ? node : "");
         jstring jmd = utf8_to_jstring(env, mode ? mode : "");
-        if (jst != NULL && jnd != NULL && jmd != NULL && !(*env)->ExceptionCheck(env)) {
-            (*env)->CallVoidMethod(env, g_callback, m_onStatusChanged, jst, jnd, jmd);
+        jstring jroute = utf8_to_jstring(env, route ? route : "");
+        if (jst != NULL && jnd != NULL && jmd != NULL && jroute != NULL && !(*env)->ExceptionCheck(env)) {
+            (*env)->CallVoidMethod(env, g_callback, m_onStatusChanged, jst, jnd, jmd, jroute);
         }
+        if (jroute != NULL) (*env)->DeleteLocalRef(env, jroute);
         if (jst != NULL) (*env)->DeleteLocalRef(env, jst);
         if (jnd != NULL) (*env)->DeleteLocalRef(env, jnd);
         if (jmd != NULL) (*env)->DeleteLocalRef(env, jmd);

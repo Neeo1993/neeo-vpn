@@ -68,6 +68,7 @@ function syncVisibility() {
 }
 function setHostVisible(visible) {
   hostVisible = visible;
+  if (!visible && pairing) closePairModal();
   syncVisibility();
 }
 function startUI() {
@@ -88,6 +89,9 @@ applyStaticTranslations();
 if (!androidUI) {
   startUI();
 } else if (window === window.top) {
+  for (const id of ['mobState', 'sideState', 'powerLabel']) {
+    document.getElementById(id).textContent = t('status.wait');
+  }
   // Only the native WebView posts a port with no source window. The token
   // arrives separately on that private port, never in the page URL or HTML.
   window.addEventListener('message', function bindCore(event) {
@@ -96,7 +100,24 @@ if (!androidUI) {
     port.onmessage = function receiveSession(message) {
       if (androidPort || !/^[0-9a-f]{64}$/.test(message.data)) return;
       window.removeEventListener('message', bindCore);
-      port.onmessage = null;
+      port.onmessage = async event => {
+        if (event.data.startsWith('tv-status:')) {
+          updateTVBackground(event.data);
+          return;
+        }
+        if (event.data === 'always-on-checked') {
+          alwaysOnChecked = true;
+          return;
+        }
+        if (event.data !== 'tv-enable-boot' || !document.documentElement.hasAttribute('data-tv')) {
+          return onPairMessage(event);
+        }
+        try {
+          await api('/api/config', 'POST', {auto_start:true});
+          document.getElementById('autoStart').checked = formBaseline.auto_start = true;
+          toast(t('settings.tvBootEnabled'));
+        } catch (e) { toast(e.message); }
+      };
       androidPort = port;
       _sessionToken = message.data;
       androidPort.postMessage('lang:' + currentLang);
