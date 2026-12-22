@@ -40,8 +40,17 @@ type VideoSession struct {
 func (c *Controller) BeginVideoSession(mode string) *VideoSession {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.videoSession = &VideoSession{c: c, now: time.Now, stats: VideoLog{Mode: mode, TCPOnly: mode == "tcp"}}
+	c.videoSession = &VideoSession{
+		c: c, now: time.Now,
+		stats: VideoLog{Mode: mode, TCPOnly: mode == "tcp" && youtubeVideoEnabled(c.data.Config.Services)},
+	}
 	return c.videoSession
+}
+
+func (c *Controller) VideoEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return youtubeVideoEnabled(c.data.Config.Services)
 }
 
 func (v *VideoSession) clear() {
@@ -133,7 +142,7 @@ func (v *VideoSession) DialObserver() func(error) {
 		} else {
 			v.stats.DialFailed++
 		}
-		v.last = time.Now()
+		v.last = v.now()
 	}
 }
 
@@ -176,8 +185,8 @@ func (v *VideoSession) tryTCP(now time.Time) bool {
 	return true
 }
 
-func (v *VideoSession) enabled() bool {
-	for _, s := range v.c.data.Config.Services {
+func youtubeVideoEnabled(services []Service) bool {
+	for _, s := range services {
 		if s.ID != "youtube" || !s.Enabled {
 			continue
 		}
@@ -188,4 +197,8 @@ func (v *VideoSession) enabled() bool {
 		}
 	}
 	return false
+}
+
+func (v *VideoSession) enabled() bool {
+	return youtubeVideoEnabled(v.c.data.Config.Services)
 }

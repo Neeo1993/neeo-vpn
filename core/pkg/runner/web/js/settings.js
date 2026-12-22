@@ -109,7 +109,7 @@ async function toggleVPN() {
           wasLocal !== !!appState.antidpi?.local) return;
     }
     if (appState.status.state === 'connected') {
-      if (androidUI && wasLocal) await timedCoreRequest('/api/stop', 'POST', 15000);
+      if (androidUI) await timedCoreRequest('/api/stop', 'POST', 15000);
       else await api('/api/stop', 'POST');
       toast(t('status.disconnected'));
     } else {
@@ -117,9 +117,9 @@ async function toggleVPN() {
       if (appState.antidpi?.local && !appState.antidpi.mobile) {
         try { await api('/api/start', 'POST'); }
         catch (e) { throw new Error(I18N[currentLang]['dpi.' + e.message] || e.message || t('dpi.driver')); }
-      } else if (androidUI && wasLocal) {
-        // Allow 60s for VPN permission and 5s for service binding.
-        await timedCoreRequest('/api/start', 'POST', 75000);
+      } else if (androidUI) {
+        // Allow 60s for VPN permission and 5s for service binding (plus route/sub fetch in VPN mode).
+        await timedCoreRequest('/api/start', 'POST', wasLocal ? 75000 : 120000);
       } else await api('/api/start', 'POST');
       toast(t('status.connected'));
     }

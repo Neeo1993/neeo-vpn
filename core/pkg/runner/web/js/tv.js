@@ -13,10 +13,11 @@ function tvDistance(from, to, key) {
   return gap + Math.min(offset, 120) * 0.08 + centers * 0.02;
 }
 
-let tvBack = null;
+let tvBack = null, tvEnabled = false;
 function enableTV() {
   const root = document.documentElement;
-  if (!androidUI || root.hasAttribute('data-tv')) return;
+  if (!androidUI || tvEnabled) return;
+  tvEnabled = true;
   root.setAttribute('data-tv', '');
   document.getElementById('pairOpen').hidden = false;
   document.querySelector('meta[name=viewport]').content = 'width=1080';
@@ -46,7 +47,7 @@ function enableTV() {
   document.addEventListener('focusin', e => {
     if (!overlay()) {
       last = e.target;
-      if (view().contains(last)) content = last;
+      if (view()?.contains(last)) content = last;
     }
   });
   function sync() {
@@ -96,15 +97,16 @@ function enableTV() {
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.defaultPrevented) return;
     const el = document.activeElement;
+    if (!el) return;
     const key = e.key;
     if (key === 'Enter' && e.repeat) { e.preventDefault(); return; }
-    if (key === 'Enter' && el.matches('button,input[type=checkbox],input[type=radio],[data-cfg-action="select"]')) {
+    if (key === 'Enter' && el.matches?.('button,input[type=checkbox],input[type=radio],[data-cfg-action="select"]')) {
       e.preventDefault();
       el.click();
       return;
     }
     if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(key)) return;
-    if (el.matches('textarea,input:not([type=checkbox]):not([type=radio])') &&
+    if (el.matches?.('textarea,input:not([type=checkbox]):not([type=radio])') &&
         (key === 'ArrowLeft' || key === 'ArrowRight') && el.selectionStart != null &&
         (key === 'ArrowLeft' ? el.selectionStart > 0 : el.selectionEnd < el.value.length)) return;
     e.preventDefault();

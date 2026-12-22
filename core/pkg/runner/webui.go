@@ -165,10 +165,17 @@ func setUISecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
-func uiPage(android bool) http.HandlerFunc {
+func uiPage(android, tv bool) http.HandlerFunc {
 	page := desktopAppHTML
 	if android {
-		page = strings.Replace(page, "<html ", "<html data-android ", 1)
+		attrs := "data-android"
+		if tv {
+			attrs += " data-tv"
+			page = strings.Replace(page,
+				`<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />`,
+				`<meta name="viewport" content="width=1080" />`, 1)
+		}
+		page = strings.Replace(page, "<html ", "<html "+attrs+" ", 1)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -226,7 +233,7 @@ func uiHandler(mgr *Manager, opts ServeOptions) http.Handler {
 
 func uiMux(mgr *Manager, android bool) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", uiPage(android))
+	mux.HandleFunc("/", uiPage(android, android && mgr.IsAndroidTV()))
 
 	mux.HandleFunc("/assets/logo-mark.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")

@@ -31,11 +31,15 @@ const prefix = "neeo-tv:1:"
 var ErrTransfer = errors.New("transfer unavailable")
 
 type Receiver struct {
-	Code   string
-	mu     sync.Mutex
-	url    string
-	secret string
-	server *http.Server
+	Code      string
+	mu        sync.Mutex
+	url       string
+	secret    string
+	ln        net.Listener
+	server    *http.Server
+	received  chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func Host(raw string) string {
@@ -75,7 +79,24 @@ func (r *Receiver) Received() string {
 	return r.url
 }
 
-func (r *Receiver) Close() { r.server.Close() }
+func (r *Receiver) WaitReceived() <-chan struct{} { return r.received }
+func (r *Receiver) Done() <-chan struct{}         { return r.done }
+
+// CloseListener stops accepting new LAN connections while allowing any
+// in-flight response to finish and keeping Received() readable.
+func (r *Receiver) CloseListener() {
+	if r.ln != nil {
+		_ = r.ln.Close()
+	}
+}
+
+func (r *Receiver) Close() {
+	r.closeOnce.Do(func() {
+		r.CloseListener()
+		r.server.Close()
+		close(r.done)
+	})
+}
 
 func Listen(ip string) (*Receiver, error) {
 	addr, err := netip.ParseAddr(ip)
@@ -100,12 +121,13 @@ func listen(addr netip.Addr) (*Receiver, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Receiver{secret: rand.Text()}
+	r := &Receiver{secret: rand.Text(), received: make(chan struct{}), done: make(chan struct{})}
 	r.Code = prefix + ln.Addr().String() + ":" + r.secret + ":" + base64.RawURLEncoding.EncodeToString(der)
 	r.server = &http.Server{Handler: http.HandlerFunc(r.receive), ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		MaxHeaderBytes: 4096, ErrorLog: log.New(io.Discard, "", 0)}
 	r.server.SetKeepAlivesEnabled(false)
 	secure := tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
+	r.ln = secure
 	go r.server.Serve(secure)
 	return r, nil
 }
@@ -129,6 +151,7 @@ func (r *Receiver) receive(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.url = string(b)
+	close(r.received)
 	w.WriteHeader(http.StatusNoContent)
 }
 

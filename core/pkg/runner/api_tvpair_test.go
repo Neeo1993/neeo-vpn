@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/neeo-vpn/neeo-vpn/core/pkg/subparser"
@@ -32,6 +34,15 @@ func TestLocalPairingSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tv.Close()
+	tv.SetAndroidHooks(&AndroidHooks{TV: true})
+	if !tv.IsAndroidTV() {
+		t.Fatal("expected TV hooks")
+	}
+	w := httptest.NewRecorder()
+	uiMux(tv, true).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if body := w.Body.String(); !strings.Contains(body, "<html data-android data-tv ") || !strings.Contains(body, `content="width=1080"`) {
+		t.Fatal("TV HTML must carry data-tv and viewport before scripts run")
+	}
 	patch := settingsPatch{SourceEdit: &sourceEdit{Add: raw}}
 	if err := tv.saveConfig(context.Background(), UserConfig{}, new(string), &patch); err != nil {
 		t.Fatal(err)

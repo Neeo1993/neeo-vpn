@@ -63,6 +63,13 @@ func (m *Manager) IsAndroid() bool {
 	return m.androidMode
 }
 
+// IsAndroidTV reports whether Manager is running inside the Android TV flavor.
+func (m *Manager) IsAndroidTV() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.androidHooks != nil && m.androidHooks.TV
+}
+
 // OpenExternalURL opens an allowlisted URL via the Android Intent bridge or desktop browser.
 func (m *Manager) OpenExternalURL(u string) {
 	m.mu.Lock()

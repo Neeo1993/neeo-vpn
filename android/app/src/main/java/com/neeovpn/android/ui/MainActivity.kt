@@ -189,12 +189,27 @@ class MainActivity : AppCompatActivity() {
         uiPort = null
     }
 
+    private fun postToPage(port: WebMessagePort?, session: UiSession?, data: String) {
+        if (port == null || session == null || isDestroyed || isFinishing ||
+            uiPort !== port || session !== NeeoApp.instance.runtime.uiSession ||
+            !session.isPage(webView.url)
+        ) return
+        runCatching { port.postMessage(WebMessage(data)) }
+    }
+
+    private fun currentPageSender(): ((String) -> Unit)? {
+        val port = uiPort ?: return null
+        val session = NeeoApp.instance.runtime.uiSession ?: return null
+        return { data -> postToPage(port, session, data) }
+    }
+
     private fun connectPage(session: UiSession) {
         // Available since API 23. Only the main frame at this exact origin
         // receives the port. No Java object is exposed to JavaScript.
         val (local, page) = webView.createWebMessageChannel()
         uiPort = local
         var acknowledged = false
+        val send: (String) -> Unit = { response -> postToPage(local, session, response) }
         local.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
             override fun onMessage(port: WebMessagePort, message: WebMessage) {
                 if (local !== uiPort || session !== NeeoApp.instance.runtime.uiSession ||
@@ -212,24 +227,20 @@ class MainActivity : AppCompatActivity() {
                         com.neeovpn.android.widget.WidgetSync.refresh(applicationContext)
                     }
                     "always-on-check" -> if (alwaysOnVpn.offerIfReady()) {
-                        local.postMessage(WebMessage("always-on-checked"))
+                        send("always-on-checked")
                     }
                     "always-on-settings" -> alwaysOnVpn.openSettings()
                     "tv-intro:true", "tv-intro:false" -> if (BuildConfig.FLAVOR == "tv") {
-                        tvBackground.sendStatus(local)
+                        tvBackground.sendStatus(send)
                         tvBackground.requestIntro(message.data.endsWith(":true"))
-                        tvBackground.showIfReady(local)
+                        tvBackground.showIfReady(send)
                     }
                     "tv-background:true", "tv-background:false" -> if (BuildConfig.FLAVOR == "tv") {
-                        tvBackground.showOptions(message.data.endsWith(":true"), local)
+                        tvBackground.showOptions(message.data.endsWith(":true"), send)
                     }
                     "share-report" -> shareDebugReport(session)
                     "share-antidpi" -> shareDebugReport(session, antiDpi = true)
-                    else -> pairing.handle(message.data.orEmpty()) { response ->
-                        if (uiPort === local && session === NeeoApp.instance.runtime.uiSession &&
-                            session.isPage(webView.url)
-                        ) local.postMessage(WebMessage(response))
-                    }
+                    else -> pairing.handle(message.data.orEmpty(), send)
                 }
             }
         })
@@ -262,7 +273,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && BuildConfig.FLAVOR == "tv") tvBackground.showIfReady(uiPort)
+        if (hasFocus && BuildConfig.FLAVOR == "tv") tvBackground.showIfReady(currentPageSender())
     }
 
     private fun maybePromptBatteryOptimizationOnce() {
@@ -285,7 +296,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (BuildConfig.FLAVOR == "tv") tvBackground.sendStatus(uiPort)
+        if (BuildConfig.FLAVOR == "tv") tvBackground.sendStatus(currentPageSender())
         val rt = NeeoApp.instance.runtime
         if (rt.uiSession != null) {
             webView.evaluateJavascript("if (typeof setHostVisible === 'function') setHostVisible(true);", null)

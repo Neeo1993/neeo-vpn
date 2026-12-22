@@ -46,7 +46,9 @@ function closePairModal(discard = true) {
   pairing = null;
   clearTimeout(prior?.timer);
   document.getElementById('pairModal').classList.remove('open');
-  document.getElementById('pairImage').removeAttribute('src');
+  const img = document.getElementById('pairImage');
+  img.hidden = true;
+  img.removeAttribute('src');
   if (discard && prior?.id) pairAPI({action:'cancel', id:prior.id}).catch(() => {});
 }
 
@@ -105,7 +107,9 @@ async function onPairMessage(event) {
   } else if (session.id && data.startsWith('pair-image:' + session.id + ':')) {
     const png = data.slice(('pair-image:' + session.id + ':').length);
     if (!png) { closePairModal(); toast(t('pair.error')); return; }
-    document.getElementById('pairImage').src = 'data:image/png;base64,' + png;
+    const img = document.getElementById('pairImage');
+    img.src = 'data:image/png;base64,' + png;
+    img.hidden = false;
     waitForPhone(session);
   }
 }

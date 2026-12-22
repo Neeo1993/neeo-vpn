@@ -51,6 +51,7 @@ func registerPairingAPI(mux *http.ServeMux, m *Manager) {
 	var receiver *tvpair.Receiver
 	var id string
 	var timer *time.Timer
+	var saving bool
 	stop := func() {
 		if receiver != nil {
 			timer.Stop()
@@ -106,6 +107,20 @@ func registerPairingAPI(mux *http.ServeMux, m *Manager) {
 					stop()
 				}
 			})
+			// Once a payload arrives, stop accepting LAN connections and grant a
+			// fresh confirmation window so the timer does not expire mid-dialog.
+			go func(r *tvpair.Receiver) {
+				select {
+				case <-r.WaitReceived():
+					mu.Lock()
+					if receiver == r {
+						r.CloseListener()
+						timer.Reset(2 * time.Minute)
+					}
+					mu.Unlock()
+				case <-r.Done():
+				}
+			}(next)
 			writeJSON(w, 200, map[string]string{"id": id, "code": next.Code})
 			return
 		}
@@ -122,16 +137,30 @@ func registerPairingAPI(mux *http.ServeMux, m *Manager) {
 			label, manual := tvpair.Describe(raw)
 			writeJSON(w, 200, map[string]any{"host": label, "manual": manual})
 		case "accept":
-			if raw == "" {
+			if raw == "" || saving {
 				fail()
 				return
 			}
-			patch := settingsPatch{SourceEdit: &sourceEdit{Add: raw}}
-			if err := m.saveConfig(sourceContext(r), UserConfig{}, new(string), &patch); err != nil {
+			cur := receiver
+			curID := id
+			saving = true
+			var err error
+			func() {
+				mu.Unlock()
+				defer func() {
+					mu.Lock()
+					saving = false
+				}()
+				patch := settingsPatch{SourceEdit: &sourceEdit{Add: raw}}
+				err = m.saveConfig(sourceContext(r), UserConfig{}, new(string), &patch)
+			}()
+			if err != nil {
 				writeRouteError(w, err, nil)
 				return
 			}
-			stop()
+			if receiver == cur && id == curID {
+				stop()
+			}
 			sourceID := manualSourceID
 			if isSubscriptionURL(raw) {
 				sourceID = subscriptionSourceID(raw)

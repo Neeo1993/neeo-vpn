@@ -194,3 +194,37 @@ func TestVideoTiming(t *testing.T) {
 		t.Fatal("missing sustained transfer")
 	}
 }
+
+func TestVideoDisabledServiceAndClock(t *testing.T) {
+	past := time.Now().AddDate(0, 0, -10)
+	p := &mobilePlatform{wake: make(chan struct{}, 1)}
+	p.configure(DeviceFeatures{})
+	c := open(t.Context(), t.TempDir(), p)
+	defer c.Stop(true)
+	if !c.VideoEnabled() {
+		t.Fatal("youtube video should be enabled by default")
+	}
+	v := c.BeginVideoSession("tcp")
+	v.now = func() time.Time { return past }
+	v.DialObserver()(nil)
+	if got := c.LogReport("test", 1).Video; got == nil || got.Connected != 0 || !got.TCPOnly {
+		t.Fatalf("DialObserver should use session clock so old events prune: %+v", got)
+	}
+	s := c.Snapshot()
+	s.Config.Managed = false
+	for i := range s.Config.Services {
+		if s.Config.Services[i].ID == "youtube" {
+			s.Config.Services[i].Enabled = false
+		}
+	}
+	if err := c.Save(s.Revision, s.Config); err != nil {
+		t.Fatal(err)
+	}
+	if c.VideoEnabled() {
+		t.Fatal("disabled youtube should disable video TCP override")
+	}
+	c.BeginVideoSession("tcp")
+	if got := c.LogReport("test", 0).Video; got == nil || got.TCPOnly {
+		t.Fatalf("TCPOnly must be false when youtube is disabled: %+v", got)
+	}
+}

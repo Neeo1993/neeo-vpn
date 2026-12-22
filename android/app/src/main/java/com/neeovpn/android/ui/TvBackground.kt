@@ -5,8 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.webkit.WebMessage
-import android.webkit.WebMessagePort
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -25,9 +23,9 @@ internal class TvBackground(private val activity: AppCompatActivity, private val
         if (!prefs.getBoolean(introKey, false)) pendingIntro = autoStart
     }
 
-    fun showIfReady(port: WebMessagePort?) {
+    fun showIfReady(send: ((String) -> Unit)?) {
         val autoStart = pendingIntro ?: return
-        if (port == null || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed) return
+        if (send == null || !activity.hasWindowFocus() || activity.isFinishing || activity.isDestroyed) return
         pendingIntro = null
         val explanation = text(
             "При первом подключении подтвердите запрос Android на создание VPN. После этого можно выходить на главный экран телевизора.",
@@ -43,10 +41,10 @@ internal class TvBackground(private val activity: AppCompatActivity, private val
         val dialog = AlertDialog.Builder(activity)
             .setTitle(text("Работа VPN в фоне", "VPN in the background"))
             .setMessage("$explanation\n\n$boot")
-            .setPositiveButton(text("Настроить", "Configure")) { _, _ -> showOptions(autoStart, port) }
+            .setPositiveButton(text("Настроить", "Configure")) { _, _ -> showOptions(autoStart, send) }
             .setNegativeButton(text("Закрыть", "Close"), null)
         if (!autoStart) dialog.setNeutralButton(text("Включить автозапуск", "Enable boot start")) { _, _ ->
-            port.postMessage(WebMessage("tv-enable-boot"))
+            send("tv-enable-boot")
         }
         dialog.show()
         prefs.edit().putBoolean(introKey, true).apply()
@@ -57,18 +55,18 @@ internal class TvBackground(private val activity: AppCompatActivity, private val
         return runCatching { activity.getSystemService(ActivityManager::class.java).isBackgroundRestricted }.getOrNull()
     }
 
-    fun sendStatus(port: WebMessagePort?) {
-        port?.postMessage(WebMessage("tv-status:${restricted()}:${alwaysOnVpn.canOpenSettings()}"))
+    fun sendStatus(send: ((String) -> Unit)?) {
+        send?.invoke("tv-status:${restricted()}:${alwaysOnVpn.canOpenSettings()}")
     }
 
-    fun showOptions(autoStart: Boolean, port: WebMessagePort) {
+    fun showOptions(autoStart: Boolean, send: (String) -> Unit) {
         val pkg = Uri.fromParts("package", activity.packageName, null)
         val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
         val apps = Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
         val power = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         val options = mutableListOf<Pair<String, () -> Unit>>()
         if (!autoStart) options += text("Включить автозапуск Neeo", "Start Neeo on device boot") to {
-            port.postMessage(WebMessage("tv-enable-boot"))
+            send("tv-enable-boot")
         }
         options += text("Энергосбережение", "Battery optimization") to {
             if (NeeoApp.instance.runtime.isIgnoringBatteryOptimizations()) open(power, details, apps)
@@ -78,7 +76,7 @@ internal class TvBackground(private val activity: AppCompatActivity, private val
         if (alwaysOnVpn.canOpenSettings()) {
             options += text("Постоянный VPN в Android", "Android always-on VPN") to {
                 alwaysOnVpn.openSettings()
-                sendStatus(port)
+                sendStatus(send)
             }
         }
         AlertDialog.Builder(activity)

@@ -165,7 +165,7 @@ func (o *Orchestrator) StartLocal(ctx context.Context, c *antidpi.Controller, vi
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(compiler.AndroidLocalPlan(videoTransport == "tcp"))
+	raw, err := json.Marshal(compiler.AndroidLocalPlan(videoTransport == "tcp" && c.VideoEnabled()))
 	if err != nil {
 		return err
 	}

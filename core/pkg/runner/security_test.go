@@ -69,7 +69,7 @@ func TestAPIAuthMiddleware_EnforcesTokenHostOriginAndContentType(t *testing.T) {
 func TestAndroidUIOriginAndDocument(t *testing.T) {
 	const host = "127.0.0.1:19870"
 	const token = "test-session-secret"
-	h := apiAuthMiddleware(uiPage(true), ServeOptions{AuthToken: token, ExpectedHost: host, ExactHost: true})
+	h := apiAuthMiddleware(uiPage(true, false), ServeOptions{AuthToken: token, ExpectedHost: host, ExactHost: true})
 	for _, tt := range []struct {
 		url  string
 		want int
@@ -98,7 +98,7 @@ func TestAndroidUIOriginAndDocument(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	uiPage(false).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?token=browser", nil))
+	uiPage(false, false).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?token=browser", nil))
 	if w.Code != http.StatusOK || w.Body.String() != desktopAppHTML {
 		t.Fatal("desktop browser bootstrap changed")
 	}
@@ -107,12 +107,12 @@ func TestAndroidUIOriginAndDocument(t *testing.T) {
 		t.Fatalf("missing desktop security headers: %v", w.Header())
 	}
 	w404 := httptest.NewRecorder()
-	uiPage(false).ServeHTTP(w404, httptest.NewRequest(http.MethodGet, "/unknown", nil))
+	uiPage(false, false).ServeHTTP(w404, httptest.NewRequest(http.MethodGet, "/unknown", nil))
 	if w404.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown desktop path, got %d", w404.Code)
 	}
 	w405 := httptest.NewRecorder()
-	uiPage(false).ServeHTTP(w405, httptest.NewRequest(http.MethodPost, "/", nil))
+	uiPage(false, false).ServeHTTP(w405, httptest.NewRequest(http.MethodPost, "/", nil))
 	if w405.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for POST /, got %d", w405.Code)
 	}

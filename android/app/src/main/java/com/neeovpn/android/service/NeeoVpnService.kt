@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.neeovpn.android.BuildConfig
 import com.neeovpn.android.NeeoApp
 import com.neeovpn.android.R
 import com.neeovpn.android.core.AppStrings
@@ -138,6 +139,7 @@ class NeeoVpnService : VpnService() {
                 startForegroundCompat("disconnected", rt.lastNode, rt.lastMode)
                 if (rt.uiSession == null) {
                     closeTunAndStop()
+                    com.neeovpn.android.widget.WidgetSync.refresh(applicationContext)
                     return START_NOT_STICKY
                 }
                 Thread {
@@ -147,6 +149,7 @@ class NeeoVpnService : VpnService() {
                         NeeoCoreBridge.nativeStopVpn()
                     } catch (_: Throwable) {
                         closeTunAndStop()
+                        com.neeovpn.android.widget.WidgetSync.refresh(applicationContext)
                     }
                 }.start()
                 return START_NOT_STICKY
@@ -169,13 +172,10 @@ class NeeoVpnService : VpnService() {
                 Thread {
                     try {
                         if (systemStart) {
-                            val cfg = runCatching { JSONObject(File(filesDir, "data/user_config.json").readText()) }
-                                .getOrNull()
+                            val flags = readStartupFlags(File(filesDir, "data"), BuildConfig.FLAVOR == "tv")
                             // A sticky process restart is distinct from an explicit
                             // always-on request by Android or a boot receiver start.
-                            if (cfg == null || cfg.optBoolean("node_selection_required", false) ||
-                                (intent == null && !cfg.optBoolean("auto_recover", true))
-                            ) {
+                            if (!shouldStartSystemVpn(flags, isStickyRestart = intent == null)) {
                                 closeTunAndStop()
                                 return@Thread
                             }
@@ -386,3 +386,67 @@ class NeeoVpnService : VpnService() {
 
 internal fun isSystemVpnStart(action: String?): Boolean =
     action == null || action == VpnService.SERVICE_INTERFACE
+
+internal data class StartupFlags(
+    val localAntiDpi: Boolean,
+    val hasConfig: Boolean,
+    val configCorrupt: Boolean,
+    val nodeSelectionRequired: Boolean,
+    val autoStart: Boolean,
+    val autoConnect: Boolean,
+    val autoRecover: Boolean,
+)
+
+internal fun readStartupFlags(dataDir: File, defaultAutoStart: Boolean): StartupFlags {
+    val localAntiDpi = runCatching {
+        JSONObject(File(dataDir, "antidpi.json").readText())
+            .optJSONObject("Config")?.optBoolean("local") == true
+    }.getOrDefault(false)
+    val cfgFile = File(dataDir, "user_config.json")
+    if (!cfgFile.exists()) {
+        return StartupFlags(
+            localAntiDpi = localAntiDpi,
+            hasConfig = false,
+            configCorrupt = false,
+            nodeSelectionRequired = false,
+            autoStart = defaultAutoStart,
+            autoConnect = true,
+            autoRecover = true,
+        )
+    }
+    return try {
+        val json = JSONObject(cfgFile.readText())
+        StartupFlags(
+            localAntiDpi = localAntiDpi,
+            hasConfig = true,
+            configCorrupt = false,
+            nodeSelectionRequired = json.optBoolean("node_selection_required", false),
+            autoStart = json.optBoolean("auto_start", defaultAutoStart),
+            autoConnect = json.optBoolean("auto_connect", true),
+            autoRecover = json.optBoolean("auto_recover", true),
+        )
+    } catch (_: Throwable) {
+        StartupFlags(
+            localAntiDpi = localAntiDpi,
+            hasConfig = true,
+            configCorrupt = true,
+            nodeSelectionRequired = false,
+            autoStart = false,
+            autoConnect = false,
+            autoRecover = false,
+        )
+    }
+}
+
+internal fun shouldStartSystemVpn(flags: StartupFlags, isStickyRestart: Boolean): Boolean {
+    if (flags.configCorrupt) return false
+    if (isStickyRestart && flags.hasConfig && !flags.autoRecover) return false
+    if (flags.localAntiDpi) return true
+    return flags.hasConfig && !flags.nodeSelectionRequired
+}
+
+internal fun shouldStartOnBroadcast(flags: StartupFlags, isPackageReplaced: Boolean): Boolean {
+    if (flags.configCorrupt) return false
+    if (!flags.localAntiDpi && (!flags.hasConfig || flags.nodeSelectionRequired)) return false
+    return if (isPackageReplaced) flags.autoConnect else flags.autoStart
+}

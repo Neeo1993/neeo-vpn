@@ -107,8 +107,34 @@ vm.runInContext(`
     loadState = async () => { appState.status.state = 'disconnected'; };
     await toggleVPN();
     assert.deepEqual(writes, [], 'stale disable must not start AntiDPI');
+    const timed = [];
+    const origTimed = timedCoreRequest;
+    timedCoreRequest = async (path, method, timeout) => { timed.push({path, method, timeout}); };
+    appState = {status:{state:'disconnected'}, antidpi:{local:false, mobile:true}};
+    loadState = async () => {};
+    await toggleVPN();
+    assert.equal(timed.length, 1);
+    assert.equal(timed[0].path, '/api/start');
+    appState.status.state = 'connected';
+    await toggleVPN();
+    assert.equal(timed.length, 2);
+    assert.equal(timed[1].path, '/api/stop');
+    clearTimeout(toastTimer);
+    timedCoreRequest = origTimed;
     ({api, loadState, changeConnection, saveSettings} = original);
     appState = null;
+  }
+  {
+    const img = document.getElementById('pairImage');
+    const origWait = waitForPhone;
+    waitForPhone = () => {};
+    pairing = {id:'sess1'};
+    await onPairMessage({data:'pair-image:sess1:AAAA'});
+    assert.equal(img.hidden, false);
+    assert.equal(img.src, 'data:image/png;base64,AAAA');
+    closePairModal(false);
+    assert.equal(img.hidden, true);
+    waitForPhone = origWait;
   }
   const previousHasAttribute = document.documentElement.hasAttribute;
   {

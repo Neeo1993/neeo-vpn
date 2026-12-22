@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.util.TypedValue
 import android.widget.RemoteViews
 import com.neeovpn.android.R
@@ -110,6 +111,8 @@ internal object WidgetSync {
                         manager.updateAppWidget(id, views)
                     }
                 }
+            } catch (e: Throwable) {
+                Log.w("NeeoWidget", "widget refresh failed", e)
             } finally {
                 done()
             }

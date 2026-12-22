@@ -32,8 +32,26 @@ func TestTransfer(t *testing.T) {
 	if err := send(t.Context(), r.Code, raw, true); err != nil || r.Received() != raw {
 		t.Fatal("transfer failed", err)
 	}
+	select {
+	case <-r.WaitReceived():
+	default:
+		t.Fatal("WaitReceived channel not closed after payload")
+	}
 	if send(t.Context(), r.Code, raw+"2", true) == nil || r.Received() != raw {
 		t.Fatal("replay")
+	}
+	r.CloseListener()
+	if r.Received() != raw {
+		t.Fatal("Received lost after CloseListener")
+	}
+	if send(t.Context(), r.Code, raw+"3", true) == nil {
+		t.Fatal("accepted after CloseListener")
+	}
+	r.Close()
+	select {
+	case <-r.Done():
+	default:
+		t.Fatal("Done channel not closed after Close")
 	}
 }
 

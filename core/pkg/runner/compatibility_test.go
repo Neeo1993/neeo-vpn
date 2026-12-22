@@ -17,14 +17,18 @@ import (
 // Exercise the actual document returned by both hosts, including the bootstrap.
 // Node is only used by this development check, never by the client or its build.
 func TestWebDocumentContract(t *testing.T) {
-	for _, android := range []bool{false, true} {
+	for _, tc := range []struct{ android, tv bool }{{false, false}, {true, false}, {true, true}} {
 		w := httptest.NewRecorder()
-		uiPage(android).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		uiPage(tc.android, tc.tv).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 		page := w.Body.String()
-		t.Logf("android=%v bytes=%d sha256=%x", android, len(page), sha256.Sum256([]byte(page)))
+		t.Logf("android=%v tv=%v bytes=%d sha256=%x", tc.android, tc.tv, len(page), sha256.Sum256([]byte(page)))
 		if w.Code != 200 || strings.Count(page, "<script>") != 1 || strings.Count(page, "<style>") != 1 ||
 			strings.Count(page, ">v"+AppVersion+"<") != 3 || strings.Count(page, presetCountryMMDBURL) != 2 || strings.Count(page, presetASNMMDBURL) != 2 {
 			t.Fatal("incomplete embedded document")
+		}
+		if strings.Contains(page, "<html data-android data-tv ") != (tc.android && tc.tv) ||
+			strings.Contains(page, `content="width=1080"`) != (tc.android && tc.tv) {
+			t.Fatalf("unexpected TV document markup for android=%v tv=%v", tc.android, tc.tv)
 		}
 	}
 	mgr, _ := setupSelection(t)

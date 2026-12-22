@@ -668,7 +668,7 @@ const I18N = {
     'pair.receive': 'Receive from phone via QR code',
     'pair.help': 'Connect your phone to the same network. In Neeo on your phone, tap ⋮ next to a subscription or local server, choose Send to TV, and scan this code. It expires in 2 minutes.',
     'pair.accept': 'Add the subscription from {host}? Only accept transfers you initiated.',
-    'pair.sent': 'Sent. Confirm the subscription on your TV.',
+    'pair.sent': 'Sent. Confirm the import on your TV.',
     'pair.error': 'Transfer failed. Check your local network and open a new code.',
     'dpi.mode': 'AntiDPI mode',
     'dpi.manage': 'Manage strategies automatically',

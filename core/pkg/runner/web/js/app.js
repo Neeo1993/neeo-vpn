@@ -120,6 +120,9 @@ if (!androidUI) {
       };
       androidPort = port;
       _sessionToken = message.data;
+      if (document.documentElement.hasAttribute('data-tv') && typeof MutationObserver === 'function') {
+        enableTV();
+      }
       androidPort.postMessage('lang:' + currentLang);
       startUI();
     };
