@@ -3,7 +3,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application android:banner="@drawable/tv_banner">
-        <activity android:name=".ui.MainActivity"
+        <activity android:name=".ui.MainActivity" android:exported="true"
             android:banner="@drawable/tv_banner">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

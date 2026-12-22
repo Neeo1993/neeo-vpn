@@ -37,8 +37,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Reserve the last slot of each thousand for the stable APK.
-        versionCode = 900999
-        versionName = "0.9.0"
+        versionCode = 905999
+        versionName = "0.9.5"
         providers.gradleProperty("neeoTestNumber").orNull?.let { value ->
             val number = value.toInt()
             require(number in 1..998)

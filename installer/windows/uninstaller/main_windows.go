@@ -26,7 +26,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const appVersion = "0.9.0"
+const appVersion = "0.9.5"
 
 //go:embed logo_mark.png
 var embeddedLogoMarkPNG []byte

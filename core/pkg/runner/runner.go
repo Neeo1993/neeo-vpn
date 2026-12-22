@@ -24,7 +24,7 @@ const (
 )
 
 // Android test APKs override AppVersion at link time with X.Y.Z.N.
-var AppVersion = "0.9.0"
+var AppVersion = "0.9.5"
 
 // LocalConnectionsGroup is the display group name for NaiveProxy and manually added local servers.
 const LocalConnectionsGroup = "Локальные подключения"
