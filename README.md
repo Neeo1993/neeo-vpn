@@ -8,7 +8,7 @@
 
 ## Русский
 
-**Neeo VPN** — VPN-клиент для **Windows (x64)** и **Android (7.0+, ARMv7/ARM64)** с общим ядром на Go, встроенным интерфейсом и маршрутизацией по правилам.
+**Neeo VPN** — VPN-клиент для **Windows (x64)** и **Android 7.0+ (телефоны, Android TV и Google TV на ARMv7/ARM64)** с общим ядром на Go, встроенным интерфейсом и маршрутизацией по правилам.
 
 README описывает текущую ветку. Список изменений опубликованных сборок доступен в [Releases](https://github.com/Neeo1993/neeo-vpn/releases).
 
@@ -97,7 +97,7 @@ README описывает текущую ветку. Список изменен
 
 ### Структура приложения
 
-1. **Главное** — выбор VPN или AntiDPI, подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. Чтобы вернуть исходное название, нажмите на карандаш и сохраните пустое поле. Ручной сервер удаляется из его строки.
+1. **Главное** — выбор VPN или AntiDPI, подключение, список серверов, режим маршрутизации и проверка пинга. Нажмите «+ Добавить» и вставьте одну ссылку на подписку или сервер. Кнопки рядом с заголовком «Серверы» проверяют пинг всех серверов и обновляют все подписки. В заголовке группы можно проверить пинг, обновить только эту подписку, переименовать группу или удалить подписку. На телефоне пинг и обновление доступны сразу, а передача на ТВ, переименование и удаление находятся в меню ⋮ («Ещё»). Меню работает и у свёрнутой группы. Чтобы вернуть название из подписки, при переименовании сохраните пустое поле. Ручной сервер удаляется из его строки.
 2. **Правила** — выбор набора правил маршрутизации (`.conf`), редактирование правил и параметров `[General]` на отдельном экране и управление модулями (`.sgmodule` / `.conf`).
 3. **Стратегии** — выбор и проверка стратегий AntiDPI для каждого сервиса, настройка ресурсов и просмотр замеров.
 4. **Логи** — журналы работы прокси, DNS и ядра, активные соединения и выгрузка отчёта AntiDPI.
@@ -108,7 +108,7 @@ README описывает текущую ветку. Список изменен
 ```text
 neeo-vpn/
 ├── core/                 # Общее ядро, парсеры, маршрутизация, пингер и встроенный UI
-├── android/              # Нативный Android-клиент (Kotlin)
+├── android/              # Общая оболочка Kotlin и варианты phone и tv
 ├── installer/windows/    # Установщик и деинсталлятор для Windows
 ├── assets/               # Логотип и иконки приложения
 ├── proto/                # Схема Protobuf вне рабочего API клиентов
@@ -120,10 +120,21 @@ neeo-vpn/
 
 ### Установка
 
-Скачайте актуальный релиз из раздела [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
-- **Windows (x64)**: `neeo-vpn-setup.exe`
-- **Android (ARMv7 / ARM64)**: `neeo-vpn-android-arm64.apk`
-- **Android TV (ARMv7 / ARM64)**: `neeo-vpn-android-tv.apk`
+Выберите файл для своего устройства. В [Releases](https://github.com/Neeo1993/neeo-vpn/releases) доступны только опубликованные сборки. Состав старых выпусков может отличаться. Имена в последнем столбце относятся к [локальным тестовым сборкам](docs/releases.md#тестирование-на-основном-устройстве).
+
+| Устройство | Файл релиза | Тестовая сборка |
+| --- | --- | --- |
+| Windows x64 | `neeo-vpn-setup.exe` | `neeo-vpn-setup-test.exe` |
+| Телефон Android | `neeo-vpn-android-arm64.apk` | `neeo-vpn-android-phone-test.apk` |
+| Android TV / Google TV | `neeo-vpn-android-tv.apk` | `neeo-vpn-android-tv-test.apk` |
+
+Каждый APK текущей ветки содержит ARMv7 и ARM64. Имя `arm64` сохранено для обновления старых клиентов. У телефона и ТВ общий идентификатор приложения, поэтому для обновления поверх установленной версии выбирайте тот же вариант. Тестовые версии Android имеют вид `X.Y.Z.N`.
+
+### Если на Android возникла проблема
+
+- **«Нет связи с ядром»**. Оставьте приложение открытым. Кнопка подключения временно недоступна, пока Neeo заново запрашивает состояние. Если подключение изменилось в фоне, первое нажатие обновит кнопку. Сверьте её подпись перед следующим нажатием.
+- **«Источник не ответил» при первом запуске**. Для встроенного набора правил Neeo один раз повторяет загрузку через секунду при временной сетевой ошибке. Если ошибка осталась, проверьте сеть и обновите нужный набор в разделе «Правила». Это сообщение само по себе не указывает на причину сбоя.
+- **Телефон не видит ТВ при передаче**. VPN можно оставить включённым, если телефону доступен локальный адрес телевизора. Проверьте, что роутер разрешает обмен между устройствами. Если прошло две минуты, откройте новый QR-код на ТВ. Не отправляйте снимок кода в поддержку.
 
 ### Сторонние компоненты и благодарности
 
@@ -142,6 +153,7 @@ Neeo VPN построен на базе открытых библиотек и �
 - **[winres](https://github.com/tc-hib/winres)** — генерация и встраивание ресурсов и иконок Windows.
 - **[P3TERX/GeoLite.mmdb](https://github.com/P3TERX/GeoLite.mmdb)** и **[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip)** — публичные базы GeoLite2 Country и GeoLite2 ASN по умолчанию.
 - **[AndroidX](https://developer.android.com/jetpack/androidx)** и иконки в стиле **[Lucide](https://lucide.dev/)** — нативная оболочка Android и графические элементы интерфейса.
+- **[ZXing](https://github.com/zxing/zxing)** формирует QR-код на ТВ, а **[ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded)** сканирует его на телефоне.
 
 ### Поддержать разработку
 
@@ -162,7 +174,7 @@ Neeo VPN — бесплатный проект с открытым исходн�
 
 ## English
 
-**Neeo VPN** is a VPN client for **Windows (x64)** and **Android (7.0+, ARMv7/ARM64)** with a shared Go core, an embedded interface, and rule-based routing.
+**Neeo VPN** is a VPN client for **Windows (x64)** and **Android 7.0+ (phones, Android TV and Google TV on ARMv7/ARM64)** with a shared Go core, an embedded interface, and rule-based routing.
 
 This README describes the current branch. See [Releases](https://github.com/Neeo1993/neeo-vpn/releases) for changes in published builds.
 
@@ -251,7 +263,7 @@ Automatic checks take up to four minutes. With stable access, six HTTPS and thre
 
 ### Application Structure
 
-1. **Home** — VPN or AntiDPI mode, connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. To restore the original name, click the pencil and save an empty field. Remove a manual server from its row.
+1. **Home** — VPN or AntiDPI mode, connection toggle, server list, routing mode selector, and latency checks. Click "+ Add" to add a subscription or manual server URI. The icons beside Servers check latency for all servers and refresh all subscriptions. Each group header lets you check latency, refresh just that subscription, rename the group, or remove the subscription. On phones, latency and refresh have dedicated buttons. Open ⋮ (More) to send to TV, rename or delete, even when the group is collapsed. To restore the subscription name, save an empty name when renaming. Remove a manual server from its row.
 2. **Rules** — select a routing rule set (`.conf`), edit rules and `[General]` settings on a dedicated screen, and manage extra modules (`.sgmodule` / `.conf`).
 3. **Strategies** — select and test AntiDPI strategies per service, edit resources and inspect measurements.
 4. **Logs** — live Proxy, DNS, and Core logs, active connections and AntiDPI log export.
@@ -262,7 +274,7 @@ Automatic checks take up to four minutes. With stable access, six HTTPS and thre
 ```text
 neeo-vpn/
 ├── core/                 # Shared core, parsers, routing, pinger, and built-in UI
-├── android/              # Native Android client (Kotlin)
+├── android/              # Shared Kotlin host and phone and tv variants
 ├── installer/windows/    # Windows installer and uninstaller
 ├── assets/               # Application logo and icons
 ├── proto/                # Protobuf schema outside the clients' runtime API
@@ -274,10 +286,21 @@ Developer resources include [architecture](docs/requirements_and_architecture.md
 
 ### Installation
 
-Download the latest release from [Releases](https://github.com/Neeo1993/neeo-vpn/releases):
-- **Windows (x64)**: `neeo-vpn-setup.exe`
-- **Android (ARMv7 / ARM64)**: `neeo-vpn-android-arm64.apk`
-- **Android TV (ARMv7 / ARM64)**: `neeo-vpn-android-tv.apk`
+Choose the file for your device. [Releases](https://github.com/Neeo1993/neeo-vpn/releases) lists published builds only. Older releases may contain different files. The last column shows the names used for [local test builds](docs/releases.md#тестирование-на-основном-устройстве).
+
+| Device | Release file | Test build |
+| --- | --- | --- |
+| Windows x64 | `neeo-vpn-setup.exe` | `neeo-vpn-setup-test.exe` |
+| Android phone | `neeo-vpn-android-arm64.apk` | `neeo-vpn-android-phone-test.apk` |
+| Android TV / Google TV | `neeo-vpn-android-tv.apk` | `neeo-vpn-android-tv-test.apk` |
+
+Each APK on this branch includes ARMv7 and ARM64. The phone APK keeps `arm64` in its name for compatibility with older updaters. The phone and TV variants share an application ID, so choose the same variant when updating an existing installation. Android test versions use the format `X.Y.Z.N`.
+
+### Android troubleshooting
+
+- **“No connection to core”**. Keep the app open. The connection button is temporarily disabled while Neeo requests a fresh status. If the connection changed in the background, the first tap updates the button. Check its label before tapping again.
+- **“The source did not respond” on first launch**. For a transient network failure, Neeo retries the built-in rule set download once after one second. If the error persists, check your network and refresh the affected set under Rules. The message alone does not identify the cause.
+- **The phone cannot reach the TV during transfer**. You can leave the VPN on if the phone can reach the TV’s local address. Check that the router allows devices to communicate. After two minutes, open a fresh QR code on the TV. Never send a screenshot of the code to support.
 
 ### Third-Party Components & Acknowledgments
 
@@ -296,6 +319,7 @@ Neeo VPN is built on top of open-source projects and community tools — many th
 - **[winres](https://github.com/tc-hib/winres)** — Windows resource and icon embedding.
 - **[P3TERX/GeoLite.mmdb](https://github.com/P3TERX/GeoLite.mmdb)** and **[Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip)** — default public GeoLite2 Country and GeoLite2 ASN databases.
 - **[AndroidX](https://developer.android.com/jetpack/androidx)** and **[Lucide](https://lucide.dev/)**-style icons — native Android shell and UI iconography.
+- **[ZXing](https://github.com/zxing/zxing)** generates the QR code on TV, and **[ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded)** scans it on the phone.
 
 ### Support Development
 
